@@ -39,6 +39,17 @@ BSD-3-Clause, and rewritten here:
   src/devices/sound/okim6295.cpp
                                 Mirko Buffoni, Aaron Giles: the MSM6295's
                                 command protocol and volume table
+  src/mame/taito/exzisus.cpp    Yochizo, after Raine (Richard Bush): Exzisus
+                                memory maps, the TC0010VCU object format,
+                                inputs, DIP switches, ROM set catalogue
+  src/mame/shared/taitosnd.cpp  Philip Bennett: the PC060HA/TC0140SYT
+                                ports, flags, NMI and reset
+  src/mame/taito/taitoipt.h     David Graves, Bryan McPhail, Brad Oliver,
+                                Andrew Prime, Brian Troha, Nicola Salmoria,
+                                Stephane Humbert: Taito input and DIP
+                                switch layouts
+  src/emu/emupal.cpp            Aaron Giles: the RGB 444 PROM resistor
+                                weights
 
 MAME's license (BSD-3-Clause):
 
