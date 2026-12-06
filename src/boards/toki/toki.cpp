@@ -151,7 +151,8 @@ constexpr seibu::OplSound::Config kSoundConfig = {Board::kSoundClock, Board::kOk
 }  // namespace
 
 Board::Board(romset::LoadedSet &set)
-    : main_bus_(*this),
+    : set_(&set),
+      main_bus_(*this),
       main_(main_bus_),
       sound_(kSoundConfig, set.region("audiocpu"), set.region("oki")),
       pens_(static_cast<size_t>(Video::kWidth) * Video::kHeight, 0),
@@ -235,6 +236,70 @@ std::unique_ptr<Game> create(romset::LoadedSet &set, std::string &error) {
     }
     descramble_oki(set.mutable_region("oki"));
     return std::make_unique<Board>(set);
+}
+
+// ---------------------------------------------------------------------------
+// Inspect
+// ---------------------------------------------------------------------------
+
+std::vector<GfxBank> Board::gfx_banks() const { return video_.banks(); }
+
+std::vector<u32> Board::palette() const {
+    std::vector<u32> rgb(palette_.size());
+    for (size_t i = 0; i < rgb.size(); ++i) rgb[i] = gfx::xbgr444(palette_[i]);
+    return rgb;
+}
+
+void Board::graphics_changed() {
+    video_.decode(set_->region("chars"), set_->region("sprites"), set_->region("bgtiles"), set_->region("fgtiles"));
+}
+
+std::vector<TileLayer> Board::tile_layers() const {
+    return {{"Background", 2, 32, 32, 16}, {"Foreground", 3, 32, 32, 16}, {"Text", 1, 32, 32, 16}};
+}
+
+namespace {
+// A cell's word in its layer's video RAM (32 x 32 words), or -1.
+int cell_index(int layer, int col, int row) {
+    if (layer < 0 || layer > 2 || col < 0 || col >= 32 || row < 0 || row >= 32) return -1;
+    return row * 32 + col;
+}
+}  // namespace
+
+Cell Board::cell(int layer, int col, int row) const {
+    const int at = cell_index(layer, col, row);
+    if (at < 0) return {};
+    const auto &vram = layer == 0 ? bg_vram_ : layer == 1 ? fg_vram_ : text_vram_;
+    const u16 v = vram[static_cast<size_t>(at)];
+    return {v & 0xfffu, static_cast<u32>(v >> 12)};
+}
+
+void Board::set_cell(int layer, int col, int row, const Cell &c) {
+    const int at = cell_index(layer, col, row);
+    if (at < 0) return;
+    auto &vram = layer == 0 ? bg_vram_ : layer == 1 ? fg_vram_ : text_vram_;
+    vram[static_cast<size_t>(at)] = static_cast<u16>(((c.colour & 15) << 12) | (c.code & 0xfff));
+}
+
+std::vector<SpriteInfo> Board::sprites() const {
+    std::vector<SpriteInfo> out;
+    for (int i = 0; i < 256; ++i) {
+        const u16 *w = &sprite_buffer_[static_cast<size_t>(i) * 4];
+        if (w[2] == 0xf000 || w[0] == 0xffff) continue;
+        SpriteInfo s;
+        s.index = i;
+        s.bank = 0;
+        s.colour = w[1] >> 12;
+        s.x = (w[2] + (w[0] & 0xf0)) & 0x1ff;
+        if (s.x > 256) s.x -= 512;
+        int top = (w[3] + ((w[0] & 0xf) << 4)) & 0x1ff;
+        if (top > 256) top -= 512;
+        s.y = top - Video::kFirstLine;
+        s.flip_x = w[0] & 0x100;
+        s.tiles = {(w[1] & 0xfffu) + ((w[2] & 0x8000u) >> 3)};
+        out.push_back(std::move(s));
+    }
+    return out;
 }
 
 }  // namespace tad::toki

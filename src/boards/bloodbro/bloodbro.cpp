@@ -150,7 +150,8 @@ constexpr seibu::OplSound::Config kSoundConfig = {Board::kSoundClock, Board::kOk
 }  // namespace
 
 Board::Board(romset::LoadedSet &set)
-    : main_bus_(*this),
+    : set_(&set),
+      main_bus_(*this),
       main_(main_bus_),
       sound_(kSoundConfig, set.region("audiocpu"), set.region("oki")),
       frame_(static_cast<size_t>(Video::kWidth) * Video::kHeight, 0) {
@@ -220,6 +221,75 @@ std::unique_ptr<Game> create(romset::LoadedSet &set, std::string &error) {
         sound = std::move(banked);
     }
     return std::make_unique<Board>(set);
+}
+
+// ---------------------------------------------------------------------------
+// Inspect
+// ---------------------------------------------------------------------------
+
+std::vector<GfxBank> Board::gfx_banks() const { return video_.banks(); }
+
+std::vector<u32> Board::palette() const {
+    std::vector<u32> rgb(2048);
+    for (size_t i = 0; i < rgb.size(); ++i) rgb[i] = gfx::xbgr444(ram_[kPalette + i]);
+    return rgb;
+}
+
+void Board::graphics_changed() {
+    video_.decode(set_->region("txtiles"), set_->region("bgtiles"), set_->region("sprites"));
+}
+
+std::vector<TileLayer> Board::tile_layers() const {
+    return {{"Background", 1, 32, 16, 16}, {"Foreground", 2, 32, 16, 16}, {"Text", 0, 32, 32, 16}};
+}
+
+namespace {
+// The word of a layer's cell in the board's RAM, or none.
+int layer_word(int layer, int col, int row) {
+    const int rows = layer == 2 ? 32 : 16;
+    if (layer < 0 || layer > 2 || col < 0 || col >= 32 || row < 0 || row >= rows) return -1;
+    const u32 base = layer == 0 ? kBgVram : layer == 1 ? kFgVram : kTextVram;
+    return static_cast<int>(base) + row * 32 + col;
+}
+}  // namespace
+
+Cell Board::cell(int layer, int col, int row) const {
+    const int at = layer_word(layer, col, row);
+    if (at < 0) return {};
+    const u16 v = ram_[static_cast<size_t>(at)];
+    return {v & 0xfffu, static_cast<u32>(v >> 12)};
+}
+
+void Board::set_cell(int layer, int col, int row, const Cell &c) {
+    const int at = layer_word(layer, col, row);
+    if (at >= 0) ram_[static_cast<size_t>(at)] = static_cast<u16>(((c.colour & 15) << 12) | (c.code & 0xfff));
+}
+
+std::vector<SpriteInfo> Board::sprites() const {
+    std::vector<SpriteInfo> out;
+    for (int i = 0; i < 512; ++i) {
+        const u16 *w = &ram_[kSpriteRam + static_cast<size_t>(i) * 4];
+        if (w[0] & 0x8000) continue;
+        SpriteInfo s;
+        s.index = i;
+        s.bank = 3;
+        s.colour = w[0] & 15;
+        s.flip_y = w[0] & 0x4000;
+        s.flip_x = w[0] & 0x2000;
+        s.w = ((w[0] >> 7) & 7) + 1;
+        s.h = ((w[0] >> 4) & 7) + 1;
+        s.x = w[2] & 0x1ff;
+        s.y = w[3] & 0x1ff;
+        if (s.x >= 0x180) s.x -= 0x200;
+        if (s.y >= 0x180) s.y -= 0x200;
+        s.y -= Video::kFirstLine;
+        const u32 code = w[1] & 0x1fff;
+        // Tiles run down each column, then across.
+        for (int r = 0; r < s.h; ++r)
+            for (int c = 0; c < s.w; ++c) s.tiles.push_back(code + static_cast<u32>(c * s.h + r));
+        out.push_back(std::move(s));
+    }
+    return out;
 }
 
 }  // namespace tad::bloodbro

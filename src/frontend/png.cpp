@@ -3,9 +3,13 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
+#include <fstream>
+#include <iterator>
 #include <string>
 
 #include "romset/crc32.h"
+#include "romset/inflate.h"
 
 namespace tad::frontend {
 
@@ -37,10 +41,10 @@ bool write_file(const std::filesystem::path &path, const std::vector<u8> &data) 
 
 }  // namespace
 
-bool write_png(const std::filesystem::path &path, int width, int height, const u32 *pixels) {
-    // Raw scanlines (filter 0, RGB), stored in uncompressed deflate blocks.
+bool write_png(const std::filesystem::path &path, int width, int height, const u32 *pixels, bool alpha) {
+    // Raw scanlines (filter 0, RGB or RGBA), stored in uncompressed deflate blocks.
     std::vector<u8> raw;
-    raw.reserve(static_cast<size_t>(height) * (1 + width * 3));
+    raw.reserve(static_cast<size_t>(height) * (1 + width * (alpha ? 4 : 3)));
     for (int y = 0; y < height; ++y) {
         raw.push_back(0);
         for (int x = 0; x < width; ++x) {
@@ -48,6 +52,7 @@ bool write_png(const std::filesystem::path &path, int width, int height, const u
             raw.push_back(static_cast<u8>(p >> 16));
             raw.push_back(static_cast<u8>(p >> 8));
             raw.push_back(static_cast<u8>(p));
+            if (alpha) raw.push_back(static_cast<u8>(p >> 24));
         }
     }
     std::vector<u8> z = {0x78, 0x01};
@@ -74,11 +79,126 @@ bool write_png(const std::filesystem::path &path, int width, int height, const u
     std::vector<u8> ihdr;
     put32(ihdr, static_cast<u32>(width));
     put32(ihdr, static_cast<u32>(height));
-    ihdr.insert(ihdr.end(), {8, 2, 0, 0, 0});  // 8-bit RGB
+    ihdr.insert(ihdr.end(), {8, static_cast<u8>(alpha ? 6 : 2), 0, 0, 0});  // 8-bit RGB(A)
     chunk(out, "IHDR", ihdr);
     chunk(out, "IDAT", z);
     chunk(out, "IEND", {});
     return write_file(path, out);
+}
+
+namespace {
+
+u32 be32(const u8 *p) { return (u32(p[0]) << 24) | (u32(p[1]) << 16) | (u32(p[2]) << 8) | p[3]; }
+
+u8 paeth(int a, int b, int c) {
+    const int p = a + b - c, pa = std::abs(p - a), pb = std::abs(p - b), pc = std::abs(p - c);
+    return static_cast<u8>(pa <= pb && pa <= pc ? a : pb <= pc ? b : c);
+}
+
+}  // namespace
+
+bool read_png(const std::filesystem::path &path, int &width, int &height, std::vector<u32> &pixels,
+              std::string &error) {
+    std::ifstream f(path, std::ios::binary);
+    if (!f) {
+        error = "couldn't open " + path.string();
+        return false;
+    }
+    const std::vector<u8> data((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    static const u8 kSig[8] = {0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'};
+    if (data.size() < 8 || !std::equal(kSig, kSig + 8, data.begin())) {
+        error = path.string() + " is not a PNG";
+        return false;
+    }
+    u32 w = 0, h = 0;
+    int depth = 0, type = -1, interlace = 0;
+    std::vector<u8> idat;
+    std::vector<u32> plte;
+    std::vector<u8> trns;
+    for (size_t pos = 8; pos + 12 <= data.size();) {
+        const u32 len = be32(&data[pos]);
+        if (len > data.size() - pos - 12) break;
+        const std::string t(reinterpret_cast<const char *>(&data[pos + 4]), 4);
+        const u8 *c = &data[pos + 8];
+        if (t == "IHDR" && len >= 13) {
+            w = be32(c);
+            h = be32(c + 4);
+            depth = c[8];
+            type = c[9];
+            interlace = c[12];
+        } else if (t == "PLTE") {
+            for (u32 i = 0; i + 2 < len; i += 3) plte.push_back((u32(c[i]) << 16) | (u32(c[i + 1]) << 8) | c[i + 2]);
+        } else if (t == "tRNS") {
+            trns.assign(c, c + len);
+        } else if (t == "IDAT") {
+            idat.insert(idat.end(), c, c + len);
+        } else if (t == "IEND") {
+            break;
+        }
+        pos += 12 + len;
+    }
+    const int channels = type == 0 ? 1 : type == 2 ? 3 : type == 3 ? 1 : type == 4 ? 2 : type == 6 ? 4 : 0;
+    if (!channels || w == 0 || h == 0 || w > 16384 || h > 16384 || interlace ||
+        !(depth == 8 || ((type == 0 || type == 3) && (depth == 1 || depth == 2 || depth == 4)))) {
+        error = path.string() + ": this kind of PNG isn't supported (use 8-bit RGB, RGBA or indexed, not interlaced)";
+        return false;
+    }
+    const size_t stride = (static_cast<size_t>(w) * channels * depth + 7) / 8;
+    std::vector<u8> raw;
+    if (idat.size() < 6 || !romset::inflate({idat.data() + 2, idat.size() - 6}, raw, (stride + 1) * h) ||
+        raw.size() < (stride + 1) * h) {
+        error = path.string() + " is damaged";
+        return false;
+    }
+    const size_t bpp = std::max<size_t>(1, static_cast<size_t>(channels) * depth / 8);
+    std::vector<u8> prev(stride, 0), line(stride);
+    pixels.assign(static_cast<size_t>(w) * h, 0);
+    for (u32 y = 0; y < h; ++y) {
+        const u8 *in = &raw[y * (stride + 1)];
+        const u8 filter = in[0];
+        for (size_t i = 0; i < stride; ++i) {
+            const int a = i >= bpp ? line[i - bpp] : 0, b = prev[i], cc = i >= bpp ? prev[i - bpp] : 0;
+            const u8 x = in[1 + i];
+            switch (filter) {
+            case 0: line[i] = x; break;
+            case 1: line[i] = static_cast<u8>(x + a); break;
+            case 2: line[i] = static_cast<u8>(x + b); break;
+            case 3: line[i] = static_cast<u8>(x + ((a + b) >> 1)); break;
+            case 4: line[i] = static_cast<u8>(x + paeth(a, b, cc)); break;
+            default: error = path.string() + " is damaged"; return false;
+            }
+        }
+        for (u32 x = 0; x < w; ++x) {
+            u32 argb = 0;
+            if (depth < 8) {
+                const size_t bit = static_cast<size_t>(x) * depth;
+                const u32 v = (line[bit >> 3] >> (8 - depth - (bit & 7))) & ((1u << depth) - 1);
+                if (type == 3) {
+                    argb = (v < plte.size() ? plte[v] : 0) | (v < trns.size() ? u32(trns[v]) << 24 : 0xff000000u);
+                } else {
+                    const u32 g = v * 255 / ((1u << depth) - 1);
+                    argb = 0xff000000u | (g << 16) | (g << 8) | g;
+                }
+            } else {
+                const u8 *p = &line[static_cast<size_t>(x) * channels];
+                switch (type) {
+                case 0: argb = 0xff000000u | (u32(p[0]) << 16) | (u32(p[0]) << 8) | p[0]; break;
+                case 2: argb = 0xff000000u | (u32(p[0]) << 16) | (u32(p[1]) << 8) | p[2]; break;
+                case 3:
+                    argb = (p[0] < plte.size() ? plte[p[0]] : 0) |
+                           (p[0] < trns.size() ? u32(trns[p[0]]) << 24 : 0xff000000u);
+                    break;
+                case 4: argb = (u32(p[1]) << 24) | (u32(p[0]) << 16) | (u32(p[0]) << 8) | p[0]; break;
+                default: argb = (u32(p[3]) << 24) | (u32(p[0]) << 16) | (u32(p[1]) << 8) | p[2]; break;
+                }
+            }
+            pixels[static_cast<size_t>(y) * w + x] = argb;
+        }
+        std::swap(prev, line);
+    }
+    width = static_cast<int>(w);
+    height = static_cast<int>(h);
+    return true;
 }
 
 bool write_wav(const std::filesystem::path &path, int rate, const std::vector<s16> &samples) {

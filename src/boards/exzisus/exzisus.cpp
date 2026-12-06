@@ -207,7 +207,8 @@ void Board::run_frame(const Inputs &in) {
 // ---------------------------------------------------------------------------
 
 Board::Board(romset::LoadedSet &set)
-    : bus_a_(*this, kA),
+    : set_(&set),
+      bus_a_(*this, kA),
       bus_b_(*this, kB),
       bus_c_(*this, kC),
       sound_bus_(*this),
@@ -292,6 +293,79 @@ std::unique_ptr<Game> create(romset::LoadedSet &set, std::string &error) {
     for (const char *r : {"bg0", "bg1"})
         for (u8 &byte : set.mutable_region(r)) byte = static_cast<u8>(~byte);
     return std::make_unique<Board>(set);
+}
+
+// ---------------------------------------------------------------------------
+// Inspect
+// ---------------------------------------------------------------------------
+
+namespace {
+// The tilemap columns' tiles in each VCU's RAM: from 0xa00 on, 128 bytes a
+// 16-pixel column (two columns of 32 tiles), as far as the RAM goes.
+constexpr u32 kColumnTiles = 0xa00;
+constexpr int kStrips = (0x2000 - kColumnTiles) / 0x80;  // 44
+
+int column_tile_offset(int col, int row) {
+    if (col < 0 || col >= kStrips * 2 || row < 0 || row >= 32) return -1;
+    return static_cast<int>(kColumnTiles) + (col / 2) * 0x80 + (col % 2) * 0x40 + row * 2;
+}
+}  // namespace
+
+std::vector<GfxBank> Board::gfx_banks() const { return video_.banks(); }
+
+std::vector<u32> Board::palette() const {
+    return {video_.palette().begin(), video_.palette().end()};
+}
+
+void Board::graphics_changed() { video_.decode(set_->region("bg0"), set_->region("bg1"), set_->region("proms")); }
+
+std::vector<TileLayer> Board::tile_layers() const {
+    // Colour bits 0-1 only: the object drawing a column ORs in the rest.
+    return {{"VCU 0 tilemap columns", 0, kStrips * 2, 32, 4}, {"VCU 1 tilemap columns", 1, kStrips * 2, 32, 4}};
+}
+
+Cell Board::cell(int layer, int col, int row) const {
+    const int at = column_tile_offset(col, row);
+    if (layer < 0 || layer > 1 || at < 0) return {};
+    const auto &ram = vcu_[layer];
+    const u32 v = ram[static_cast<size_t>(at)] | (ram[static_cast<size_t>(at) + 1] << 8);
+    return {v & 0x3fffu, v >> 14};
+}
+
+void Board::set_cell(int layer, int col, int row, const Cell &c) {
+    const int at = column_tile_offset(col, row);
+    if (layer < 0 || layer > 1 || at < 0) return;
+    const u32 v = ((c.colour & 3) << 14) | (c.code & 0x3fff);
+    vcu_[layer][static_cast<size_t>(at)] = static_cast<u8>(v);
+    vcu_[layer][static_cast<size_t>(at) + 1] = static_cast<u8>(v >> 8);
+}
+
+std::vector<SpriteInfo> Board::sprites() const {
+    std::vector<SpriteInfo> out;
+    for (int j = 0; j < 2; ++j) {
+        const u8 *ram = vcu_[j].data();
+        auto vram = [&](u32 offs) { return ram[(0x600 + offs) & 0x1fff]; };
+        for (int i = 0; i < 0x600 / 4; ++i) {
+            const u8 *obj = ram + i * 4;
+            if (!(obj[0] | obj[1] | obj[2] | obj[3]) || (obj[1] & 0x80)) continue;  // empty, or a column
+            SpriteInfo s;
+            s.index = j * 0x180 + i;
+            s.bank = j;
+            s.w = s.h = 2;
+            const u32 gfx_offs = (obj[1] & 0x7fu) << 3;
+            s.x = (obj[2] | ((obj[3] & 0x40) << 2)) & 0xff;
+            s.y = ((256 - 16 - obj[0]) & 0xff) - Video::kFirstLine;
+            s.colour = (obj[3] & 0x0f) | (vram(gfx_offs + 1) >> 6);
+            for (int r = 0; r < 2; ++r)
+                for (int c = 0; c < 2; ++c) {
+                    const u32 at = gfx_offs + static_cast<u32>(c * 4 + r * 2);
+                    s.tiles.push_back(((vram(at + 1) << 8) | vram(at)) & 0x3fffu);
+                }
+            s.flip_x = s.flip_y = flip_;
+            out.push_back(std::move(s));
+        }
+    }
+    return out;
 }
 
 }  // namespace tad::exzisus

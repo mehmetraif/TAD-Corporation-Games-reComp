@@ -6,11 +6,11 @@
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
-#include <fstream>
 #include <initializer_list>
 #include <vector>
 
 #include "machine/seibu/sei80bu.h"
+#include "romset/patch.h"
 #include "romset/romset.h"
 
 namespace synthetic {
@@ -67,17 +67,10 @@ inline double rms(const std::vector<s16> &v) {
 // Writes a loaded set back out as its files (with other CRCs than the real
 // dumps), for running the programs on it.
 inline bool write_set(const tad::romset::LoadedSet &set, const std::filesystem::path &dir) {
-    std::filesystem::create_directories(dir);
-    for (const tad::romset::Rom &rom : set.def->roms) {
-        const std::span<const u8> region = set.region(rom.region);
-        std::vector<u8> data(rom.size);
-        for (u32 i = 0; i < rom.size; ++i)
-            data[i] = region[rom.load == tad::romset::Load::Interleave16 ? rom.offset + 2 * i : rom.offset + i];
-        std::ofstream f(dir / rom.name, std::ios::binary);
-        f.write(reinterpret_cast<const char *>(data.data()), static_cast<std::streamsize>(data.size()));
-        if (!f) return false;
-    }
-    return true;
+    std::string error;
+    if (tad::romset::write_rom_files(set, dir, error)) return true;
+    std::printf("%s\n", error.c_str());
+    return false;
 }
 
 }  // namespace synthetic

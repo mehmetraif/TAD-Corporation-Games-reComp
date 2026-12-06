@@ -1,0 +1,247 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Checks the editor's model on the synthetic sets the board tests write
+// (argument: the folder holding cabal/, toki/, bloodbro/ and exzisus/):
+// every board's tile banks, tilemaps and sprites as the editor sees them,
+// tile edits with undo, patches saved, loaded and applied at start, ROM files
+// written back out (inverted ones too), and PNG pictures in and out.
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+
+#include "editor/document.h"
+#include "frontend/png.h"
+#include "romset/crc32.h"
+#include "romset/patch.h"
+#include "synthetic.h"
+
+using namespace tad;
+using namespace tad::editor;
+using namespace synthetic;
+namespace fs = std::filesystem;
+
+namespace {
+
+bool open(const fs::path &roms, frontend::Session &s, const std::vector<fs::path> &patches = {},
+          const std::string &game = "", std::string *error_out = nullptr) {
+    frontend::Options o;
+    o.roms = roms;
+    o.game = game;
+    o.patches = patches;
+    std::string error;
+    const bool ok = frontend::open_session(o, s, error, true);
+    if (error_out) *error_out = error;
+    else if (!ok) std::printf("      %s\n", error.c_str());
+    return ok;
+}
+
+void run(Game &game, int frames) {
+    for (int f = 0; f < frames; ++f) game.run_frame({});
+}
+
+u32 pixel(Game &game, int x, int y) { return game.frame()[y * game.video().width + x] & 0xffffff; }
+
+// What every board must give the editor.
+void generic(const char *name, const fs::path &roms) {
+    std::printf("%s\n", name);
+    frontend::Session s;
+    if (!open(roms, s)) return check(false, "set opens");
+    Document doc(s);
+    run(doc.game(), 5);
+
+    const std::vector<GfxBank> &banks = doc.banks();
+    check(!banks.empty(), "has tile banks");
+    bool regions = true, counts = true, palette = true, roundtrip = true, undo = true;
+    const size_t pens_in_palette = doc.inspect().palette().size();
+    for (size_t b = 0; b < banks.size(); ++b) {
+        const GfxBank &bank = banks[b];
+        regions &= !s.set.region(bank.region).empty();
+        counts &= bank.count > 0 && bank.layout.width <= 16 && bank.layout.height <= 16;
+        palette &= bank.palette_base + bank.colours * (1u << bank.layout.planes) <= pens_in_palette;
+        const int bi = static_cast<int>(b);
+        const u32 code = bank.count / 2;
+        const size_t n = static_cast<size_t>(bank.layout.width) * bank.layout.height;
+        std::vector<u8> before(n), pattern(n), after(n);
+        doc.read_tile(bi, code, before.data());
+        for (size_t i = 0; i < n; ++i) pattern[i] = static_cast<u8>((i * 7 + i / bank.layout.width) & ((1u << bank.layout.planes) - 1));
+        if (pattern == before) pattern[0] ^= 1;
+        doc.write_tile(bi, code, pattern.data());
+        doc.read_tile(bi, code, after.data());
+        roundtrip &= after == pattern;
+        doc.undo();
+        doc.read_tile(bi, code, after.data());
+        undo &= after == before;
+        doc.redo();
+        doc.read_tile(bi, code, after.data());
+        undo &= after == pattern;
+        doc.undo();
+    }
+    check(regions && counts, "each bank's region is loaded and holds tiles");
+    check(palette, "each bank's colours are in the palette");
+    check(roundtrip, "a tile written in each bank reads back the same (layout encode = decode)");
+    check(undo, "undo and redo restore it");
+    check(doc.patch().empty(), "all undone: the patch is empty");
+    doc.sync();
+    run(doc.game(), 1);
+
+    bool cells = true;
+    for (int l = 0; l < static_cast<int>(doc.inspect().tile_layers().size()); ++l) {
+        const TileLayer layer = doc.inspect().tile_layers()[static_cast<size_t>(l)];
+        cells &= layer.bank >= 0 && layer.bank < static_cast<int>(banks.size()) && layer.cols > 0 && layer.rows > 0;
+        const Cell old = doc.inspect().cell(l, layer.cols - 1, layer.rows - 1);
+        doc.inspect().set_cell(l, layer.cols - 1, layer.rows - 1, {3, 1});
+        const Cell now = doc.inspect().cell(l, layer.cols - 1, layer.rows - 1);
+        cells &= now.code == 3 && now.colour == 1;
+        doc.inspect().set_cell(l, layer.cols - 1, layer.rows - 1, old);
+    }
+    check(cells, "tilemap cells read back what is written");
+    bool sprites = true;
+    for (const SpriteInfo &sp : doc.inspect().sprites())
+        sprites &= sp.bank >= 0 && sp.bank < static_cast<int>(banks.size()) &&
+                   sp.tiles.size() == static_cast<size_t>(sp.w * sp.h);
+    check(sprites, "sprites name a bank and w x h tiles");
+}
+
+void bloodbro(const fs::path &roms, const fs::path &tmp) {
+    std::printf("bloodbro: edits, patches, ROM files\n");
+    frontend::Session s;
+    if (!open(roms, s)) return check(false, "set opens");
+    Document doc(s);
+    run(doc.game(), 16);
+    check(pixel(doc.game(), 35, 18) == 0x0000ff, "text char 1 shows blue at (35,18)");
+
+    bool found = false;
+    for (const SpriteInfo &sp : doc.inspect().sprites()) {
+        if (sp.index != 0) continue;
+        found = sp.w == 2 && sp.h == 2 && sp.x == 50 && sp.y == 84 && sp.colour == 2 &&
+                sp.tiles == std::vector<u32>{1, 3, 2, 4};
+    }
+    check(found, "sprite 0: 2x2 tiles at (50,84), numbered down the columns");
+    check(doc.inspect().cell(0, 2, 2).colour == 1, "background cell (2,2) has colour 1");
+
+    // Char 1 to the transparent pen: the text disappears.
+    std::vector<u8> clear(64, 15);
+    check(!doc.modified(), "not modified when opened");
+    doc.write_tile(0, 1, clear.data());
+    check(doc.modified(), "modified after an edit");
+    doc.sync();
+    run(doc.game(), 1);
+    check(pixel(doc.game(), 35, 18) != 0x0000ff, "the edit shows in the game at once");
+
+    const fs::path file = tmp / "bloodbro.tadpatch";
+    std::string error;
+    check(doc.save_patch(file, error), "patch saved");
+    check(!doc.modified(), "not modified once saved");
+    doc.undo();
+    check(doc.modified(), "modified after undoing past the save");
+    doc.redo();
+    check(!doc.modified(), "not modified when redone back to it");
+
+    romset::Patch p;
+    check(romset::load_patch(file, p, error) && p.regions.size() == 1 && p.regions[0].region == "txtiles" &&
+              p.regions[0].crc == romset::crc32(s.dumped.region("txtiles")),
+          "the patch changes txtiles only, recording its dumped CRC");
+
+    {
+        frontend::Session patched;
+        check(open(roms, patched, {file}), "the set opens with the patch");
+        run(*patched.game, 16);
+        check(pixel(*patched.game, 35, 18) != 0x0000ff, "the patch applies at start: no text at (35,18)");
+    }
+    {
+        frontend::Session other;
+        check(!open(roms.parent_path() / "toki", other, {file}, "", &error), "a patch for other ROMs is refused");
+        std::printf("      (%s)\n", error.c_str());
+    }
+    {
+        romset::LoadedSet copy = s.dumped;
+        copy.mutable_region("txtiles")[5] ^= 1;
+        check(!romset::apply_patch(copy, p, error), "a different dump of the region is refused");
+    }
+    {
+        std::ifstream in(file, std::ios::binary);
+        std::vector<char> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        bytes[bytes.size() / 2] ^= 0x10;
+        const fs::path bad = tmp / "damaged.tadpatch";
+        std::ofstream(bad, std::ios::binary).write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+        romset::Patch q;
+        check(!romset::load_patch(bad, q, error), "a damaged patch file is refused");
+    }
+
+    const fs::path dir = tmp / "bloodbro-edited";
+    check(doc.export_rom_files(dir, error), "ROM files written");
+    frontend::Session files;
+    if (open(dir, files, {}, "bloodbro")) {
+        check(files.dumped.region("txtiles").size() == doc.rom_files().region("txtiles").size() &&
+                  std::equal(files.dumped.region("txtiles").begin(), files.dumped.region("txtiles").end(),
+                             doc.rom_files().region("txtiles").begin()),
+              "the written files load back as the edited ROMs");
+        run(*files.game, 16);
+        check(pixel(*files.game, 35, 18) != 0x0000ff, "and play with the edit");
+    } else {
+        check(false, "the written files load");
+    }
+}
+
+void exzisus(const fs::path &roms, const fs::path &tmp) {
+    std::printf("exzisus: inverted tile ROMs\n");
+    frontend::Session s;
+    if (!open(roms, s)) return check(false, "set opens");
+    Document doc(s);
+    run(doc.game(), 11);
+    check(pixel(doc.game(), 105, 90) == 0xff0000, "VCU 0 sprite of tile 1 red");
+    check(doc.banks()[0].inverted, "the tile banks are inverted in the ROMs");
+    std::vector<u8> pens(64, 3);
+    doc.write_tile(0, 1, pens.data());
+    const romset::LoadedSet files = doc.rom_files();
+    bool inverted = true;
+    for (size_t i = 0; i < s.set.region("bg0").size(); ++i)
+        inverted &= files.region("bg0")[i] == static_cast<u8>(~s.set.region("bg0")[i]);
+    check(inverted, "the ROM files hold the edited tiles inverted again");
+    const fs::path file = tmp / "exzisus.tadpatch";
+    std::string error;
+    check(doc.save_patch(file, error), "patch saved");
+    frontend::Session patched;
+    if (!open(roms, patched, {file})) return check(false, "opens with the patch");
+    Document doc2(patched);
+    std::vector<u8> back(64);
+    doc2.read_tile(0, 1, back.data());
+    check(back == pens, "the patched set decodes the edited tile");
+    run(*patched.game, 11);
+    check(pixel(*patched.game, 105, 90) == 0x000000, "and draws it (pen 3: black)");
+}
+
+void png(const fs::path &tmp) {
+    std::printf("png\n");
+    const u32 px[6] = {0xffff0000, 0x00000000, 0x8000ff00, 0xff0000ff, 0xffffffff, 0x00123456};
+    std::string error;
+    int w = 0, h = 0;
+    std::vector<u32> back;
+    check(frontend::write_png(tmp / "a.png", 3, 2, px, true), "RGBA PNG written");
+    check(frontend::read_png(tmp / "a.png", w, h, back, error) && w == 3 && h == 2 &&
+              std::equal(back.begin(), back.end(), px),
+          "and read back the same, alpha included");
+    check(frontend::write_png(tmp / "b.png", 3, 2, px), "RGB PNG written");
+    check(frontend::read_png(tmp / "b.png", w, h, back, error) && back[1] == 0xff000000u && back[5] == 0xff123456u,
+          "read back opaque");
+    std::ofstream(tmp / "c.png") << "not a png";
+    check(!frontend::read_png(tmp / "c.png", w, h, back, error), "not a PNG: refused");
+}
+
+}  // namespace
+
+int main(int argc, char **argv) {
+    if (argc != 2) {
+        std::printf("usage: %s <folder of synthetic sets>\n", argv[0]);
+        return 2;
+    }
+    const fs::path sets = argv[1];
+    const fs::path tmp = sets / "edit-test";
+    fs::create_directories(tmp);
+    for (const char *b : {"cabal", "toki", "bloodbro", "exzisus"}) generic(b, sets / b);
+    bloodbro(sets / "bloodbro", tmp);
+    exzisus(sets / "exzisus", tmp);
+    png(tmp);
+    std::printf("%s\n", failures ? "FAILED" : "all passed");
+    return failures ? 1 : 0;
+}
