@@ -1,0 +1,297 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "boards/exzisus/exzisus.h"
+
+#include <algorithm>
+
+namespace tad::exzisus {
+
+namespace {
+
+// The YM2151's two outputs, each at half level into the mono amplifier.
+s16 mix(s32 left, s32 right) { return static_cast<s16>(std::clamp((left + right) / 2, -32768, 32767)); }
+
+}  // namespace
+
+// ---------------------------------------------------------------------------
+// CPU A                         CPU B                       CPU C
+//   0000-7fff ROM                 0000-7fff ROM               0000-7fff ROM
+//   8000-bfff ROM bank            8000-bfff ROM bank          8000-9fff VCU 1
+//   c000-dfff VCU 1               c000-dfff VCU 0             a000-afff RAM shared with A
+//   e000-efff RAM shared with C   e000-efff RAM               b000-bfff RAM
+//   f400 w bank, flip             f000/f001 CIU (master)
+//   f404 w reset CPU C            f400 r P1, w bank, flip
+//   f800-ffff RAM shared with B   f401 r P2, f402 r system, w coin counters
+//                                 f404/f405 r DIP switches A/B
+//                                 f800-ffff RAM shared with A
+// ---------------------------------------------------------------------------
+
+u8 Board::CpuBus::read(u16 a) {
+    if (which == kC) {
+        if (a < 0x8000) return b.rom_c_[a];
+        if (a < 0xa000) return b.vcu_[1][a - 0x8000];
+        if (a < 0xb000) return b.shared_ac_[a - 0xa000];
+        if (a < 0xc000) return b.ram_c_[a - 0xb000];
+        return 0;
+    }
+    const std::span<const u8> rom = which == kA ? b.rom_a_ : b.rom_b_;
+    if (a < 0x8000) return rom[a];
+    if (a < 0xc000) {
+        const size_t at = static_cast<size_t>(which == kA ? b.bank_a_ : b.bank_b_) * 0x4000 + (a - 0x8000);
+        return at < rom.size() ? rom[at] : 0xff;
+    }
+    if (a < 0xe000) return b.vcu_[which == kA ? 1 : 0][a - 0xc000];
+    if (a >= 0xf800) return b.shared_ab_[a - 0xf800];
+    if (a < 0xf000) return which == kA ? b.shared_ac_[a - 0xe000] : b.ram_b_[a - 0xe000];
+    if (which == kB) {
+        if (a == 0xf001) {
+            b.sync_sound();
+            return b.ciu_.master_comm_read();
+        }
+        return b.input(a);
+    }
+    return 0;
+}
+
+void Board::CpuBus::write(u16 a, u8 v) {
+    if (which == kC) {
+        if (a >= 0x8000 && a < 0xa000) b.vcu_[1][a - 0x8000] = v;
+        else if (a >= 0xa000 && a < 0xb000) b.shared_ac_[a - 0xa000] = v;
+        else if (a >= 0xb000 && a < 0xc000) b.ram_c_[a - 0xb000] = v;
+        return;
+    }
+    if (a < 0xc000) return;
+    if (a < 0xe000) {
+        b.vcu_[which == kA ? 1 : 0][a - 0xc000] = v;
+    } else if (a < 0xf000) {
+        (which == kA ? b.shared_ac_[a - 0xe000] : b.ram_b_[a - 0xe000]) = v;
+    } else if (a >= 0xf800) {
+        b.shared_ab_[a - 0xf800] = v;
+    } else if (a == 0xf400) {
+        b.bank_write(which, v);
+    } else if (which == kA && a == 0xf404) {
+        b.cpu_c_.reset();  // MAME's guess, which the RAM test needs
+    } else if (which == kB && a == 0xf000) {
+        b.sync_sound();
+        b.ciu_.master_port_write(v);
+    } else if (which == kB && a == 0xf001) {
+        b.sync_sound();
+        b.ciu_.master_comm_write(v);
+    }
+    // f402 (B): coin lockout and counters.
+}
+
+u8 Board::CpuBus::irq_acknowledge() {
+    // The vblank interrupt is held until each CPU takes it; RST 38h.
+    (which == kA ? b.cpu_a_ : which == kB ? b.cpu_b_ : b.cpu_c_).set_irq_line(false);
+    return 0xff;
+}
+
+void Board::bank_write(Which which, u8 data) {
+    (which == kA ? bank_a_ : bank_b_) = data & 0x0f;
+    flip_ = data & 0x40;
+}
+
+u8 Board::input(u16 a) const {
+    auto joy = [](u32 p) {
+        u8 v = 0xff;
+        if (p & kUp) v &= ~0x01;
+        if (p & kDown) v &= ~0x02;
+        if (p & kRight) v &= ~0x04;
+        if (p & kLeft) v &= ~0x08;
+        if (p & kButton1) v &= ~0x10;
+        if (p & kButton2) v &= ~0x20;
+        return v;
+    };
+    switch (a) {
+    case 0xf400: return joy(in_.player[0]);
+    case 0xf401: return joy(in_.player[1]);
+    case 0xf402: {
+        u8 v = 0xcf;  // coins are active high
+        if (in_.service) v &= ~0x01;
+        if (in_.player[0] & kStart) v &= ~0x04;
+        if (in_.player[1] & kStart) v &= ~0x08;
+        if (in_.player[0] & kCoin) v |= 0x10;
+        if (in_.player[1] & kCoin) v |= 0x20;
+        return v;
+    }
+    case 0xf404: return static_cast<u8>(dips_);
+    case 0xf405: return static_cast<u8>(dips_ >> 8);
+    default: return 0;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Sound CPU
+//   0000-7fff ROM, 8000-8fff RAM, 9000-9001 YM2151, a000/a001 CIU (slave)
+// ---------------------------------------------------------------------------
+
+u8 Board::SoundBus::read(u16 a) {
+    if (a < 0x8000) return b.rom_sound_[a];
+    if (a < 0x9000) return b.ram_sound_[a - 0x8000];
+    if (a == 0x9000 || a == 0x9001) return b.ym_.read(a & 1);
+    if (a == 0xa001) return b.ciu_.slave_comm_read();
+    return 0;
+}
+
+void Board::SoundBus::write(u16 a, u8 v) {
+    if (a >= 0x8000 && a < 0x9000) {
+        b.ram_sound_[a - 0x8000] = v;
+    } else if (a == 0x9000 || a == 0x9001) {
+        b.ym_.write(a & 1, v);
+    } else if (a == 0xa000) {
+        b.ciu_.slave_port_write(v);
+    } else if (a == 0xa001) {
+        b.ciu_.slave_comm_write(v);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Scheduling: a scanline at a time, CPU A, then B, then C, so the shared RAM
+// is never more than a line (65 us) behind; MAME interleaves at 600 Hz. The
+// sound CPU follows CPU B and catches up when B touches the CIU.
+// ---------------------------------------------------------------------------
+
+void Board::sync_sound() {
+    run_sound_until(cycles_[kB] * kSoundClock / kCpuClock);
+}
+
+void Board::run_sound_until(s64 cycle) {
+    while (sound_cycles_ < cycle) {
+        if (ciu_.slave_reset()) {
+            if (!sound_held_) sound_.reset();
+            sound_held_ = true;
+        } else {
+            sound_held_ = false;
+        }
+        const bool nmi = ciu_.nmi_line();
+        if (nmi && !nmi_line_) sound_.pulse_nmi();
+        nmi_line_ = nmi;
+
+        int c;
+        if (sound_held_) {
+            c = static_cast<int>(std::min<s64>(cycle - sound_cycles_, 64));
+        } else {
+            sound_.set_irq_line(ym_irq_);
+            c = sound_.step();
+        }
+        sound_cycles_ += c;
+        ym_.advance(static_cast<u32>(c));
+        ym_phase_ += static_cast<u32>(c);
+        while (ym_phase_ >= 64) {
+            ym_phase_ -= 64;
+            s32 l, r;
+            ym_.generate(l, r);
+            audio_.push_back(mix(l, r));
+        }
+    }
+}
+
+void Board::run_frame(const Inputs &in) {
+    in_ = in;
+    audio_.clear();
+    z80::Cpu *cpus[3] = {&cpu_a_, &cpu_b_, &cpu_c_};
+    for (int line = 0; line < kLinesPerFrame; ++line) {
+        if (line == kVblankLine) {
+            video_.render(vcu_, flip_, frame_.data());
+            for (z80::Cpu *c : cpus) c->set_irq_line(true);
+        }
+        ++lines_;
+        // 6 MHz / (60 Hz x 256 lines) = 390.6 cycles a line.
+        const s64 line_end = lines_ * kCpuClock / (60 * kLinesPerFrame);
+        for (int i = 0; i < 3; ++i)
+            while (cycles_[i] < line_end) cycles_[i] += cpus[i]->step();
+        sync_sound();
+    }
+}
+
+// ---------------------------------------------------------------------------
+
+Board::Board(romset::LoadedSet &set)
+    : bus_a_(*this, kA),
+      bus_b_(*this, kB),
+      bus_c_(*this, kC),
+      sound_bus_(*this),
+      cpu_a_(bus_a_),
+      cpu_b_(bus_b_),
+      cpu_c_(bus_c_),
+      sound_(sound_bus_),
+      ym_(kSoundClock),
+      frame_(static_cast<size_t>(Video::kWidth) * Video::kHeight, 0) {
+    rom_a_ = set.region("cpua");
+    rom_b_ = set.region("cpub");
+    rom_c_ = set.region("cpuc");
+    rom_sound_ = set.region("audiocpu");
+    video_.decode(set.region("bg0"), set.region("bg1"), set.region("proms"));
+    ym_.on_irq = [this](bool state) { ym_irq_ = state; };
+    audio_.reserve(1200);
+    reset();
+}
+
+Board::~Board() = default;
+
+void Board::reset() {
+    for (auto &v : vcu_) v.fill(0);
+    shared_ac_.fill(0);
+    shared_ab_.fill(0);
+    ram_b_.fill(0);
+    ram_c_.fill(0);
+    ram_sound_.fill(0);
+    bank_a_ = bank_b_ = 0;
+    flip_ = false;
+    ciu_.reset();
+    ym_.reset();
+    for (z80::Cpu *c : {&cpu_a_, &cpu_b_, &cpu_c_, &sound_}) {
+        c->reset();
+        c->set_irq_line(false);
+    }
+    cycles_[0] = cycles_[1] = cycles_[2] = 0;
+    sound_cycles_ = lines_ = 0;
+    ym_phase_ = 0;
+    ym_irq_ = false;
+    nmi_line_ = false;
+    sound_held_ = false;
+    std::fill(frame_.begin(), frame_.end(), 0);
+}
+
+VideoInfo Board::video() const { return {Video::kWidth, Video::kHeight, 60.0, 4.0 / 3.0}; }
+
+const std::vector<DipSetting> &Board::dip_settings() const {
+    static const std::vector<DipSetting> kDips = {
+        {"Cabinet", 0x0001, 0x0000, {{"Upright", 0x00}, {"Cocktail", 0x01}}},
+        {"Flip Screen", 0x0002, 0x0002, {{"Off", 0x02}, {"On", 0x00}}},
+        {"Service Mode", 0x0004, 0x0004, {{"Off", 0x04}, {"On", 0x00}}},
+        {"Demo Sounds", 0x0008, 0x0008, {{"Off", 0x00}, {"On", 0x08}}},
+        {"Coin A", 0x0030, 0x0030,
+         {{"2 Coins/1 Credit", 0x10}, {"1 Coin/1 Credit", 0x30}, {"2 Coins/3 Credits", 0x00}, {"1 Coin/2 Credits", 0x20}}},
+        {"Coin B", 0x00c0, 0x00c0,
+         {{"2 Coins/1 Credit", 0x40}, {"1 Coin/1 Credit", 0xc0}, {"2 Coins/3 Credits", 0x00}, {"1 Coin/2 Credits", 0x80}}},
+        {"Difficulty", 0x0300, 0x0300, {{"Easy", 0x200}, {"Medium", 0x300}, {"Hard", 0x100}, {"Hardest", 0x000}}},
+        {"Bonus Life", 0x0c00, 0x0c00,
+         {{"100k and every 150k", 0x800}, {"150k and every 200k", 0xc00}, {"150k", 0x400}, {"200k", 0x000}}},
+        {"Lives", 0x3000, 0x3000, {{"2", 0x0000}, {"3", 0x3000}, {"4", 0x2000}, {"5", 0x1000}}},
+        {"Unused (DSW B:7)", 0x4000, 0x4000, {{"Off", 0x4000}, {"On", 0x0000}}},
+        // Works only with every other switch of DSW B on.
+        {"Service Mode (buggy)", 0x8000, 0x8000, {{"Off", 0x8000}, {"On", 0x0000}}},
+    };
+    return kDips;
+}
+
+std::unique_ptr<Game> create(romset::LoadedSet &set, std::string &error) {
+    for (const char *r : {"cpua", "cpub", "cpuc", "audiocpu", "bg0", "bg1", "proms"}) {
+        if (set.region(r).empty()) {
+            error = std::string("ROM region missing: ") + r;
+            return nullptr;
+        }
+    }
+    if (set.region("cpua").size() < 0x10000 || set.region("cpub").size() < 0x10000 ||
+        set.region("cpuc").size() < 0x8000 || set.region("audiocpu").size() < 0x8000) {
+        error = "ROM regions are smaller than the board's address space";
+        return nullptr;
+    }
+    // The tile ROMs hold inverted data, gaps included.
+    for (const char *r : {"bg0", "bg1"})
+        for (u8 &byte : set.mutable_region(r)) byte = static_cast<u8>(~byte);
+    return std::make_unique<Board>(set);
+}
+
+}  // namespace tad::exzisus

@@ -58,6 +58,9 @@ add_library(tadcore STATIC
   src/boards/bloodbro/bloodbro.cpp
   src/boards/bloodbro/bloodbro_video.cpp
   src/boards/bloodbro/bloodbro_sets.cpp
+  src/boards/exzisus/exzisus.cpp
+  src/boards/exzisus/exzisus_video.cpp
+  src/boards/exzisus/exzisus_sets.cpp
   src/boards/games.cpp
 )
 target_include_directories(tadcore PUBLIC src)
@@ -78,7 +81,8 @@ target_link_libraries(tadrecomp-headless PRIVATE tadfrontend)
 set(TADRECOMP_SETS
   cabal cabala cabalukj cabaluk cabalus cabalus2
   toki tokiu tokip tokia tokiua juju
-  bloodbro bloodbroj bloodbroja bloodbrou bloodbrok)
+  bloodbro bloodbroj bloodbroja bloodbrou bloodbrok
+  exzisus exzisusa exzisust)
 if(TADRECOMP_FRONTEND)
   find_package(SDL3 CONFIG QUIET)
   if(NOT SDL3_FOUND AND TADRECOMP_FETCH_SDL)
@@ -131,7 +135,7 @@ if(TADRECOMP_TESTS)
 
   # Each board's synthetic test, then the headless program on the synthetic
   # set's files (loading by name, the CLI, PNG and WAV output).
-  foreach(board IN ITEMS cabal toki bloodbro)
+  foreach(board IN ITEMS cabal toki bloodbro exzisus)
     add_executable(${board}_synthetic_test tests/${board}_synthetic_test.cpp)
     target_link_libraries(${board}_synthetic_test PRIVATE tadcore)
     target_include_directories(${board}_synthetic_test PRIVATE tests)

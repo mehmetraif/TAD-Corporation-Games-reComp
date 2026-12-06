@@ -6,6 +6,7 @@
 
 #include "boards/bloodbro/bloodbro.h"
 #include "boards/cabal/cabal.h"
+#include "boards/exzisus/exzisus.h"
 #include "boards/toki/toki.h"
 
 namespace tad {
@@ -20,6 +21,7 @@ const romset::SetDef *const kSets[] = {
     &toki::kSetTokia,    &toki::kSetTokiua,   &toki::kSetJuju,
     &bloodbro::kSetBloodbro, &bloodbro::kSetBloodbroj, &bloodbro::kSetBloodbroja,
     &bloodbro::kSetBloodbrou, &bloodbro::kSetBloodbrok,
+    &exzisus::kSetExzisus, &exzisus::kSetExzisusa, &exzisus::kSetExzisust,
 };
 
 }  // namespace
@@ -83,6 +85,7 @@ std::unique_ptr<Game> create_game(romset::LoadedSet &set, std::string &error) {
     if (board == "cabal") return cabal::create(set, error);
     if (board == "toki") return toki::create(set, error);
     if (board == "bloodbro") return bloodbro::create(set, error);
+    if (board == "exzisus") return exzisus::create(set, error);
     error = "no runtime for board '" + std::string(board) + "'";
     return nullptr;
 }
