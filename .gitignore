@@ -1,0 +1,15 @@
+# Builds
+/build*/
+/out/
+CMakeUserPresets.json
+compile_commands.json
+.cache/
+
+# Test data fetched by scripts/fetch-cpu-tests.sh
+/tests/data/
+
+# Never commit ROM dumps or anything made from them
+*.zip
+*.7z
+roms/
+/user/

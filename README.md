@@ -1,0 +1,140 @@
+# TAD reComp
+
+Native programs for the arcade games of TAD Corporation (1987-1990):
+**Cabal**, **Toki**, **Blood Bros.** and **Exzisus**. They run on the systems
+[OSD/OS](https://github.com/mehmetraif/OSD-OS) runs on.
+
+**Bring your own ROMs.** This repository holds no ROM data, graphics, sound or
+game code. Its programs read your own dumps of your own boards, check them by
+CRC32, and play them. Don't open issues asking for ROMs.
+
+## Status
+
+| Game | State |
+|------|-------|
+| Cabal (1988) | Runtime written: 68000 + Z80 (SEI80BU), Seibu sound, YM2151, 2 x MSM5205, video. **Not yet checked against real dumps.** Trackball sets experimental. |
+| Toki (1989) | planned |
+| Blood Bros. (1990) | planned |
+| Exzisus (1987) | planned |
+
+How it works now:
+- The programs interpret the original CPUs' code with their own 68000 and Z80 cores. The cores are checked instruction by instruction against the [SingleStepTests](https://github.com/SingleStepTests) suites:
+  - Z80: 1,604,000 of 1,604,000 tests, registers, memory and T-states.
+  - 68000: every test without an address error passes with exact cycle counts, except 3: two are faulty records in the suite and one is a DIVU edge case. With the address-error tests: 991,057 of 1,000,060.
+
+Next steps:
+- A recompiler that turns *your own* ROM's 68000/Z80 code into C++ on your machine, built locally and never distributed. It will share the instruction semantics in `src/cpu/m68k/m68k_alu.h`.
+
+## Building
+
+You need CMake 3.20 or newer and a C++20 compiler (GCC 11+, Clang 14+, MSVC 2022). SDL3 is found if installed; otherwise it is downloaded and built (turn that off with `-DTADRECOMP_FETCH_SDL=OFF`).
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j
+ctest --test-dir build
+```
+
+| System | Notes |
+|--------|-------|
+| Linux x86_64 / arm64 (Raspberry Pi OS 64-bit, SteamOS) | for SDL3 from source: the X11/Wayland, ALSA/PulseAudio and DRM/GBM development packages |
+| Windows 11 x64 | Visual Studio 2022: `cmake -S . -B build -A x64`, then `cmake --build build --config Release` |
+| macOS (Apple silicon) | Xcode command-line tools |
+| FreeBSD 15 | `pkg install cmake-core ninja pkgconf sdl3` |
+| OpenBSD 8.0 | `pkg_add cmake ninja sdl3` |
+
+CI builds and tests all of them (`.github/workflows/ci.yml`).
+
+## Playing
+
+There is a program per game, named after its ROM set (`cabal`, `cabalus`, …), and `tadrecomp`, which plays any set:
+
+```sh
+./cabal --roms ~/roms/cabal.zip
+./tadrecomp --roms ~/roms          # finds a set it knows in the folder
+./tadrecomp --list                 # the sets it knows
+```
+
+`--roms` takes a zip, a folder of the set's files, or a folder holding `<set>.zip` or `<set>/`. A clone also looks for its parent's zip beside it. Files are matched by CRC32 first and then by name. A file found by name with another CRC still loads, with a warning.
+
+| Option | |
+|--------|--|
+| `--roms PATH` (`--rom`) | your dump |
+| `--game SET` | the set to play |
+| `--settings FILE` | `settings.ini`: keys, gamepad buttons, DIP switches, display; filled in with the defaults on first run |
+| `--saves DIR` | where screenshots go (`screenshots/`) |
+| `--fullscreen` | start full screen |
+| `--features LIST` | `display_shape=0` (the cabinet's 4:3, default), `=1` (whole pixels), `=2` (fill); `smooth`; `vsync` |
+
+### Controls
+
+| Action | Player 1 | Player 2 |
+|--------|----------|----------|
+| Move | arrow keys | R F D G |
+| Fire / grenade / button 3 | Left Ctrl or Z / Left Alt or X / Space or C | A / S / Q |
+| Start / coin | 1 / 5 | 2 / 6 |
+
+Other keys:
+- Service: 9.
+- Reset: F3.
+- Pause: P.
+- Full screen: F11 or Alt+Enter.
+- Screenshot: F12.
+- Quit: Esc.
+
+Gamepads:
+- D-pad or left stick to move.
+- Buttons: A, B, X; Back is coin, Start is start.
+- On trackball sets, the mouse or the right stick rolls the trackball.
+
+Every binding can be changed in `settings.ini`:
+- `[keyboard]`: SDL key names, comma-separated.
+- `[gamepad1]` / `[gamepad2]`: SDL gamepad button names.
+- `[controllers]`: which pad is which player.
+
+These are the sections OSD/OS writes.
+
+### Headless runner
+
+`tadrecomp-headless` runs a set without a window. Use it to check a dump, compare runs, or take screenshots:
+
+```sh
+./tadrecomp-headless --roms cabal.zip --frames 1200 --press 60:coin1 --press 120:start1 \
+    --screenshot cabal.png --wav cabal.wav
+```
+
+## OSD/OS
+
+The programs follow OSD/OS's recomp program contract: a program per game, started as `<set> --roms <rom> --settings <data>/settings.ini --saves <data>/saves --fullscreen --features …`. An entry for `modules/arcade/recomp-projects.json` would be:
+
+```json
+{
+  "id": "tadrecomp", "name": "TAD reComp", "license": "GPL-3.0",
+  "repo": "mehmetraif/TAD-Corporation-Games-reComp", "pins": "TADRECOMP",
+  "archive": "TADreComp", "app": "TAD reComp", "launcher": "tadrecomp",
+  "romOption": "--roms",
+  "dataArgs": ["--settings", "{data}/settings.ini", "--saves", "{data}/saves"],
+  "dataFolders": ["saves"],
+  "shape": { "cabinet": ["--features", "display_shape=0"], "fill": ["--features", "display_shape=2"] },
+  "pad": { "settings": "settings.ini", "actions": ["b1", "b2", "b3", "", "", "", "", "", "coin", "start"] }
+}
+```
+
+Release archives (`TADreComp-<version>-LINUX_ARM64`, `LINUX_X86_64`, `WINDOWS_X64`, `MACOS`) are still to be set up.
+
+## Layout
+
+| Path | What |
+|------|------|
+| `src/cpu/m68k`, `src/cpu/z80` | CPU cores |
+| `src/sound` | YM2151 (through ymfm), MSM5205 |
+| `src/machine/seibu` | SEI80BU decryption, Seibu sound link and ADPCM |
+| `src/boards/cabal` | the Cabal board, its video, its ROM sets |
+| `src/romset` | zip/DEFLATE reader, CRC32, set loading |
+| `src/frontend` | the SDL3 program, the headless runner, options and settings |
+| `tests` | ROM set tests, a board test on hand-made programs, CPU test runners (`scripts/fetch-cpu-tests.sh` fetches their data) |
+| `docs/hardware` | hardware notes |
+
+## License
+
+GPL-3.0-or-later (`LICENSE`). Third-party code and the sources of hardware information are listed in `NOTICE`. TAD Corporation's games, names and trademarks belong to their owners. This project is not affiliated with them.
