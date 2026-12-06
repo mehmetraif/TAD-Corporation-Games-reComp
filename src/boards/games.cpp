@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <unordered_set>
 
+#include "boards/bloodbro/bloodbro.h"
 #include "boards/cabal/cabal.h"
 #include "boards/toki/toki.h"
 
@@ -17,6 +18,8 @@ const romset::SetDef *const kSets[] = {
     &cabal::kSetCabaluk, &cabal::kSetCabalus, &cabal::kSetCabalus2,
     &toki::kSetToki,     &toki::kSetTokiu,    &toki::kSetTokip,
     &toki::kSetTokia,    &toki::kSetTokiua,   &toki::kSetJuju,
+    &bloodbro::kSetBloodbro, &bloodbro::kSetBloodbroj, &bloodbro::kSetBloodbroja,
+    &bloodbro::kSetBloodbrou, &bloodbro::kSetBloodbrok,
 };
 
 }  // namespace
@@ -79,6 +82,7 @@ std::unique_ptr<Game> create_game(romset::LoadedSet &set, std::string &error) {
     const std::string_view board = set.def->board;
     if (board == "cabal") return cabal::create(set, error);
     if (board == "toki") return toki::create(set, error);
+    if (board == "bloodbro") return bloodbro::create(set, error);
     error = "no runtime for board '" + std::string(board) + "'";
     return nullptr;
 }

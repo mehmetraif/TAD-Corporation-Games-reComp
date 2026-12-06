@@ -1,0 +1,225 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "boards/bloodbro/bloodbro.h"
+
+#include <algorithm>
+
+namespace tad::bloodbro {
+
+// ---------------------------------------------------------------------------
+// Main CPU (68000) memory map
+//   000000-07ffff  program ROM
+//   080000-08ffff  RAM, holding:
+//     08b000-08bfff  sprite list
+//     08c000-08c3ff  background layer    08d000-08d3ff  foreground layer
+//     08d800-08dfff  text layer          08e800-08f7ff  palette
+//   0a0000-0a000d  Seibu sound link (low byte)
+//   0c0000-0c004f  Seibu CRTC: 0c001c layer disable, 0c0020-0c0026 scroll
+//   0e0000 DIP switches, 0e0002 joysticks and buttons, 0e0004 start / service
+// ---------------------------------------------------------------------------
+
+namespace {
+
+constexpr u32 kSpriteRam = (0x8b000 - 0x80000) / 2;
+constexpr u32 kBgVram = (0x8c000 - 0x80000) / 2;
+constexpr u32 kFgVram = (0x8d000 - 0x80000) / 2;
+constexpr u32 kTextVram = (0x8d800 - 0x80000) / 2;
+constexpr u32 kPalette = (0x8e800 - 0x80000) / 2;
+constexpr u32 kCrtcLayerDisable = 0x1c / 2;
+constexpr u32 kCrtcScroll = 0x20 / 2;
+
+}  // namespace
+
+u16 Board::MainBus::read16(u32 a) {
+    a &= 0xfffffe;
+    if (a < 0x80000) return static_cast<u16>((b.main_rom_[a] << 8) | b.main_rom_[a + 1]);
+    if (a < 0x90000) return b.ram_[(a - 0x80000) >> 1];
+    if (a >= 0xa0000 && a < 0xa000e) {
+        b.sync_sound();
+        return b.sound_.main_read((a - 0xa0000) >> 1);
+    }
+    if (a >= 0xc0000 && a < 0xc0050) return b.crtc_[(a - 0xc0000) >> 1];
+    if (a >= 0xe0000 && a < 0xe0006) return b.input_word(a);
+    return 0;
+}
+
+u8 Board::MainBus::read8(u32 a) {
+    const u16 w = read16(a);
+    return static_cast<u8>((a & 1) ? w : w >> 8);
+}
+
+void Board::MainBus::write16(u32 a, u16 v) {
+    a &= 0xfffffe;
+    if (a >= 0x80000 && a < 0x90000) {
+        b.ram_[(a - 0x80000) >> 1] = v;
+    } else if (a >= 0xa0000 && a < 0xa000e) {
+        b.sync_sound();
+        b.sound_.main_write((a - 0xa0000) >> 1, static_cast<u8>(v));
+    } else if (a >= 0xc0000 && a < 0xc0050) {
+        b.crtc_[(a - 0xc0000) >> 1] = v;
+    }
+}
+
+void Board::MainBus::write8(u32 a, u8 v) {
+    a &= 0xffffff;
+    const bool low = a & 1;
+    const u32 even = a & ~1u;
+    auto merge = [&](u16 &w) { w = low ? static_cast<u16>((w & 0xff00) | v) : static_cast<u16>((w & 0x00ff) | (v << 8)); };
+    if (even >= 0x80000 && even < 0x90000) {
+        merge(b.ram_[(even - 0x80000) >> 1]);
+    } else if (even >= 0xa0000 && even < 0xa000e) {
+        if (low) {  // the link sits on the low byte lane only
+            b.sync_sound();
+            b.sound_.main_write((even - 0xa0000) >> 1, v);
+        }
+    } else if (even >= 0xc0000 && even < 0xc0050) {
+        merge(b.crtc_[(even - 0xc0000) >> 1]);
+    }
+}
+
+int Board::MainBus::irq_acknowledge(int level) {
+    // The vblank interrupt is held until the CPU takes it.
+    if (level == 4) b.main_.set_irq_level(0);
+    return -1;  // autovector
+}
+
+u16 Board::input_word(u32 a) const {
+    const u32 p1 = in_.player[0], p2 = in_.player[1];
+    switch (a) {
+    case 0xe0000: return static_cast<u16>(dips_);
+    case 0xe0002: {
+        u16 v = 0xffff;
+        auto joy = [&](u32 p, int shift) {
+            if (p & kUp) v &= static_cast<u16>(~(0x01 << shift));
+            if (p & kDown) v &= static_cast<u16>(~(0x02 << shift));
+            if (p & kLeft) v &= static_cast<u16>(~(0x04 << shift));
+            if (p & kRight) v &= static_cast<u16>(~(0x08 << shift));
+            if (p & kButton1) v &= static_cast<u16>(~(0x10 << shift));  // fire
+            if (p & kButton2) v &= static_cast<u16>(~(0x20 << shift));  // roll
+            if (p & kButton3) v &= static_cast<u16>(~(0x40 << shift));  // dynamite
+        };
+        joy(p1, 0);
+        joy(p2, 8);
+        return v;
+    }
+    case 0xe0004: {
+        u16 v = 0xffff;
+        if (p1 & kStart) v &= ~0x0001;
+        if (p2 & kStart) v &= ~0x0010;
+        if (in_.service) v &= ~0x1000;
+        return v;
+    }
+    default: return 0xffff;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Scheduling: the 68000 runs a scanline at a time and the sound Z80 follows
+// (see seibu::OplSound). The frame is drawn at the start of vblank, line 240,
+// when the level 4 interrupt is raised.
+// ---------------------------------------------------------------------------
+
+void Board::run_frame(const Inputs &in) {
+    in_ = in;
+    sound_.clear_audio();
+    sound_.set_coins(((in.player[0] & kCoin) ? 1u : 0u) | ((in.player[1] & kCoin) ? 2u : 0u));
+
+    // 59.39 Hz x 256 lines: 10 MHz / 15203.8 Hz = 657.7 cycles a line.
+    constexpr s64 kLineNum = static_cast<s64>(kMainClock) * 100;
+    constexpr s64 kLineDen = 5939 * kLinesPerFrame;
+    for (int line = 0; line < kLinesPerFrame; ++line) {
+        if (line == kVblankLine) {
+            const Video::State state = {&ram_[kBgVram],    &ram_[kFgVram],  &ram_[kTextVram],
+                                        &ram_[kSpriteRam], &ram_[kPalette], crtc_[kCrtcLayerDisable],
+                                        &crtc_[kCrtcScroll]};
+            video_.render(state, frame_.data());
+            main_.set_irq_level(4);
+        }
+        ++lines_;
+        const s64 line_end = lines_ * kLineNum / kLineDen;
+        while (main_cycles_ < line_end) main_cycles_ += main_.step();
+        sync_sound();
+    }
+}
+
+// ---------------------------------------------------------------------------
+
+namespace {
+
+constexpr seibu::OplSound::Config kSoundConfig = {Board::kSoundClock, Board::kOkiClock, true, false};
+
+}  // namespace
+
+Board::Board(romset::LoadedSet &set)
+    : main_bus_(*this),
+      main_(main_bus_),
+      sound_(kSoundConfig, set.region("audiocpu"), set.region("oki")),
+      frame_(static_cast<size_t>(Video::kWidth) * Video::kHeight, 0) {
+    main_rom_ = set.region("maincpu");
+    video_.decode(set.region("txtiles"), set.region("bgtiles"), set.region("sprites"));
+    reset();
+}
+
+Board::~Board() = default;
+
+void Board::reset() {
+    ram_.fill(0);
+    crtc_.fill(0);
+    sound_.reset();
+    main_.reset();
+    main_.set_irq_level(0);
+    main_cycles_ = lines_ = 0;
+    std::fill(frame_.begin(), frame_.end(), 0);
+}
+
+VideoInfo Board::video() const { return {Video::kWidth, Video::kHeight, kRefresh, 4.0 / 3.0}; }
+
+const std::vector<DipSetting> &Board::dip_settings() const {
+    static const std::vector<DipSetting> kDips = {
+        // In mode 2, SW1:2-3 set coin A (5/3/2/1 coins for 1 credit, values
+        // 0, 2, 4, 6) and SW1:4-5 coin B (1 coin for 6/5/3/2 credits, values
+        // 0, 8, 10, 18).
+        {"Coin Mode", 0x0001, 0x0001, {{"Mode 1", 0x01}, {"Mode 2", 0x00}}},
+        {"Coinage", 0x001e, 0x001e,
+         {{"6 Coins/1 Credit", 0x14}, {"5 Coins/1 Credit", 0x16}, {"4 Coins/1 Credit", 0x18},
+          {"3 Coins/1 Credit", 0x1a}, {"8 Coins/3 Credits", 0x02}, {"2 Coins/1 Credit", 0x1c},
+          {"5 Coins/3 Credits", 0x04}, {"3 Coins/2 Credits", 0x06}, {"1 Coin/1 Credit", 0x1e},
+          {"2 Coins/3 Credits", 0x08}, {"1 Coin/2 Credits", 0x12}, {"1 Coin/3 Credits", 0x10},
+          {"1 Coin/4 Credits", 0x0e}, {"1 Coin/5 Credits", 0x0c}, {"1 Coin/6 Credits", 0x0a},
+          {"Free Play", 0x00}}},
+        {"Starting Coin", 0x0020, 0x0020, {{"Normal", 0x20}, {"x2", 0x00}}},
+        {"Unknown (SW1:7)", 0x0040, 0x0040, {{"Off", 0x40}, {"On", 0x00}}},
+        {"Unknown (SW1:8)", 0x0080, 0x0080, {{"Off", 0x80}, {"On", 0x00}}},
+        {"Lives", 0x0300, 0x0300, {{"1", 0x000}, {"2", 0x200}, {"3", 0x300}, {"5", 0x100}}},
+        {"Bonus Life", 0x0c00, 0x0c00, {{"300K 500K+", 0xc00}, {"500K+", 0x800}, {"500K", 0x400}, {"None", 0x000}}},
+        {"Difficulty", 0x3000, 0x3000, {{"Easy", 0x2000}, {"Normal", 0x3000}, {"Hard", 0x1000}, {"Very Hard", 0x0000}}},
+        {"Allow Continue", 0x4000, 0x4000, {{"No", 0x0000}, {"Yes", 0x4000}}},
+        {"Demo Sounds", 0x8000, 0x8000, {{"Off", 0x0000}, {"On", 0x8000}}},
+    };
+    return kDips;
+}
+
+std::unique_ptr<Game> create(romset::LoadedSet &set, std::string &error) {
+    for (const char *r : {"maincpu", "audiocpu", "txtiles", "bgtiles", "sprites", "oki"}) {
+        if (set.region(r).empty()) {
+            error = std::string("ROM region missing: ") + r;
+            return nullptr;
+        }
+    }
+    if (set.region("maincpu").size() < 0x80000 || set.region("audiocpu").size() < 0x10000) {
+        error = "ROM regions are smaller than the board's address space";
+        return nullptr;
+    }
+    // The sound EPROM holds the Z80's 0000-7fff in its first half and bank 0
+    // of 8000-ffff in its second; bank 1 is the first half again.
+    std::vector<u8> &sound = set.mutable_region("audiocpu");
+    if (sound.size() == 0x10000) {
+        std::vector<u8> banked(0x20000, 0xff);
+        std::copy(sound.begin(), sound.begin() + 0x8000, banked.begin());
+        std::copy(sound.begin() + 0x8000, sound.end(), banked.begin() + 0x10000);
+        std::copy(sound.begin(), sound.begin() + 0x8000, banked.begin() + 0x18000);
+        sound = std::move(banked);
+    }
+    return std::make_unique<Board>(set);
+}
+
+}  // namespace tad::bloodbro

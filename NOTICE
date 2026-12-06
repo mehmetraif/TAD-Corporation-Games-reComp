@@ -28,6 +28,14 @@ BSD-3-Clause, and rewritten here:
   src/mame/seibu/toki.cpp       Jarek Parchanski: Toki memory maps, video
                                 layout and scroll registers, inputs, DIP
                                 switches, ROM set catalogue, PCB notes
+  src/mame/seibu/bloodbro.cpp   Carlos A. Lozano: Blood Bros. memory maps,
+                                video layout, inputs, DIP switches, ROM set
+                                catalogue, PCB notes by Guru
+  src/mame/seibu/seibu_crtc.cpp Angelo Salese: the Seibu CRTC's layer
+                                enable and scroll registers
+  src/mame/seibu/sei021x_sei0220_spr.cpp
+                                David Graves and others: the SEI0210 sprite
+                                format and its priorities
   src/devices/sound/okim6295.cpp
                                 Mirko Buffoni, Aaron Giles: the MSM6295's
                                 command protocol and volume table

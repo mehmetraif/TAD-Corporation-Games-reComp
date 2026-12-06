@@ -14,7 +14,7 @@ CRC32, and play them. Don't open issues asking for ROMs.
 |------|-------|
 | Cabal (1988) | Runtime written: 68000 + Z80 (SEI80BU), Seibu sound, YM2151, 2 x MSM5205, video. **Not yet checked against real dumps.** Trackball sets experimental. |
 | Toki (1989) | Runtime written: 68000 + Z80 (SEI80BU), Seibu sound with ROM banking, YM3812, MSM6295, video drawn a line at a time. **Not yet checked against real dumps.** |
-| Blood Bros. (1990) | planned |
+| Blood Bros. (1990) | Runtime written: 68000 + Z80, Seibu sound with ROM banking, YM3812, MSM6295, Seibu CRTC, SEI0210 sprites with priorities. **Not yet checked against real dumps.** |
 | Exzisus (1987) | planned |
 
 How it works now:
@@ -47,7 +47,7 @@ CI builds and tests all of them (`.github/workflows/ci.yml`).
 
 ## Playing
 
-There is a program per game, named after its ROM set (`cabal`, `cabalus`, `toki`, `juju`, …), and `tadrecomp`, which plays any set:
+There is a program per game, named after its ROM set (`cabal`, `cabalus`, `toki`, `juju`, `bloodbro`, …), and `tadrecomp`, which plays any set:
 
 ```sh
 ./cabal --roms ~/roms/cabal.zip
@@ -130,7 +130,7 @@ Release archives (`TADreComp-<version>-LINUX_ARM64`, `LINUX_X86_64`, `WINDOWS_X6
 | `src/sound` | YM2151 and YM3812 (through ymfm), MSM5205, MSM6295 |
 | `src/video` | tile graphics decoding, palette formats |
 | `src/machine/seibu` | SEI80BU decryption, Seibu sound link and ADPCM, the YM3812/MSM6295 sound board |
-| `src/boards/cabal`, `src/boards/toki` | each board, its video, its ROM sets |
+| `src/boards/cabal`, `src/boards/toki`, `src/boards/bloodbro` | each board, its video, its ROM sets |
 | `src/romset` | zip/DEFLATE reader, CRC32, set loading |
 | `src/frontend` | the SDL3 program, the headless runner, options and settings |
 | `tests` | ROM set tests, a test per board on hand-made programs, CPU test runners (`scripts/fetch-cpu-tests.sh` fetches their data) |

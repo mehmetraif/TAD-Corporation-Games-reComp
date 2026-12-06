@@ -1,0 +1,109 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Blood Bros. (TAD Corporation, 1990): 68000 main CPU, Seibu Sound System
+// (Z80, YM3812, OKI MSM6295), Seibu CRTC with three tile layers, and the
+// SEI0210 sprite generator with its multi-tile sprites.
+//
+// Memory maps, video layout and timings follow MAME's bloodbro.cpp
+// (BSD-3-Clause, Carlos A. Lozano), seibu_crtc.cpp and
+// sei021x_sei0220_spr.cpp, and the PCB notes in them; see NOTICE.
+#pragma once
+
+#include <array>
+#include <memory>
+#include <span>
+#include <string>
+#include <vector>
+
+#include "boards/game.h"
+#include "cpu/m68k/m68k.h"
+#include "machine/seibu/seibu_opl_sound.h"
+#include "romset/romset.h"
+
+namespace tad::bloodbro {
+
+extern const romset::SetDef kSetBloodbro, kSetBloodbroj, kSetBloodbroja, kSetBloodbrou, kSetBloodbrok;
+
+class Video {
+public:
+    static constexpr int kWidth = 256;
+    static constexpr int kHeight = 224;
+    static constexpr int kFirstLine = 16;  // visible lines are 16..239
+
+    void decode(std::span<const u8> chars, std::span<const u8> tiles, std::span<const u8> sprites);
+
+    struct State {
+        const u16 *bg_vram;    // 32x16 16x16 tiles: cccctttt tttttttt
+        const u16 *fg_vram;    // the same; tiles from 0x1000 of the tile ROM
+        const u16 *text_vram;  // 32x32 8x8 tiles
+        const u16 *spriteram;  // 512 entries of 4 words
+        const u16 *palette;    // 2048 entries, xBGR 4:4:4
+        u16 layer_disable;     // CRTC register 1c: bit 0 bg, 1 fg, 3 text, 4 sprites
+        const u16 *scroll;     // CRTC registers 20-26: bg X, bg Y, fg X, fg Y
+    };
+    // Draws the visible picture: kWidth x kHeight XRGB8888 pixels.
+    void render(const State &state, u32 *out) const;
+
+private:
+    std::vector<u8> chars_, tiles_, sprites_;
+    u32 char_count_ = 0, tile_count_ = 0, sprite_count_ = 0;
+};
+
+class Board final : public Game {
+public:
+    explicit Board(romset::LoadedSet &set);
+    ~Board() override;
+
+    void reset() override;
+    void run_frame(const Inputs &in) override;
+    const u32 *frame() const override { return frame_.data(); }
+    VideoInfo video() const override;
+    const std::vector<s16> &audio() const override { return sound_.audio(); }
+    int audio_rate() const override { return sound_.sample_rate(); }
+    const std::vector<DipSetting> &dip_settings() const override;
+    u32 dips() const override { return dips_; }
+    void set_dips(u32 value) override { dips_ = value & 0xffff; }
+
+    static constexpr u32 kMainClock = 10'000'000;   // 20 MHz / 2
+    static constexpr u32 kSoundClock = 3'579'545;   // 7.15909 MHz / 2: Z80, YM3812
+    static constexpr u32 kOkiClock = 1'000'000;     // 12 MHz / 12
+    static constexpr double kRefresh = 59.39;
+    static constexpr int kLinesPerFrame = 256;
+    static constexpr int kVblankLine = 240;
+
+private:
+    struct MainBus final : m68k::Bus {
+        Board &b;
+        explicit MainBus(Board &board) : b(board) {}
+        u8 read8(u32 a) override;
+        u16 read16(u32 a) override;
+        void write8(u32 a, u8 v) override;
+        void write16(u32 a, u16 v) override;
+        int irq_acknowledge(int level) override;
+    };
+
+    u16 input_word(u32 a) const;
+    void sync_sound() { sound_.sync(main_cycles_, kMainClock); }
+
+    std::span<const u8> main_rom_;
+    MainBus main_bus_;
+    m68k::Cpu main_;
+    seibu::OplSound sound_;
+    Video video_;
+
+    // 080000-08ffff: work RAM, with the sprite list, tile layers and palette
+    // at fixed places in it.
+    std::array<u16, 0x8000> ram_{};
+    std::array<u16, 0x28> crtc_{};  // 0c0000-0c004f
+
+    s64 main_cycles_ = 0;
+    s64 lines_ = 0;
+
+    u32 dips_ = 0xffff;
+    Inputs in_{};
+
+    std::vector<u32> frame_;
+};
+
+std::unique_ptr<Game> create(romset::LoadedSet &set, std::string &error);
+
+}  // namespace tad::bloodbro
