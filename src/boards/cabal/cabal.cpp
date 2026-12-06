@@ -323,7 +323,8 @@ void Board::run_frame(const Inputs &in) {
 // ---------------------------------------------------------------------------
 
 Board::Board(romset::LoadedSet &set)
-    : trackball_(set.def->variant == kTrackball),
+    : set_(&set),
+      trackball_(set.def->variant == kTrackball),
       main_bus_(*this),
       sound_bus_(*this),
       main_(main_bus_),
@@ -418,6 +419,69 @@ std::unique_ptr<Game> create(romset::LoadedSet &set, std::string &error) {
         return nullptr;
     }
     return std::make_unique<Board>(set);
+}
+
+// ---------------------------------------------------------------------------
+// Inspect
+// ---------------------------------------------------------------------------
+
+namespace {
+enum CabalLayer { kLayerBg, kLayerText };
+}
+
+std::vector<GfxBank> Board::gfx_banks() const { return video_.banks(); }
+
+std::vector<u32> Board::palette() const {
+    std::vector<u32> rgb(palette_.size());
+    for (size_t i = 0; i < rgb.size(); ++i) rgb[i] = gfx::xbgr444(palette_[i]);
+    return rgb;
+}
+
+void Board::graphics_changed() {
+    video_.decode(set_->region("chars"), set_->region("tiles"), set_->region("sprites"));
+}
+
+std::vector<TileLayer> Board::tile_layers() const {
+    return {{"Background", 1, 16, 16, 16}, {"Text", 0, 32, 32, 64}};
+}
+
+Cell Board::cell(int layer, int col, int row) const {
+    if (layer == kLayerBg && col >= 0 && col < 16 && row >= 0 && row < 16) {
+        const u16 v = bg_vram_[row * 16 + col];
+        return {v & 0xfffu, static_cast<u32>(v >> 12)};
+    }
+    if (layer == kLayerText && col >= 0 && col < 32 && row >= 0 && row < 32) {
+        const u16 v = text_vram_[row * 32 + col];
+        return {v & 0x3ffu, static_cast<u32>(v >> 10)};
+    }
+    return {};
+}
+
+void Board::set_cell(int layer, int col, int row, const Cell &c) {
+    if (layer == kLayerBg && col >= 0 && col < 16 && row >= 0 && row < 16)
+        bg_vram_[row * 16 + col] = static_cast<u16>(((c.colour & 15) << 12) | (c.code & 0xfff));
+    else if (layer == kLayerText && col >= 0 && col < 32 && row >= 0 && row < 32)
+        text_vram_[row * 32 + col] = static_cast<u16>(((c.colour & 63) << 10) | (c.code & 0x3ff));
+}
+
+std::vector<SpriteInfo> Board::sprites() const {
+    std::vector<SpriteInfo> out;
+    const u16 *list = ram_.data() + 0x1c00;  // 0x43800
+    for (int i = 0; i < 256; ++i) {
+        const u16 *w = list + i * 4;
+        if (!(w[0] & 0x100)) continue;
+        SpriteInfo s;
+        s.index = i;
+        s.bank = 2;
+        s.colour = (w[2] & 0x7800u) >> 11;
+        s.x = w[2] & 0x1ff;
+        if (s.x > 256) s.x -= 512;
+        s.y = (w[0] & 0xff) - Video::kFirstLine;
+        s.flip_x = w[2] & 0x0400;
+        s.tiles = {w[1] & 0xfffu};
+        out.push_back(std::move(s));
+    }
+    return out;
 }
 
 }  // namespace tad::cabal

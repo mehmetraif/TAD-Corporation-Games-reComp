@@ -12,6 +12,8 @@
 
 namespace tad {
 
+class Inspect;
+
 // Controls held this frame. Bits of Inputs::player[n].
 enum Control : u32 {
     kUp = 1u << 0,
@@ -78,6 +80,9 @@ public:
     // Non-volatile state to keep between runs (none on boards without it).
     virtual std::vector<u8> save_nvram() const { return {}; }
     virtual void load_nvram(std::span<const u8>) {}
+
+    // The board's graphics, video RAM and sprites, for the editors.
+    virtual Inspect *inspect() { return nullptr; }
 };
 
 }  // namespace tad

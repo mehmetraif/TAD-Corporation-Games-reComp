@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "boards/game.h"
+#include "romset/patch.h"
 #include "romset/romset.h"
 
 namespace tad::frontend {
@@ -25,6 +26,7 @@ struct Options {
     std::filesystem::path saves;     // --saves: folder for screenshots and saves
     bool fullscreen = false;
     std::map<std::string, std::string> features;  // --features: "name=value", "name" (=1), "-name" (=0)
+    std::vector<std::filesystem::path> patches;    // --patch: edits (.tadpatch) applied to the ROMs, in order
     bool list = false;
     bool help = false;
     bool version = false;
@@ -66,8 +68,12 @@ private:
 struct Session {
     romset::LoadedSet set;
     std::unique_ptr<Game> game;
+    romset::LoadedSet dumped;              // the ROMs as loaded, before patches (kept when asked)
+    std::vector<romset::Patch> patches;    // those applied, in order
 };
-bool open_session(const Options &options, Session &session, std::string &error);
+// Loads the set, applies the options' patches and creates the game. With
+// `keep_dump`, keeps a copy of the ROMs before the patches in `dumped`.
+bool open_session(const Options &options, Session &session, std::string &error, bool keep_dump = false);
 
 // DIP switches by name and choice label ([dips] in settings.ini).
 void apply_dips(Game &game, const Ini &ini);

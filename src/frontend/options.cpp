@@ -7,6 +7,7 @@
 #include <sstream>
 
 #include "boards/games.h"
+#include "romset/patch.h"
 
 namespace tad::frontend {
 
@@ -94,6 +95,9 @@ bool parse_options(int argc, char **argv, bool headless, const char *builtin_set
         } else if (arg == "--features") {
             if (!take(v)) return false;
             add_features(o, v);
+        } else if (arg == "--patch") {
+            if (!take(v)) return false;
+            o.patches.emplace_back(v);
         } else if (arg == "--fullscreen") {
             o.fullscreen = true;
         } else if (arg == "--windowed") {
@@ -147,6 +151,8 @@ std::string usage(const char *program, bool headless) {
          "  --saves DIR          where screenshots and saves go\n"
          "  --features LIST      name=value,name,-name: display_shape=0|1|2 (4:3,\n"
          "                       whole pixels, fill), smooth, vsync\n"
+         "  --patch FILE         apply your edits (.tadpatch, from tadedit) to the ROMs;\n"
+         "                       can be given more than once\n"
          "  --fullscreen         start full screen\n"
          "  --list               list the sets and exit\n"
          "  --version            print the version and exit\n";
@@ -227,7 +233,7 @@ const std::map<std::string, std::string> *Ini::section(const std::string &name) 
 
 // ---------------------------------------------------------------------------
 
-bool open_session(const Options &o, Session &session, std::string &error) {
+bool open_session(const Options &o, Session &session, std::string &error, bool keep_dump) {
     if (o.roms.empty()) {
         error = "no ROMs given: start it with --roms <your zip or folder>";
         return false;
@@ -255,6 +261,16 @@ bool open_session(const Options &o, Session &session, std::string &error) {
     }
     std::fprintf(stderr, "the set %s (%s)\n", def->name, def->title);
     if (!report.wrong_crc.empty()) std::fprintf(stderr, "warning: %s\n", trim(report.summary()).c_str());
+    if (keep_dump) session.dumped = session.set;
+    for (const fs::path &p : o.patches) {
+        romset::Patch patch;
+        if (!romset::load_patch(p, patch, error) || !romset::apply_patch(session.set, patch, error)) {
+            error = p.string() + ": " + error;
+            return false;
+        }
+        std::fprintf(stderr, "patch %s applied\n", p.string().c_str());
+        session.patches.push_back(std::move(patch));
+    }
     session.game = create_game(session.set, error);
     return session.game != nullptr;
 }

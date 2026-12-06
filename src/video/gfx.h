@@ -24,6 +24,12 @@ struct Layout {
 // Decodes `count` tiles (all that fit, when 0) into width*height bytes each.
 std::vector<u8> decode(std::span<const u8> src, const Layout &layout, u32 &count);
 
+// One tile, `index`, to width*height pens in `out`.
+void decode_tile(std::span<const u8> src, const Layout &layout, u32 index, u8 *out);
+// The reverse: writes width*height pens (their low `planes` bits) as tile
+// `index` of `dst`, leaving every other bit as it was.
+void encode_tile(std::span<u8> dst, const Layout &layout, u32 index, const u8 *pens);
+
 // xBGR 4:4:4 (red in the low nibble) to XRGB8888.
 inline u32 xbgr444(u16 w) {
     const u32 r = (w & 15) * 17, g = ((w >> 4) & 15) * 17, b = ((w >> 8) & 15) * 17;

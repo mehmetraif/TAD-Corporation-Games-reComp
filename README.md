@@ -22,7 +22,11 @@ How it works now:
   - Z80: 1,604,000 of 1,604,000 tests, registers, memory and T-states.
   - 68000: every test without an address error passes with exact cycle counts, except 3: two are faulty records in the suite and one is a DIVU edge case. With the address-error tests: 991,057 of 1,000,060.
 
+Editing:
+- `tadedit` edits the games' graphics while they run: sprites, tiles, text. It saves your edits as a patch that the programs apply with `--patch`, or as ROM files for EPROMs. See [docs/editor.md](docs/editor.md).
+
 Next steps:
+- A tracer that finds the level data behind the tilemaps in the program ROMs, so that stages can be edited too.
 - A recompiler that turns *your own* ROM's 68000/Z80 code into C++ on your machine, built locally and never distributed. It will share the instruction semantics in `src/cpu/m68k/m68k_alu.h`.
 
 ## Building
@@ -63,6 +67,7 @@ There is a program per game, named after its ROM set (`cabal`, `cabalus`, `toki`
 | `--game SET` | the set to play |
 | `--settings FILE` | `settings.ini`: keys, gamepad buttons, DIP switches, display; filled in with the defaults on first run |
 | `--saves DIR` | where screenshots go (`screenshots/`) |
+| `--patch FILE` | apply your edits from `tadedit` (a `.tadpatch`); can be given more than once |
 | `--fullscreen` | start full screen |
 | `--features LIST` | `display_shape=0` (the cabinet's 4:3, default), `=1` (whole pixels), `=2` (fill); `smooth`; `vsync` |
 
@@ -133,7 +138,8 @@ Release archives (`TADreComp-<version>-LINUX_ARM64`, `LINUX_X86_64`, `WINDOWS_X6
 | `src/machine/taito` | the PC060HA sound communication chip |
 | `src/boards/cabal`, `toki`, `bloodbro`, `exzisus` | each board, its video, its ROM sets |
 | `src/romset` | zip/DEFLATE reader, CRC32, set loading |
-| `src/frontend` | the SDL3 program, the headless runner, options and settings |
+| `src/frontend` | the SDL3 program, the headless runner, options and settings, PNG |
+| `src/editor` | `tadedit`: the graphics editor (Dear ImGui) and its model |
 | `tests` | ROM set tests, a test per board on hand-made programs, CPU test runners (`scripts/fetch-cpu-tests.sh` fetches their data) |
 | `docs/hardware` | hardware notes |
 

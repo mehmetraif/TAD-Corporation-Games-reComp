@@ -77,7 +77,7 @@ jobs:
         uses: vmactions/freebsd-vm@811efaaac0668df8bfb8308c3ec997b5ab50037b # v1.6.0
         with:
           release: ${{ env.FREEBSD_RELEASE }}
-          prepare: env ASSUME_ALWAYS_YES=yes pkg install -y cmake-core ninja pkgconf sdl3
+          prepare: env ASSUME_ALWAYS_YES=yes pkg install -y cmake-core ninja pkgconf sdl3 git
           run: |
             cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DTADRECOMP_FETCH_SDL=OFF
             cmake --build build
@@ -92,7 +92,7 @@ jobs:
         uses: vmactions/openbsd-vm@f1ca8bc8ecc5b6ef7218e5b914836e067e1546d3 # v1.4.9
         with:
           release: ${{ env.OPENBSD_RELEASE }}
-          prepare: pkg_add -I cmake ninja sdl3
+          prepare: pkg_add -I cmake ninja sdl3 git
           run: |
             cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DTADRECOMP_FETCH_SDL=OFF
             cmake --build build

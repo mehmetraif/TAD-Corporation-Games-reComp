@@ -1,0 +1,1315 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// tadedit: plays a game and edits its graphics while it runs.
+//
+// The tiles are edited in the ROM regions as the board decodes them; the
+// game shows every change at once. Saving writes a patch (.tadpatch) that the
+// programs apply with --patch, or the ROM files themselves (for EPROMs).
+// Tilemap edits change video RAM only: the game redraws over them.
+#include <SDL3/SDL.h>
+#include <SDL3/SDL_main.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <deque>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include "boards/games.h"
+#include "editor/document.h"
+#include "frontend/controls.h"
+#include "frontend/options.h"
+#include "frontend/png.h"
+#include "imgui.h"
+#include "imgui_impl_sdl3.h"
+#include "imgui_impl_sdlrenderer3.h"
+
+using namespace tad;
+using namespace tad::frontend;
+using namespace tad::editor;
+
+namespace fs = std::filesystem;
+
+namespace {
+
+// The game's keys while its window has the focus (as tadrecomp's defaults).
+const std::pair<const char *, SDL_Scancode> kKeys[] = {
+    {"p1_up", SDL_SCANCODE_UP},      {"p1_down", SDL_SCANCODE_DOWN}, {"p1_left", SDL_SCANCODE_LEFT},
+    {"p1_right", SDL_SCANCODE_RIGHT}, {"p1_b1", SDL_SCANCODE_LCTRL}, {"p1_b1", SDL_SCANCODE_Z},
+    {"p1_b2", SDL_SCANCODE_LALT},    {"p1_b2", SDL_SCANCODE_X},      {"p1_b3", SDL_SCANCODE_SPACE},
+    {"p1_b3", SDL_SCANCODE_C},       {"start1", SDL_SCANCODE_1},     {"coin1", SDL_SCANCODE_5},
+    {"start2", SDL_SCANCODE_2},      {"coin2", SDL_SCANCODE_6},      {"service", SDL_SCANCODE_9},
+};
+
+constexpr u32 kBackdrop = 0xff302030;  // behind transparent pens
+
+ImU32 im_colour(u32 argb) {
+    return IM_COL32((argb >> 16) & 0xff, (argb >> 8) & 0xff, argb & 0xff, 0xff);
+}
+
+// An SDL texture for a picture the UI draws.
+class Texture {
+public:
+    explicit Texture(SDL_PixelFormat format = SDL_PIXELFORMAT_ARGB8888) : format_(format) {}
+    ~Texture() {
+        if (tex_) SDL_DestroyTexture(tex_);
+    }
+    Texture(const Texture &) = delete;
+    Texture &operator=(const Texture &) = delete;
+
+    void update(SDL_Renderer *r, int w, int h, const u32 *pixels) {
+        if (w <= 0 || h <= 0) return;
+        if (!tex_ || w != w_ || h != h_) {
+            if (tex_) SDL_DestroyTexture(tex_);
+            tex_ = SDL_CreateTexture(r, format_, SDL_TEXTUREACCESS_STREAMING, w, h);
+            if (!tex_) return;
+            SDL_SetTextureScaleMode(tex_, SDL_SCALEMODE_NEAREST);
+            SDL_SetTextureBlendMode(tex_, SDL_BLENDMODE_BLEND);
+            w_ = w;
+            h_ = h;
+        }
+        SDL_UpdateTexture(tex_, nullptr, pixels, w * 4);
+    }
+    ImTextureID id() const { return static_cast<ImTextureID>(reinterpret_cast<intptr_t>(tex_)); }
+    explicit operator bool() const { return tex_ != nullptr; }
+
+private:
+    SDL_PixelFormat format_;
+    SDL_Texture *tex_ = nullptr;
+    int w_ = 0, h_ = 0;
+};
+
+enum class PathAction { None, SavePatch, ExportRoms, ExportPng, ImportPng };
+
+class App {
+public:
+    App(const Options &o, Session &session) : o_(o), session_(session), doc_(session) {}
+    ~App();
+    bool init(std::string &error);
+    // Runs until the window closes, or for `frames` frames if not 0 (then
+    // writing the window to `screenshot`, if given).
+    void run(int frames, const fs::path &screenshot);
+    // Drives the UI as a user would (a stroke on the open block, then
+    // Ctrl+Z) and reports what happened: for tests.
+    void self_test() { self_test_ = true; }
+    // Opens tiles from the start: "BANK:CODE[:WxH]" (bank by number, code in hex).
+    bool open_at_start(const std::string &what);
+
+private:
+    // Frame.
+    void run_game();
+    void push_audio();
+    void draw_ui();
+    void shortcuts();
+    void menu_bar();
+    void game_window();
+    void tiles_window();
+    void editor_window();
+    void palette_window();
+    void tilemap_window();
+    void sprites_window();
+    void path_popup();
+    void status_bar();
+
+    // Helpers.
+    u32 pen_colour(const GfxBank &bank, u32 colour, int pen) const;
+    void tile_pixels(int bank, u32 code, u32 colour, u32 *dst, int pitch, bool backdrop);
+    void open_block(const Block &block);
+    void select_tile(int bank, u32 code, u32 colour);
+    void message(std::string text);
+    void ask_path(PathAction action, const std::string &title, fs::path suggestion);
+    void do_path(PathAction action, const fs::path &path);
+    fs::path work_dir() const;
+    fs::path default_patch_path() const;
+    std::string block_name() const;
+    void save_screenshot(const fs::path &path);
+    void self_test_step(int frame);
+
+    const Options &o_;
+    Session &session_;
+    Document doc_;
+
+    SDL_Window *window_ = nullptr;
+    SDL_Renderer *renderer_ = nullptr;
+    SDL_AudioStream *audio_ = nullptr;
+    float scale_ = 1.0f;
+    std::string ini_path_;
+
+    // Game.
+    bool paused_ = false;
+    bool step_ = false;
+    bool sound_ = true;
+    bool game_focus_ = false;
+    Texture game_tex_{SDL_PIXELFORMAT_XRGB8888};
+    bool sprite_boxes_ = true;
+    int hot_sprite_ = -1;  // SpriteInfo::index of the open sprite
+    std::vector<SpriteInfo> sprites_;
+    std::vector<u32> palette_;
+
+    // Windows.
+    bool show_game_ = true, show_tiles_ = true, show_editor_ = true, show_palette_ = true, show_tilemap_ = true,
+         show_sprites_ = true;
+
+    // Tile browser.
+    int bank_ = 0;
+    u32 colour_ = 0;
+    bool grey_ = false;
+    int columns_ = 16;
+    int sheet_zoom_ = 2;
+    int block_w_ = 1, block_h_ = 1;
+    bool block_columns_ = false;
+    u32 goto_code_ = 0;
+    std::optional<u32> scroll_to_;
+    Texture sheet_tex_;
+    std::vector<u32> sheet_px_;
+
+    // Pixel editor.
+    Block block_;
+    int tool_ = 0;  // 0 pencil, 1 fill, 2 pick
+    int fg_ = 1, bg_ = 0;
+    int zoom_ = 12;
+    bool grid_ = true;
+    int last_x_ = -1, last_y_ = -1;
+    std::vector<u8> clip_;
+    int clip_w_ = 0, clip_h_ = 0;
+    Texture block_tex_;
+    std::vector<u32> block_px_;
+    ImVec2 canvas_origin_{};
+    bool self_test_ = false;
+    std::vector<u8> self_test_pens_;
+
+    // Tilemaps.
+    int layer_ = 0;
+    int map_zoom_ = 1;
+    bool map_grid_ = false;
+    int map_mode_ = 0;  // 0 pick, 1 paint
+    Texture map_tex_;
+    std::vector<u32> map_px_;
+
+    // Paths asked for, and file dialogs answering from other threads.
+    PathAction path_action_ = PathAction::None;
+    std::string path_title_;
+    char path_buf_[1024] = {};
+    bool open_path_popup_ = false;
+    std::mutex dialog_mutex_;
+    std::optional<std::string> dialog_result_;
+    fs::path patch_path_;
+
+    std::string status_;
+    u64 status_until_ = 0;
+};
+
+App::~App() {
+    ImGui_ImplSDLRenderer3_Shutdown();
+    ImGui_ImplSDL3_Shutdown();
+    if (ImGui::GetCurrentContext()) ImGui::DestroyContext();
+    if (audio_) SDL_DestroyAudioStream(audio_);
+    if (renderer_) SDL_DestroyRenderer(renderer_);
+    if (window_) SDL_DestroyWindow(window_);
+    SDL_Quit();
+}
+
+bool App::init(std::string &error) {
+    if (!SDL_Init(SDL_INIT_VIDEO)) {
+        error = std::string("SDL: ") + SDL_GetError();
+        return false;
+    }
+    scale_ = SDL_GetDisplayContentScale(SDL_GetPrimaryDisplay());
+    if (scale_ <= 0) scale_ = 1.0f;
+    const std::string title = std::string("TAD reComp editor - ") + session_.set.def->title;
+    window_ = SDL_CreateWindow(title.c_str(), static_cast<int>(1600 * scale_), static_cast<int>(900 * scale_),
+                               SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
+    if (!window_) {
+        error = std::string("SDL window: ") + SDL_GetError();
+        return false;
+    }
+    renderer_ = SDL_CreateRenderer(window_, nullptr);
+    if (!renderer_) {
+        error = std::string("SDL renderer: ") + SDL_GetError();
+        return false;
+    }
+
+    IMGUI_CHECKVERSION();
+    ImGui::CreateContext();
+    ImGuiIO &io = ImGui::GetIO();
+    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+    if (!o_.saves.empty()) {
+        std::error_code ec;
+        fs::create_directories(o_.saves, ec);
+        ini_path_ = (o_.saves / "tadedit-layout.ini").string();
+        io.IniFilename = ini_path_.c_str();
+    } else {
+        io.IniFilename = nullptr;
+    }
+    ImGui::StyleColorsDark();
+    ImGuiStyle &style = ImGui::GetStyle();
+    style.FrameRounding = 2.0f;
+    style.ScaleAllSizes(scale_);
+    style.FontScaleDpi = scale_;
+    ImGui_ImplSDL3_InitForSDLRenderer(window_, renderer_);
+    ImGui_ImplSDLRenderer3_Init(renderer_);
+
+    if (SDL_InitSubSystem(SDL_INIT_AUDIO)) {
+        const SDL_AudioSpec spec{SDL_AUDIO_S16, 1, doc_.game().audio_rate()};
+        audio_ = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, nullptr, nullptr);
+        if (audio_) SDL_ResumeAudioStreamDevice(audio_);
+    }
+
+    patch_path_ = default_patch_path();
+    // The first sprite bank, else the first bank.
+    for (size_t i = 0; i < doc_.banks().size(); ++i)
+        if (doc_.banks()[i].name.find("Sprite") != std::string::npos) bank_ = static_cast<int>(i);
+    palette_ = doc_.inspect().palette();
+    return true;
+}
+
+fs::path App::work_dir() const {
+    if (!o_.saves.empty()) return o_.saves;
+    std::error_code ec;
+    if (fs::is_directory(o_.roms, ec)) return o_.roms;
+    return o_.roms.has_parent_path() ? o_.roms.parent_path() : fs::path(".");
+}
+
+fs::path App::default_patch_path() const {
+    if (!o_.patches.empty()) return o_.patches.front();
+    return work_dir() / (std::string(session_.set.def->name) + ".tadpatch");
+}
+
+void App::message(std::string text) {
+    std::fprintf(stderr, "%s\n", text.c_str());
+    status_ = std::move(text);
+    status_until_ = SDL_GetTicks() + 6000;
+}
+
+u32 App::pen_colour(const GfxBank &bank, u32 colour, int pen) const {
+    const int pens = 1 << bank.layout.planes;
+    if (grey_) {
+        const u32 v = static_cast<u32>(pen * 255 / (pens - 1));
+        return 0xff000000u | (v << 16) | (v << 8) | v;
+    }
+    const size_t i = bank.palette_base + static_cast<size_t>(colour) * pens + static_cast<size_t>(pen);
+    return 0xff000000u | (i < palette_.size() ? palette_[i] & 0xffffff : 0);
+}
+
+// One tile into an ARGB picture; the transparent pen shows the backdrop.
+void App::tile_pixels(int bank, u32 code, u32 colour, u32 *dst, int pitch, bool backdrop) {
+    const GfxBank &b = doc_.banks()[static_cast<size_t>(bank)];
+    const int tw = b.layout.width, th = b.layout.height;
+    u8 pens[256];
+    doc_.read_tile(bank, code, pens);
+    u32 lut[16];
+    for (int p = 0; p < (1 << b.layout.planes); ++p) lut[p] = pen_colour(b, colour, p);
+    for (int y = 0; y < th; ++y)
+        for (int x = 0; x < tw; ++x) {
+            const u8 pen = pens[y * tw + x];
+            dst[y * pitch + x] = pen == b.transparent ? (backdrop ? kBackdrop : 0u) : lut[pen];
+        }
+}
+
+void App::open_block(const Block &block) {
+    block_ = block;
+    const int pens = 1 << doc_.banks()[static_cast<size_t>(block.bank)].layout.planes;
+    fg_ = std::min(fg_, pens - 1);
+    bg_ = std::min(bg_, pens - 1);
+    show_editor_ = true;
+}
+
+void App::select_tile(int bank, u32 code, u32 colour) {
+    bank_ = bank;
+    colour_ = colour;
+    hot_sprite_ = -1;
+    open_block(Block::run(bank, code, block_w_, block_h_, block_columns_, colour));
+    scroll_to_ = code;
+}
+
+std::string App::block_name() const {
+    if (block_.tiles.empty()) return "block";
+    char buf[64];
+    std::snprintf(buf, sizeof buf, "%s-%s-%05x", session_.set.def->name,
+                  doc_.banks()[static_cast<size_t>(block_.bank)].region.c_str(), block_.tiles.front());
+    return buf;
+}
+
+bool App::open_at_start(const std::string &what) {
+    int bank = 0, w = 1, h = 1;
+    unsigned code = 0;
+    const int n = std::sscanf(what.c_str(), "%d:%x:%dx%d", &bank, &code, &w, &h);
+    if (n < 2 || bank < 0 || bank >= static_cast<int>(doc_.banks().size()) || w < 1 || h < 1) return false;
+    block_w_ = std::min(w, 16);
+    block_h_ = std::min(h, 16);
+    select_tile(bank, code, 0);
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// Running
+// ---------------------------------------------------------------------------
+
+void App::run_game() {
+    if (paused_ && !step_) return;
+    step_ = false;
+    Inputs in;
+    if (game_focus_ && !ImGui::GetIO().WantTextInput) {
+        const bool *keys = SDL_GetKeyboardState(nullptr);
+        for (const auto &[control, sc] : kKeys)
+            if (keys[sc]) press(in, control);
+    }
+    doc_.game().run_frame(in);
+    push_audio();
+}
+
+void App::push_audio() {
+    if (!audio_) return;
+    const std::vector<s16> &a = doc_.game().audio();
+    if (!sound_ || paused_ || a.empty()) return;
+    const int frame_bytes = static_cast<int>(a.size() * sizeof(s16));
+    const int target = frame_bytes * 3;
+    const int queued = SDL_GetAudioStreamQueued(audio_);
+    if (queued > target * 4) SDL_ClearAudioStream(audio_);
+    const float drift = static_cast<float>(target - queued) / static_cast<float>(target);
+    SDL_SetAudioStreamFrequencyRatio(audio_, 1.0f - 0.005f * std::clamp(drift, -1.0f, 1.0f));
+    SDL_PutAudioStreamData(audio_, a.data(), frame_bytes);
+}
+
+void App::run(int frames, const fs::path &screenshot) {
+    const u64 period = static_cast<u64>(1e9 / doc_.game().video().refresh_hz);
+    u64 next = SDL_GetTicksNS();
+    bool running = true;
+    for (int frame = 0; running; ++frame) {
+        SDL_Event e;
+        while (SDL_PollEvent(&e)) {
+            ImGui_ImplSDL3_ProcessEvent(&e);
+            if (e.type == SDL_EVENT_QUIT) running = false;
+            if (e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED && e.window.windowID == SDL_GetWindowID(window_))
+                running = false;
+        }
+        {
+            std::lock_guard lock(dialog_mutex_);
+            if (dialog_result_) {
+                std::snprintf(path_buf_, sizeof path_buf_, "%s", dialog_result_->c_str());
+                dialog_result_.reset();
+            }
+        }
+
+        doc_.sync();
+        run_game();
+        palette_ = doc_.inspect().palette();
+        // The sprites on screen (boards list unused entries too, off it).
+        sprites_ = doc_.inspect().sprites();
+        const VideoInfo v = doc_.game().video();
+        std::erase_if(sprites_, [&](const SpriteInfo &s) {
+            return s.x >= v.width || s.y >= v.height || s.x + s.w * doc_.tile_w(s.bank) <= 0 ||
+                   s.y + s.h * doc_.tile_h(s.bank) <= 0;
+        });
+
+        ImGui_ImplSDLRenderer3_NewFrame();
+        ImGui_ImplSDL3_NewFrame();
+        if (self_test_) self_test_step(frame);
+        ImGui::NewFrame();
+        draw_ui();
+        ImGui::Render();
+        const ImGuiIO &io = ImGui::GetIO();
+        SDL_SetRenderScale(renderer_, io.DisplayFramebufferScale.x, io.DisplayFramebufferScale.y);
+        SDL_SetRenderDrawColor(renderer_, 24, 24, 28, 255);
+        SDL_RenderClear(renderer_);
+        ImGui_ImplSDLRenderer3_RenderDrawData(ImGui::GetDrawData(), renderer_);
+        if (frames && frame + 1 >= frames) {
+            if (!screenshot.empty()) save_screenshot(screenshot);
+            running = false;
+        }
+        SDL_RenderPresent(renderer_);
+
+        next += period;
+        const u64 now = SDL_GetTicksNS();
+        if (now < next) SDL_DelayNS(next - now);
+        else if (now - next > 4 * period) next = now;
+    }
+}
+
+void App::save_screenshot(const fs::path &path) {
+    SDL_Surface *s = SDL_RenderReadPixels(renderer_, nullptr);
+    if (!s) {
+        message(std::string("couldn't read the window: ") + SDL_GetError());
+        return;
+    }
+    SDL_Surface *c = SDL_ConvertSurface(s, SDL_PIXELFORMAT_XRGB8888);
+    SDL_DestroySurface(s);
+    if (!c) return;
+    std::vector<u32> px(static_cast<size_t>(c->w) * c->h);
+    for (int y = 0; y < c->h; ++y)
+        std::memcpy(&px[static_cast<size_t>(y) * c->w], static_cast<const u8 *>(c->pixels) + static_cast<size_t>(y) * c->pitch,
+                    static_cast<size_t>(c->w) * 4);
+    if (write_png(path, c->w, c->h, px.data())) message("window: " + path.string());
+    SDL_DestroySurface(c);
+}
+
+void App::self_test_step(int frame) {
+    ImGuiIO &io = ImGui::GetIO();
+    const float z = static_cast<float>(zoom_);
+    auto at = [&](float px, float py) { io.AddMousePosEvent(canvas_origin_.x + px * z, canvas_origin_.y + py * z); };
+    auto differ = [&] {
+        const std::vector<u8> now = doc_.read_block(block_);
+        int n = 0;
+        for (size_t i = 0; i < now.size() && i < self_test_pens_.size(); ++i) n += now[i] != self_test_pens_[i];
+        return n;
+    };
+    if (block_.tiles.empty()) return;
+    if (frame == 4) {
+        self_test_pens_ = doc_.read_block(block_);
+        fg_ = (self_test_pens_[0] + 1) & ((1 << doc_.banks()[static_cast<size_t>(block_.bank)].layout.planes) - 1);
+        at(1.5f, 1.5f);
+    } else if (frame == 6) {
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+    } else if (frame > 6 && frame <= 14) {
+        at(1.5f + (frame - 6) * 1.25f, 1.5f + (frame - 6) * 1.25f);  // a diagonal stroke
+    } else if (frame == 15) {
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+    } else if (frame == 17) {
+        std::printf("ui test: painted %d pixels\n", differ());
+        io.AddKeyEvent(ImGuiMod_Ctrl, true);
+        io.AddKeyEvent(ImGuiKey_Z, true);
+    } else if (frame == 18) {
+        io.AddKeyEvent(ImGuiKey_Z, false);
+        io.AddKeyEvent(ImGuiMod_Ctrl, false);
+    } else if (frame == 20) {
+        std::printf("ui test: after Ctrl+Z, %d pixels differ\n", differ());
+        std::fflush(stdout);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// UI
+// ---------------------------------------------------------------------------
+
+void App::draw_ui() {
+    shortcuts();
+    menu_bar();
+    if (show_game_) game_window();
+    if (show_tiles_) tiles_window();
+    if (show_editor_) editor_window();
+    if (show_palette_) palette_window();
+    if (show_tilemap_) tilemap_window();
+    if (show_sprites_) sprites_window();
+    path_popup();
+    status_bar();
+}
+
+void App::shortcuts() {
+    const ImGuiIO &io = ImGui::GetIO();
+    if (io.WantTextInput) return;
+    if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_Z)) doc_.undo();
+    if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_Y) ||
+        ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_Z))
+        doc_.redo();
+    if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_S)) do_path(PathAction::SavePatch, patch_path_);
+    if (ImGui::IsKeyPressed(ImGuiKey_F3)) doc_.game().reset();
+    if (ImGui::IsKeyPressed(ImGuiKey_F5)) paused_ = !paused_;
+    if (ImGui::IsKeyPressed(ImGuiKey_F6)) {
+        paused_ = true;
+        step_ = true;
+    }
+    if (!game_focus_ && ImGui::IsKeyPressed(ImGuiKey_X, false)) std::swap(fg_, bg_);
+}
+
+void App::menu_bar() {
+    if (!ImGui::BeginMainMenuBar()) return;
+    if (ImGui::BeginMenu("File")) {
+        if (ImGui::MenuItem("Save patch", "Ctrl+S")) do_path(PathAction::SavePatch, patch_path_);
+        if (ImGui::MenuItem("Save patch as..."))
+            ask_path(PathAction::SavePatch, "Save the edits as a patch (.tadpatch)", patch_path_);
+        if (ImGui::MenuItem("Export ROM files..."))
+            ask_path(PathAction::ExportRoms, "Write the set's ROM files, with the edits, into the folder",
+                     work_dir() / (std::string(session_.set.def->name) + "-edited"));
+        ImGui::Separator();
+        if (ImGui::MenuItem("Quit")) {
+            SDL_Event quit{};
+            quit.type = SDL_EVENT_QUIT;
+            SDL_PushEvent(&quit);
+        }
+        ImGui::EndMenu();
+    }
+    if (ImGui::BeginMenu("Edit")) {
+        if (ImGui::MenuItem("Undo", "Ctrl+Z", false, doc_.can_undo())) doc_.undo();
+        if (ImGui::MenuItem("Redo", "Ctrl+Y", false, doc_.can_redo())) doc_.redo();
+        ImGui::EndMenu();
+    }
+    if (ImGui::BeginMenu("Game")) {
+        ImGui::MenuItem("Pause", "F5", &paused_);
+        if (ImGui::MenuItem("Step a frame", "F6")) {
+            paused_ = true;
+            step_ = true;
+        }
+        if (ImGui::MenuItem("Reset", "F3")) doc_.game().reset();
+        ImGui::MenuItem("Sound", nullptr, &sound_, audio_ != nullptr);
+        ImGui::EndMenu();
+    }
+    if (ImGui::BeginMenu("Windows")) {
+        ImGui::MenuItem("Game", nullptr, &show_game_);
+        ImGui::MenuItem("Tiles", nullptr, &show_tiles_);
+        ImGui::MenuItem("Editor", nullptr, &show_editor_);
+        ImGui::MenuItem("Palette", nullptr, &show_palette_);
+        ImGui::MenuItem("Tilemaps", nullptr, &show_tilemap_);
+        ImGui::MenuItem("Sprites", nullptr, &show_sprites_);
+        ImGui::EndMenu();
+    }
+    ImGui::Separator();
+    ImGui::TextDisabled("%s%s", patch_path_.filename().string().c_str(), doc_.modified() ? " (modified)" : "");
+    ImGui::EndMainMenuBar();
+}
+
+void App::status_bar() {
+    if (status_.empty() || SDL_GetTicks() > status_until_) return;
+    const ImGuiViewport *vp = ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + 8, vp->WorkPos.y + vp->WorkSize.y - 8), ImGuiCond_Always,
+                            ImVec2(0, 1));
+    ImGui::SetNextWindowBgAlpha(0.85f);
+    ImGui::Begin("##status", nullptr,
+                 ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoInputs |
+                     ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoSavedSettings);
+    ImGui::TextUnformatted(status_.c_str());
+    ImGui::End();
+}
+
+// The game, with the sprites outlined; clicking one opens it in the editor.
+void App::game_window() {
+    ImGui::SetNextWindowPos(ImVec2(8 * scale_, 30 * scale_), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(540 * scale_, 520 * scale_), ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin("Game", &show_game_)) {
+        game_focus_ = false;
+        ImGui::End();
+        return;
+    }
+    game_focus_ = ImGui::IsWindowFocused();
+    Game &game = doc_.game();
+    const VideoInfo v = game.video();
+    if (ImGui::Button(paused_ ? "Run" : "Pause")) paused_ = !paused_;
+    ImGui::SameLine();
+    if (ImGui::Button("Step")) {
+        paused_ = true;
+        step_ = true;
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Reset")) game.reset();
+    ImGui::SameLine();
+    ImGui::Checkbox("Sprite boxes", &sprite_boxes_);
+    ImGui::SameLine();
+    ImGui::TextDisabled(game_focus_ ? "keys go to the game" : "click here to play");
+
+    game_tex_.update(renderer_, v.width, v.height, game.frame());
+    const ImVec2 avail = ImGui::GetContentRegionAvail();
+    // The cabinet's shape, as large as fits.
+    float w = avail.x, h = static_cast<float>(avail.x / v.aspect);
+    if (h > avail.y) {
+        h = avail.y;
+        w = static_cast<float>(avail.y * v.aspect);
+    }
+    if (w < 16 || h < 16) {
+        ImGui::End();
+        return;
+    }
+    const ImVec2 origin = ImGui::GetCursorScreenPos();
+    ImGui::InvisibleButton("screen", ImVec2(w, h));
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    dl->AddImage(game_tex_.id(), origin, ImVec2(origin.x + w, origin.y + h));
+    const float sx = w / v.width, sy = h / v.height;
+    const ImVec2 mouse = ImGui::GetIO().MousePos;
+    const SpriteInfo *hovered = nullptr;
+    for (const SpriteInfo &s : sprites_) {
+        const bool hot = s.index == hot_sprite_;
+        if (!sprite_boxes_ && !hot) continue;
+        const ImVec2 a(origin.x + s.x * sx, origin.y + s.y * sy);
+        const ImVec2 b(a.x + s.w * doc_.tile_w(s.bank) * sx, a.y + s.h * doc_.tile_h(s.bank) * sy);
+        dl->AddRect(a, b, hot ? IM_COL32(255, 220, 0, 255) : IM_COL32(255, 64, 160, 200), 0, 0, hot ? 2.0f : 1.0f);
+    }
+    // The sprite drawn on top: the earliest in the list on most of these boards.
+    if (ImGui::IsItemHovered()) {
+        for (const SpriteInfo &s : sprites_) {
+            const int tw = doc_.tile_w(s.bank), th = doc_.tile_h(s.bank);
+            const ImVec2 a(origin.x + s.x * sx, origin.y + s.y * sy);
+            if (mouse.x >= a.x && mouse.x < a.x + s.w * tw * sx && mouse.y >= a.y && mouse.y < a.y + s.h * th * sy) {
+                hovered = &s;
+                break;
+            }
+        }
+    }
+    if (hovered) {
+        ImGui::SetTooltip("sprite %d: %dx%d tiles from %05x, colour %u, at %d,%d\nclick to edit it", hovered->index,
+                          hovered->w, hovered->h, hovered->tiles.empty() ? 0 : hovered->tiles.front(), hovered->colour,
+                          hovered->x, hovered->y);
+        if (ImGui::IsItemClicked(ImGuiMouseButton_Left)) {
+            bank_ = hovered->bank;
+            colour_ = hovered->colour % std::max(1u, doc_.banks()[static_cast<size_t>(hovered->bank)].colours);
+            hot_sprite_ = hovered->index;
+            open_block({hovered->bank, hovered->w, hovered->h, hovered->tiles, colour_});
+            if (!hovered->tiles.empty()) scroll_to_ = hovered->tiles.front();
+        }
+    }
+    ImGui::End();
+}
+
+// Every tile of a bank, in the colour chosen; clicking one opens it (or a
+// block of tiles from it) in the editor.
+void App::tiles_window() {
+    ImGui::SetNextWindowPos(ImVec2(556 * scale_, 30 * scale_), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(420 * scale_, 860 * scale_), ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin("Tiles", &show_tiles_)) {
+        ImGui::End();
+        return;
+    }
+    const std::vector<GfxBank> &banks = doc_.banks();
+    if (ImGui::BeginCombo("Bank", banks[static_cast<size_t>(bank_)].name.c_str())) {
+        for (size_t i = 0; i < banks.size(); ++i) {
+            char label[96];
+            std::snprintf(label, sizeof label, "%s (%u tiles, %dx%d)", banks[i].name.c_str(), banks[i].count,
+                          banks[i].layout.width, banks[i].layout.height);
+            if (ImGui::Selectable(label, static_cast<int>(i) == bank_)) {
+                bank_ = static_cast<int>(i);
+                colour_ = 0;
+            }
+        }
+        ImGui::EndCombo();
+    }
+    const GfxBank &bank = banks[static_cast<size_t>(bank_)];
+    int colour = static_cast<int>(colour_);
+    ImGui::SetNextItemWidth(120 * scale_);
+    if (ImGui::InputInt("Colour", &colour)) colour_ = static_cast<u32>(std::clamp(colour, 0, static_cast<int>(bank.colours) - 1));
+    ImGui::SameLine();
+    ImGui::Checkbox("Grey", &grey_);
+    ImGui::SetNextItemWidth(120 * scale_);
+    ImGui::SliderInt("Per row", &columns_, 4, 64);
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(100 * scale_);
+    ImGui::SliderInt("Zoom", &sheet_zoom_, 1, 8);
+    ImGui::SetNextItemWidth(80 * scale_);
+    ImGui::InputInt("W", &block_w_);
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(80 * scale_);
+    ImGui::InputInt("H", &block_h_);
+    block_w_ = std::clamp(block_w_, 1, 16);
+    block_h_ = std::clamp(block_h_, 1, 16);
+    ImGui::SameLine();
+    ImGui::Checkbox("Down columns", &block_columns_);
+    ImGui::SetItemTooltip("How a block of tiles is numbered: across rows, or down columns (Blood Bros. sprites)");
+    ImGui::SetNextItemWidth(120 * scale_);
+    if (ImGui::InputScalar("Go to", ImGuiDataType_U32, &goto_code_, nullptr, nullptr, "%05X",
+                           ImGuiInputTextFlags_CharsHexadecimal | ImGuiInputTextFlags_EnterReturnsTrue))
+        select_tile(bank_, std::min(goto_code_, bank.count ? bank.count - 1 : 0), colour_);
+
+    const int tw = bank.layout.width, th = bank.layout.height, z = sheet_zoom_;
+    const int rows = static_cast<int>((bank.count + static_cast<u32>(columns_) - 1) / static_cast<u32>(columns_));
+    ImGui::BeginChild("sheet", ImVec2(0, 0), ImGuiChildFlags_Borders, ImGuiWindowFlags_HorizontalScrollbar);
+    if (scroll_to_) {
+        ImGui::SetScrollY(static_cast<float>((*scroll_to_ / static_cast<u32>(columns_)) * th * z) -
+                          ImGui::GetWindowHeight() / 3);
+        scroll_to_.reset();
+    }
+    const ImVec2 origin = ImGui::GetCursorScreenPos();
+    const float sheet_w = static_cast<float>(columns_ * tw * z), sheet_h = static_cast<float>(rows * th * z);
+    ImGui::InvisibleButton("tiles", ImVec2(std::max(sheet_w, 1.0f), std::max(sheet_h, 1.0f)));
+    const bool hovered = ImGui::IsItemHovered();
+    const int first_row = std::max(0, static_cast<int>(ImGui::GetScrollY()) / (th * z));
+    const int n_rows = std::min(rows - first_row, static_cast<int>(ImGui::GetWindowHeight()) / (th * z) + 2);
+    if (n_rows > 0) {
+        const int pw = columns_ * tw, ph = n_rows * th;
+        sheet_px_.assign(static_cast<size_t>(pw) * ph, kBackdrop);
+        for (int r = 0; r < n_rows; ++r)
+            for (int c = 0; c < columns_; ++c) {
+                const u32 code = static_cast<u32>((first_row + r) * columns_ + c);
+                if (code >= bank.count) break;
+                tile_pixels(bank_, code, colour_, &sheet_px_[static_cast<size_t>(r * th) * pw + c * tw], pw, true);
+            }
+        sheet_tex_.update(renderer_, pw, ph, sheet_px_.data());
+        const ImVec2 a(origin.x, origin.y + static_cast<float>(first_row * th * z));
+        ImGui::GetWindowDrawList()->AddImage(sheet_tex_.id(), a,
+                                             ImVec2(a.x + static_cast<float>(pw * z), a.y + static_cast<float>(ph * z)));
+    }
+    // The open block's tiles.
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    if (block_.bank == bank_) {
+        for (u32 code : block_.tiles) {
+            const float x = origin.x + static_cast<float>((code % columns_) * tw * z);
+            const float y = origin.y + static_cast<float>((code / columns_) * th * z);
+            dl->AddRect(ImVec2(x, y), ImVec2(x + tw * z, y + th * z), IM_COL32(255, 220, 0, 255));
+        }
+    }
+    if (hovered) {
+        const ImVec2 m = ImGui::GetIO().MousePos;
+        const int c = static_cast<int>((m.x - origin.x) / (tw * z)), r = static_cast<int>((m.y - origin.y) / (th * z));
+        const u32 code = static_cast<u32>(r * columns_ + c);
+        if (c >= 0 && c < columns_ && code < bank.count) {
+            ImGui::SetTooltip("tile %05X", code);
+            if (ImGui::IsItemClicked(ImGuiMouseButton_Left)) select_tile(bank_, code, colour_);
+        }
+    }
+    ImGui::EndChild();
+    ImGui::End();
+}
+
+namespace {
+
+// Pixels from (x0,y0) to (x1,y1).
+template <class F>
+void line(int x0, int y0, int x1, int y1, F &&plot) {
+    const int dx = std::abs(x1 - x0), dy = -std::abs(y1 - y0), sx = x0 < x1 ? 1 : -1, sy = y0 < y1 ? 1 : -1;
+    int err = dx + dy;
+    while (true) {
+        plot(x0, y0);
+        if (x0 == x1 && y0 == y1) break;
+        const int e2 = 2 * err;
+        if (e2 >= dy) err += dy, x0 += sx;
+        if (e2 <= dx) err += dx, y0 += sy;
+    }
+}
+
+void flood(std::vector<u8> &pens, int w, int h, int x, int y, u8 pen) {
+    const u8 from = pens[static_cast<size_t>(y) * w + x];
+    if (from == pen) return;
+    std::vector<std::pair<int, int>> stack{{x, y}};
+    while (!stack.empty()) {
+        auto [cx, cy] = stack.back();
+        stack.pop_back();
+        if (cx < 0 || cy < 0 || cx >= w || cy >= h || pens[static_cast<size_t>(cy) * w + cx] != from) continue;
+        pens[static_cast<size_t>(cy) * w + cx] = pen;
+        stack.push_back({cx + 1, cy});
+        stack.push_back({cx - 1, cy});
+        stack.push_back({cx, cy + 1});
+        stack.push_back({cx, cy - 1});
+    }
+}
+
+}  // namespace
+
+// The open block as one picture, its pens, and the tools.
+void App::editor_window() {
+    ImGui::SetNextWindowPos(ImVec2(984 * scale_, 30 * scale_), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(608 * scale_, 560 * scale_), ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin("Editor", &show_editor_)) {
+        ImGui::End();
+        return;
+    }
+    if (block_.tiles.empty()) {
+        ImGui::TextWrapped("Open tiles to edit: click a tile in Tiles, a sprite in the game or in Sprites, or a cell "
+                           "in Tilemaps.");
+        ImGui::End();
+        return;
+    }
+    const GfxBank &bank = doc_.banks()[static_cast<size_t>(block_.bank)];
+    const int tw = bank.layout.width, th = bank.layout.height;
+    const int bw = block_.w * tw, bh = block_.h * th, pens_n = 1 << bank.layout.planes;
+    std::vector<u8> pens = doc_.read_block(block_);
+
+    std::string codes;
+    for (size_t i = 0; i < block_.tiles.size() && i < 8; ++i) {
+        char buf[16];
+        std::snprintf(buf, sizeof buf, "%s%05X", i ? " " : "", block_.tiles[i]);
+        codes += buf;
+    }
+    if (block_.tiles.size() > 8) codes += " ...";
+    ImGui::Text("%s, %dx%d tiles: %s", bank.name.c_str(), block_.w, block_.h, codes.c_str());
+
+    int colour = static_cast<int>(block_.colour);
+    ImGui::SetNextItemWidth(110 * scale_);
+    if (ImGui::InputInt("Colour", &colour))
+        block_.colour = static_cast<u32>(std::clamp(colour, 0, static_cast<int>(bank.colours) - 1));
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(110 * scale_);
+    ImGui::SliderInt("Zoom", &zoom_, 1, 32);
+    ImGui::SameLine();
+    ImGui::Checkbox("Grid", &grid_);
+
+    ImGui::RadioButton("Pencil", &tool_, 0);
+    ImGui::SameLine();
+    ImGui::RadioButton("Fill", &tool_, 1);
+    ImGui::SameLine();
+    ImGui::RadioButton("Pick", &tool_, 2);
+    ImGui::SameLine();
+    ImGui::TextDisabled("left: pen %d, right: pen %d (X swaps)", fg_, bg_);
+
+    // Whole-block operations.
+    auto transform = [&](auto &&f) {
+        std::vector<u8> out(pens.size());
+        for (int y = 0; y < bh; ++y)
+            for (int x = 0; x < bw; ++x) out[static_cast<size_t>(y) * bw + x] = pens[f(x, y)];
+        doc_.write_block(block_, out);
+    };
+    if (ImGui::Button("Flip H")) transform([&](int x, int y) { return static_cast<size_t>(y) * bw + (bw - 1 - x); });
+    ImGui::SameLine();
+    if (ImGui::Button("Flip V")) transform([&](int x, int y) { return static_cast<size_t>(bh - 1 - y) * bw + x; });
+    ImGui::SameLine();
+    if (ImGui::Button("Copy")) {
+        clip_ = pens;
+        clip_w_ = bw;
+        clip_h_ = bh;
+    }
+    ImGui::SameLine();
+    ImGui::BeginDisabled(clip_.empty());
+    if (ImGui::Button("Paste")) {
+        std::vector<u8> out = pens;
+        for (int y = 0; y < std::min(bh, clip_h_); ++y)
+            for (int x = 0; x < std::min(bw, clip_w_); ++x)
+                out[static_cast<size_t>(y) * bw + x] = static_cast<u8>(clip_[static_cast<size_t>(y) * clip_w_ + x] & (pens_n - 1));
+        doc_.write_block(block_, out);
+    }
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    if (ImGui::Button("Clear"))
+        doc_.write_block(block_, std::vector<u8>(pens.size(), static_cast<u8>(bank.transparent >= 0 ? bank.transparent : 0)));
+    ImGui::SameLine();
+    if (ImGui::Button("PNG out..."))
+        ask_path(PathAction::ExportPng, "Write the block as a PNG (transparent pen: alpha 0)", work_dir() / (block_name() + ".png"));
+    ImGui::SameLine();
+    if (ImGui::Button("PNG in..."))
+        ask_path(PathAction::ImportPng, "Read a PNG of the block's size; colours go to the nearest pen",
+                 work_dir() / (block_name() + ".png"));
+
+    // Pens of the colour.
+    for (int p = 0; p < pens_n; ++p) {
+        if (p) ImGui::SameLine();
+        const u32 c = pen_colour(bank, block_.colour, p);
+        const ImVec4 col(((c >> 16) & 0xff) / 255.0f, ((c >> 8) & 0xff) / 255.0f, (c & 0xff) / 255.0f, 1.0f);
+        char id[16];
+        std::snprintf(id, sizeof id, "pen%d", p);
+        ImGui::PushID(p);
+        const bool sel = p == fg_ || p == bg_;
+        if (sel) ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 2.0f * scale_);
+        if (ImGui::ColorButton(id, col, ImGuiColorEditFlags_NoTooltip, ImVec2(22 * scale_, 22 * scale_))) fg_ = p;
+        if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) bg_ = p;
+        if (sel) ImGui::PopStyleVar();
+        ImGui::SetItemTooltip("pen %d%s: #%06X", p, p == bank.transparent ? " (transparent)" : "", c & 0xffffff);
+        ImGui::PopID();
+    }
+
+    // The canvas.
+    block_px_.resize(static_cast<size_t>(bw) * bh);
+    for (int i = 0; i < bw * bh; ++i)
+        block_px_[static_cast<size_t>(i)] = pens[static_cast<size_t>(i)] == bank.transparent ? 0u : pen_colour(bank, block_.colour, pens[static_cast<size_t>(i)]);
+    block_tex_.update(renderer_, bw, bh, block_px_.data());
+    ImGui::BeginChild("canvas", ImVec2(0, 0), ImGuiChildFlags_Borders, ImGuiWindowFlags_HorizontalScrollbar);
+    const float z = static_cast<float>(zoom_);
+    const ImVec2 origin = ImGui::GetCursorScreenPos();
+    canvas_origin_ = origin;
+    ImGui::InvisibleButton("pixels", ImVec2(bw * z, bh * z), ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight);
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    const ImVec2 end(origin.x + bw * z, origin.y + bh * z);
+    dl->AddRectFilled(origin, end, im_colour(kBackdrop));
+    dl->AddImage(block_tex_.id(), origin, end);
+    if (grid_ && zoom_ >= 6) {
+        for (int x = 1; x < bw; ++x)
+            dl->AddLine(ImVec2(origin.x + x * z, origin.y), ImVec2(origin.x + x * z, end.y),
+                        x % tw ? IM_COL32(255, 255, 255, 28) : IM_COL32(255, 255, 255, 90));
+        for (int y = 1; y < bh; ++y)
+            dl->AddLine(ImVec2(origin.x, origin.y + y * z), ImVec2(end.x, origin.y + y * z),
+                        y % th ? IM_COL32(255, 255, 255, 28) : IM_COL32(255, 255, 255, 90));
+    }
+    const ImVec2 m = ImGui::GetIO().MousePos;
+    const int px = static_cast<int>(std::floor((m.x - origin.x) / z)), py = static_cast<int>(std::floor((m.y - origin.y) / z));
+    const bool inside = px >= 0 && py >= 0 && px < bw && py < bh;
+    if (ImGui::IsItemHovered() && inside)
+        ImGui::SetTooltip("%d,%d: pen %d (tile %05X)", px, py, pens[static_cast<size_t>(py) * bw + px],
+                          block_.tiles[static_cast<size_t>((py / th) * block_.w + px / tw)]);
+    const bool left = ImGui::IsMouseDown(ImGuiMouseButton_Left);
+    const u8 pen = static_cast<u8>(left ? fg_ : bg_);
+    if (tool_ == 0) {
+        if (ImGui::IsItemActivated()) {
+            doc_.begin_edit();
+            last_x_ = px;
+            last_y_ = py;
+        }
+        if (ImGui::IsItemActive() && (inside || last_x_ >= 0)) {
+            const int lx = last_x_ >= 0 ? last_x_ : px, ly = last_y_ >= 0 ? last_y_ : py;
+            line(lx, ly, px, py, [&](int x, int y) {
+                if (x >= 0 && y >= 0 && x < bw && y < bh) pens[static_cast<size_t>(y) * bw + x] = pen;
+            });
+            doc_.write_block(block_, pens);
+            last_x_ = px;
+            last_y_ = py;
+        }
+        if (ImGui::IsItemDeactivated()) {
+            doc_.end_edit();
+            last_x_ = last_y_ = -1;
+        }
+    } else if (inside && (ImGui::IsItemClicked(ImGuiMouseButton_Left) || ImGui::IsItemClicked(ImGuiMouseButton_Right))) {
+        const bool right = ImGui::IsItemClicked(ImGuiMouseButton_Right);
+        if (tool_ == 1) {
+            flood(pens, bw, bh, px, py, static_cast<u8>(right ? bg_ : fg_));
+            doc_.write_block(block_, pens);
+        } else {
+            (right ? bg_ : fg_) = pens[static_cast<size_t>(py) * bw + px];
+        }
+    }
+    ImGui::EndChild();
+    ImGui::End();
+}
+
+void App::palette_window() {
+    ImGui::SetNextWindowPos(ImVec2(1290 * scale_, 600 * scale_), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(302 * scale_, 290 * scale_), ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin("Palette", &show_palette_)) {
+        ImGui::End();
+        return;
+    }
+    ImGui::TextDisabled("As the game has it now; click a colour of the open bank to use it");
+    const GfxBank &bank = doc_.banks()[static_cast<size_t>(bank_)];
+    const u32 per = 1u << bank.layout.planes;
+    ImGui::BeginChild("pens", ImVec2(0, 0), ImGuiChildFlags_None);
+    const float cell = std::floor(std::max(6.0f, (ImGui::GetContentRegionAvail().x - 2) / 16));
+    const ImVec2 origin = ImGui::GetCursorScreenPos();
+    const int rows = static_cast<int>((palette_.size() + 15) / 16);
+    ImGui::InvisibleButton("palette", ImVec2(cell * 16, cell * rows));
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    for (size_t i = 0; i < palette_.size(); ++i) {
+        const ImVec2 a(origin.x + (i % 16) * cell, origin.y + static_cast<float>(i / 16) * cell);
+        dl->AddRectFilled(a, ImVec2(a.x + cell - 1, a.y + cell - 1), im_colour(palette_[i]));
+    }
+    // The open bank's colour.
+    const u32 first = bank.palette_base + colour_ * per;
+    for (u32 i = first; i < first + per && i < palette_.size(); ++i) {
+        const ImVec2 a(origin.x + (i % 16) * cell, origin.y + static_cast<float>(i / 16) * cell);
+        dl->AddRect(a, ImVec2(a.x + cell, a.y + cell), IM_COL32(255, 220, 0, 255));
+    }
+    if (ImGui::IsItemHovered()) {
+        const ImVec2 m = ImGui::GetIO().MousePos;
+        const int c = static_cast<int>((m.x - origin.x) / cell), r = static_cast<int>((m.y - origin.y) / cell);
+        const size_t i = static_cast<size_t>(r) * 16 + static_cast<size_t>(c);
+        if (c >= 0 && c < 16 && i < palette_.size()) {
+            const bool ours = i >= bank.palette_base && i < bank.palette_base + bank.colours * per;
+            if (ours)
+                ImGui::SetTooltip("pen %zu: #%06X\n%s colour %zu, pen %zu", i, palette_[i] & 0xffffff, bank.name.c_str(),
+                                  (i - bank.palette_base) / per, (i - bank.palette_base) % per);
+            else
+                ImGui::SetTooltip("pen %zu: #%06X", i, palette_[i] & 0xffffff);
+            if (ours && ImGui::IsItemClicked()) {
+                colour_ = static_cast<u32>((i - bank.palette_base) / per);
+                if (block_.bank == bank_) block_.colour = colour_;
+            }
+        }
+    }
+    ImGui::EndChild();
+    ImGui::End();
+}
+
+// A tilemap in video RAM, drawn whole. Pick a cell's tile to edit it, or
+// paint the open tile into cells (video RAM only: the game redraws it).
+void App::tilemap_window() {
+    ImGui::SetNextWindowPos(ImVec2(8 * scale_, 560 * scale_), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(540 * scale_, 330 * scale_), ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin("Tilemaps", &show_tilemap_)) {
+        ImGui::End();
+        return;
+    }
+    const std::vector<TileLayer> layers = doc_.inspect().tile_layers();
+    if (layers.empty()) {
+        ImGui::TextDisabled("This board has no tilemaps.");
+        ImGui::End();
+        return;
+    }
+    layer_ = std::clamp(layer_, 0, static_cast<int>(layers.size()) - 1);
+    if (ImGui::BeginCombo("Layer", layers[static_cast<size_t>(layer_)].name.c_str())) {
+        for (size_t i = 0; i < layers.size(); ++i)
+            if (ImGui::Selectable(layers[i].name.c_str(), static_cast<int>(i) == layer_)) layer_ = static_cast<int>(i);
+        ImGui::EndCombo();
+    }
+    const TileLayer &layer = layers[static_cast<size_t>(layer_)];
+    const GfxBank &bank = doc_.banks()[static_cast<size_t>(layer.bank)];
+    const int tw = bank.layout.width, th = bank.layout.height;
+    ImGui::SetNextItemWidth(100 * scale_);
+    ImGui::SliderInt("Zoom", &map_zoom_, 1, 4);
+    ImGui::SameLine();
+    ImGui::Checkbox("Grid", &map_grid_);
+    ImGui::SameLine();
+    ImGui::RadioButton("Pick", &map_mode_, 0);
+    ImGui::SameLine();
+    ImGui::RadioButton("Paint", &map_mode_, 1);
+    const bool can_paint = !block_.tiles.empty() && block_.bank == layer.bank;
+    if (map_mode_ == 1) {
+        ImGui::SameLine();
+        if (can_paint) ImGui::TextDisabled("tile %05X, colour %u (video RAM only)", block_.tiles.front(), block_.colour);
+        else ImGui::TextDisabled("open a tile of %s first", bank.name.c_str());
+    }
+
+    const int pw = layer.cols * tw, ph = layer.rows * th;
+    map_px_.assign(static_cast<size_t>(pw) * ph, kBackdrop);
+    for (int r = 0; r < layer.rows; ++r)
+        for (int c = 0; c < layer.cols; ++c) {
+            const Cell cell = doc_.inspect().cell(layer_, c, r);
+            tile_pixels(layer.bank, cell.code, cell.colour % std::max(1u, bank.colours),
+                        &map_px_[static_cast<size_t>(r * th) * pw + c * tw], pw, true);
+        }
+    map_tex_.update(renderer_, pw, ph, map_px_.data());
+
+    ImGui::BeginChild("map", ImVec2(0, 0), ImGuiChildFlags_Borders, ImGuiWindowFlags_HorizontalScrollbar);
+    const float z = static_cast<float>(map_zoom_);
+    const ImVec2 origin = ImGui::GetCursorScreenPos();
+    ImGui::InvisibleButton("cells", ImVec2(pw * z, ph * z));
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    dl->AddImage(map_tex_.id(), origin, ImVec2(origin.x + pw * z, origin.y + ph * z));
+    if (map_grid_) {
+        for (int c = 1; c < layer.cols; ++c)
+            dl->AddLine(ImVec2(origin.x + c * tw * z, origin.y), ImVec2(origin.x + c * tw * z, origin.y + ph * z),
+                        IM_COL32(255, 255, 255, 40));
+        for (int r = 1; r < layer.rows; ++r)
+            dl->AddLine(ImVec2(origin.x, origin.y + r * th * z), ImVec2(origin.x + pw * z, origin.y + r * th * z),
+                        IM_COL32(255, 255, 255, 40));
+    }
+    if (ImGui::IsItemHovered()) {
+        const ImVec2 m = ImGui::GetIO().MousePos;
+        const int c = static_cast<int>((m.x - origin.x) / (tw * z)), r = static_cast<int>((m.y - origin.y) / (th * z));
+        if (c >= 0 && r >= 0 && c < layer.cols && r < layer.rows) {
+            const Cell cell = doc_.inspect().cell(layer_, c, r);
+            ImGui::SetTooltip("cell %d,%d: tile %05X, colour %u", c, r, cell.code, cell.colour);
+            const ImVec2 a(origin.x + c * tw * z, origin.y + r * th * z);
+            dl->AddRect(a, ImVec2(a.x + tw * z, a.y + th * z), IM_COL32(255, 220, 0, 255));
+            if (map_mode_ == 0 && ImGui::IsItemClicked())
+                select_tile(layer.bank, cell.code, cell.colour % std::max(1u, bank.colours));
+            else if (map_mode_ == 1 && can_paint && ImGui::IsMouseDown(ImGuiMouseButton_Left))
+                doc_.inspect().set_cell(layer_, c, r, {block_.tiles.front(), block_.colour % layer.colours});
+        }
+    }
+    ImGui::EndChild();
+    ImGui::End();
+}
+
+void App::sprites_window() {
+    ImGui::SetNextWindowPos(ImVec2(984 * scale_, 600 * scale_), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(300 * scale_, 290 * scale_), ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin("Sprites", &show_sprites_)) {
+        ImGui::End();
+        return;
+    }
+    ImGui::TextDisabled("%zu on screen; click one to edit its tiles", sprites_.size());
+    if (ImGui::BeginTable("list", 5, ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_BordersInnerV)) {
+        ImGui::TableSetupScrollFreeze(0, 1);
+        ImGui::TableSetupColumn("#");
+        ImGui::TableSetupColumn("X,Y");
+        ImGui::TableSetupColumn("Size");
+        ImGui::TableSetupColumn("Tile");
+        ImGui::TableSetupColumn("Colour");
+        ImGui::TableHeadersRow();
+        ImGuiListClipper clip;
+        clip.Begin(static_cast<int>(sprites_.size()));
+        while (clip.Step()) {
+            for (int i = clip.DisplayStart; i < clip.DisplayEnd; ++i) {
+                const SpriteInfo &s = sprites_[static_cast<size_t>(i)];
+                ImGui::TableNextRow();
+                ImGui::TableNextColumn();
+                char label[16];
+                std::snprintf(label, sizeof label, "%d", s.index);
+                if (ImGui::Selectable(label, s.index == hot_sprite_, ImGuiSelectableFlags_SpanAllColumns)) {
+                    bank_ = s.bank;
+                    colour_ = s.colour % std::max(1u, doc_.banks()[static_cast<size_t>(s.bank)].colours);
+                    hot_sprite_ = s.index;
+                    open_block({s.bank, s.w, s.h, s.tiles, colour_});
+                    if (!s.tiles.empty()) scroll_to_ = s.tiles.front();
+                }
+                ImGui::TableNextColumn();
+                ImGui::Text("%d,%d", s.x, s.y);
+                ImGui::TableNextColumn();
+                ImGui::Text("%dx%d%s%s", s.w, s.h, s.flip_x ? " fx" : "", s.flip_y ? " fy" : "");
+                ImGui::TableNextColumn();
+                ImGui::Text("%05X", s.tiles.empty() ? 0 : s.tiles.front());
+                ImGui::TableNextColumn();
+                ImGui::Text("%u", s.colour);
+            }
+        }
+        ImGui::EndTable();
+    }
+    ImGui::End();
+}
+
+// ---------------------------------------------------------------------------
+// Files
+// ---------------------------------------------------------------------------
+
+void App::ask_path(PathAction action, const std::string &title, fs::path suggestion) {
+    path_action_ = action;
+    path_title_ = title;
+    std::snprintf(path_buf_, sizeof path_buf_, "%s", suggestion.string().c_str());
+    open_path_popup_ = true;
+}
+
+void App::path_popup() {
+    if (open_path_popup_) {
+        ImGui::OpenPopup("File");
+        open_path_popup_ = false;
+    }
+    ImGui::SetNextWindowSize(ImVec2(640 * scale_, 0), ImGuiCond_Appearing);
+    if (!ImGui::BeginPopupModal("File", nullptr, ImGuiWindowFlags_NoSavedSettings)) return;
+    ImGui::TextUnformatted(path_title_.c_str());
+    ImGui::SetNextItemWidth(-1);
+    const bool enter = ImGui::InputText("##path", path_buf_, sizeof path_buf_, ImGuiInputTextFlags_EnterReturnsTrue);
+    if (ImGui::Button("Browse...")) {
+        auto callback = [](void *self, const char *const *files, int) {
+            if (!files || !files[0]) return;  // failed or cancelled
+            App *app = static_cast<App *>(self);
+            std::lock_guard lock(app->dialog_mutex_);
+            app->dialog_result_ = files[0];
+        };
+        const std::string where = path_buf_;
+        if (path_action_ == PathAction::ExportRoms) {
+            SDL_ShowOpenFolderDialog(callback, this, window_, where.c_str(), false);
+        } else {
+            static const SDL_DialogFileFilter kPatch[] = {{"TAD reComp patch", "tadpatch"}};
+            static const SDL_DialogFileFilter kPng[] = {{"PNG picture", "png"}};
+            const SDL_DialogFileFilter *filters = path_action_ == PathAction::SavePatch ? kPatch : kPng;
+            if (path_action_ == PathAction::ImportPng) SDL_ShowOpenFileDialog(callback, this, window_, filters, 1, where.c_str(), false);
+            else SDL_ShowSaveFileDialog(callback, this, window_, filters, 1, where.c_str());
+        }
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("OK") || enter) {
+        const PathAction action = path_action_;
+        path_action_ = PathAction::None;
+        ImGui::CloseCurrentPopup();
+        do_path(action, fs::path(path_buf_));
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Cancel") || ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+        path_action_ = PathAction::None;
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::EndPopup();
+}
+
+void App::do_path(PathAction action, const fs::path &path) {
+    std::string error;
+    switch (action) {
+    case PathAction::SavePatch:
+        if (doc_.save_patch(path, error)) {
+            patch_path_ = path;
+            const romset::Patch p = doc_.patch();
+            size_t bytes = 0;
+            for (const auto &r : p.regions)
+                for (const auto &run : r.runs) bytes += run.bytes.size();
+            message("saved " + path.string() + " (" + std::to_string(bytes) + " bytes changed); play it with --patch " +
+                    path.string());
+        } else {
+            message("not saved: " + error);
+        }
+        break;
+    case PathAction::ExportRoms:
+        if (doc_.export_rom_files(path, error)) message("ROM files written to " + path.string());
+        else message("not written: " + error);
+        break;
+    case PathAction::ExportPng: {
+        if (block_.tiles.empty()) break;
+        const GfxBank &bank = doc_.banks()[static_cast<size_t>(block_.bank)];
+        const std::vector<u8> pens = doc_.read_block(block_);
+        std::vector<u32> px(pens.size());
+        for (size_t i = 0; i < pens.size(); ++i)
+            px[i] = pens[i] == bank.transparent ? 0u : pen_colour(bank, block_.colour, pens[i]);
+        if (write_png(path, block_.w * bank.layout.width, block_.h * bank.layout.height, px.data(), true))
+            message("written " + path.string());
+        else
+            message("couldn't write " + path.string());
+        break;
+    }
+    case PathAction::ImportPng: {
+        if (block_.tiles.empty()) break;
+        const GfxBank &bank = doc_.banks()[static_cast<size_t>(block_.bank)];
+        const int bw = block_.w * bank.layout.width, bh = block_.h * bank.layout.height;
+        int w = 0, h = 0;
+        std::vector<u32> px;
+        if (!read_png(path, w, h, px, error)) {
+            message(error);
+            break;
+        }
+        if (w != bw || h != bh) {
+            message(path.string() + " is " + std::to_string(w) + "x" + std::to_string(h) + "; the block is " +
+                    std::to_string(bw) + "x" + std::to_string(bh));
+            break;
+        }
+        // Each pixel to the nearest pen of the colour; see-through ones to
+        // the transparent pen.
+        const int n = 1 << bank.layout.planes;
+        std::vector<u8> pens(px.size());
+        for (size_t i = 0; i < px.size(); ++i) {
+            if ((px[i] >> 24) < 128 && bank.transparent >= 0) {
+                pens[i] = static_cast<u8>(bank.transparent);
+                continue;
+            }
+            int best = 0;
+            long best_d = -1;
+            for (int p = 0; p < n; ++p) {
+                if (p == bank.transparent) continue;
+                const u32 c = pen_colour(bank, block_.colour, p);
+                const long dr = static_cast<long>((c >> 16) & 0xff) - static_cast<long>((px[i] >> 16) & 0xff);
+                const long dg = static_cast<long>((c >> 8) & 0xff) - static_cast<long>((px[i] >> 8) & 0xff);
+                const long db = static_cast<long>(c & 0xff) - static_cast<long>(px[i] & 0xff);
+                const long d = dr * dr + dg * dg + db * db;
+                if (best_d < 0 || d < best_d) best_d = d, best = p;
+            }
+            pens[i] = static_cast<u8>(best);
+        }
+        doc_.write_block(block_, pens);
+        message("read " + path.string());
+        break;
+    }
+    case PathAction::None: break;
+    }
+}
+
+}  // namespace
+
+int main(int argc, char **argv) {
+    // The editor's own options; the rest are the programs' (--roms, --game,
+    // --patch, --saves...).
+    int frames = 0;
+    fs::path screenshot;
+    std::string open;
+    bool self_test = false;
+    std::vector<char *> args{argv[0]};
+    for (int i = 1; i < argc; ++i) {
+        const std::string a = argv[i];
+        if (a == "--ui-frames" && i + 1 < argc) frames = std::max(1, std::atoi(argv[++i]));
+        else if (a == "--ui-screenshot" && i + 1 < argc) screenshot = argv[++i];
+        else if (a == "--open" && i + 1 < argc) open = argv[++i];
+        else if (a == "--ui-test") self_test = true;
+        else args.push_back(argv[i]);
+    }
+    Options o;
+    std::string error;
+    if (!parse_options(static_cast<int>(args.size()), args.data(), false, "", o, error)) {
+        std::fprintf(stderr, "%s\n%s", error.c_str(), usage(argv[0], false).c_str());
+        return 2;
+    }
+    if (o.help) {
+        std::printf("tadedit: plays a game and edits its graphics while it runs.\n%s"
+                    "  --open B:CODE[:WxH]  open tiles from the start: bank number, code in hex\n"
+                    "  --ui-frames N        run N frames and quit (tests)\n"
+                    "  --ui-screenshot FILE then write the window as PNG\n",
+                    usage(argv[0], false).c_str());
+        return 0;
+    }
+    if (o.version) {
+        std::printf("tadedit %s\n", TADRECOMP_VERSION);
+        return 0;
+    }
+    if (o.list) {
+        for (const romset::SetDef *s : all_sets()) std::printf("%-10s %s\n", s->name, s->title);
+        return 0;
+    }
+    Session session;
+    if (!open_session(o, session, error, true)) {
+        std::fprintf(stderr, "%s\n", error.c_str());
+        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "TAD reComp editor", error.c_str(), nullptr);
+        return 1;
+    }
+    if (!session.game->inspect()) {
+        std::fprintf(stderr, "the editor doesn't support this board yet\n");
+        return 1;
+    }
+    App app(o, session);
+    if (!app.init(error)) {
+        std::fprintf(stderr, "%s\n", error.c_str());
+        return 1;
+    }
+    if (!open.empty() && !app.open_at_start(open)) std::fprintf(stderr, "--open %s: no such tiles\n", open.c_str());
+    if (self_test) app.self_test();
+    app.run(frames, screenshot);
+    return 0;
+}
