@@ -1,0 +1,141 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Blood Bros. video: three tilemaps and the SEI0210's sprites. Layouts,
+// colour bases, sprite format and priorities as documented in MAME's
+// bloodbro.cpp and sei021x_sei0220_spr.cpp (see NOTICE).
+//
+//   palette  0-255: sprites, 1024-1279: background, 1280-1535: foreground,
+//            1792-2047: text (16 colours of 16 each); xBGR 4:4:4
+//   sprites  word 0: DYXP--WW WHHHCCCC  (disable, flip Y/X, priority,
+//                                        width-1, height-1, colour)
+//            word 1: ---TTTTT TTTTTTTT
+//            word 2: -------X XXXXXXXX
+//            word 3: -------Y YYYYYYYY
+#include "boards/bloodbro/bloodbro.h"
+
+#include <array>
+
+#include "video/gfx.h"
+
+namespace tad::bloodbro {
+
+namespace {
+
+// Tiles and sprites: 16x16, 4 bits per pixel, 128 bytes each.
+constexpr gfx::Layout kTileLayout = {
+    16, 16, 4, {8, 12, 0, 4},
+    {3, 2, 1, 0, 16 + 3, 16 + 2, 16 + 1, 16 + 0, 32 * 16 + 3, 32 * 16 + 2, 32 * 16 + 1, 32 * 16 + 0, 32 * 16 + 16 + 3,
+     32 * 16 + 16 + 2, 32 * 16 + 16 + 1, 32 * 16 + 16 + 0},
+    {0 * 16, 2 * 16, 4 * 16, 6 * 16, 8 * 16, 10 * 16, 12 * 16, 14 * 16, 16 * 16, 18 * 16, 20 * 16, 22 * 16, 24 * 16,
+     26 * 16, 28 * 16, 30 * 16},
+    128 * 8,
+};
+
+constexpr u32 kSpriteColorBase = 0x00 * 16;
+constexpr u32 kBgColorBase = 0x40 * 16;
+constexpr u32 kFgColorBase = 0x50 * 16;
+constexpr u32 kTextColorBase = 0x70 * 16;
+constexpr u32 kFgTileBase = 0x1000;
+constexpr u16 kBlack = 2048;  // a pen past the palette: nothing drawn
+constexpr u8 kTransparent = 15;
+
+// Pixel priorities, as in MAME's priority bitmap: background 0, foreground
+// 1, sprite 31. A sprite with its priority bit is hidden by the foreground;
+// every sprite is hidden by the sprites before it in the list.
+constexpr u8 kPriFg = 1, kPriSprite = 31;
+
+}  // namespace
+
+void Video::decode(std::span<const u8> chars, std::span<const u8> tiles, std::span<const u8> sprites) {
+    // Characters: planes 0-1 in the first half of the ROMs, 2-3 in the second.
+    const u32 half_bits = static_cast<u32>(chars.size() / 2 * 8);
+    const gfx::Layout char_layout = {
+        8, 8, 4, {0, 4, half_bits, half_bits + 4},
+        {3, 2, 1, 0, 8 + 3, 8 + 2, 8 + 1, 8 + 0},
+        {0 * 16, 1 * 16, 2 * 16, 3 * 16, 4 * 16, 5 * 16, 6 * 16, 7 * 16},
+        16 * 8,
+    };
+    char_count_ = static_cast<u32>(chars.size() / 2 * 8 / char_layout.increment);
+    tile_count_ = sprite_count_ = 0;
+    chars_ = gfx::decode(chars, char_layout, char_count_);
+    tiles_ = gfx::decode(tiles, kTileLayout, tile_count_);
+    sprites_ = gfx::decode(sprites, kTileLayout, sprite_count_);
+}
+
+void Video::render(const State &s, u32 *out) const {
+    std::array<u32, 2049> rgb;
+    for (int i = 0; i < 2048; ++i) rgb[i] = gfx::xbgr444(s.palette[i]);
+    rgb[kBlack] = 0xff000000u;
+
+    std::array<u16, kWidth> pens;
+    std::array<u8, kWidth> pri;
+    for (int y = kFirstLine; y < kFirstLine + kHeight; ++y) {
+        pens.fill(kBlack);
+        pri.fill(0);
+
+        auto draw_layer = [&](const u16 *vram, u32 tile_base, u32 color_base, u16 sx, u16 sy, bool opaque) {
+            const int ty = (y + sy) & 255;
+            const u16 *row = vram + (ty >> 4) * 32;
+            for (int x = 0; x < kWidth; ++x) {
+                const int tx = (x + sx) & 511;
+                const u16 tile = row[tx >> 4];
+                const u32 code = (tile_base + (tile & 0xfffu)) % tile_count_;
+                const u8 pen = tiles_[code * 256 + (ty & 15) * 16 + (tx & 15)];
+                if (!opaque && pen == kTransparent) continue;
+                pens[x] = static_cast<u16>(color_base + (tile >> 12) * 16 + pen);
+                if (!opaque) pri[x] = kPriFg;
+            }
+        };
+        if (!(s.layer_disable & 0x01)) draw_layer(s.bg_vram, 0, kBgColorBase, s.scroll[0], s.scroll[1], true);
+        if (!(s.layer_disable & 0x02))
+            draw_layer(s.fg_vram, kFgTileBase, kFgColorBase, s.scroll[2], s.scroll[3], false);
+
+        if (!(s.layer_disable & 0x10)) {
+            for (int i = 0; i < 512; ++i) {
+                const u16 *w = s.spriteram + i * 4;
+                if (w[0] & 0x8000) continue;
+                const bool flipy = w[0] & 0x4000, flipx = w[0] & 0x2000;
+                const u32 pmask = ((w[0] & 0x0800) ? 0x02u : 0u) | 0x80000000u;
+                const int sizex = ((w[0] >> 7) & 7) + 1, sizey = ((w[0] >> 4) & 7) + 1;
+                const u32 color = w[0] & 15;
+                const u32 code = w[1] & 0x1fff;
+                int sx = w[2] & 0x1ff, sy = w[3] & 0x1ff;
+                if (sx >= 0x180) sx -= 0x200;
+                if (sy >= 0x180) sy -= 0x200;
+                const int r = y - sy;
+                if (r < 0 || r >= 16 * sizey) continue;
+                const int block = r >> 4;  // which tile row of the sprite, on screen
+                const int ay = flipy ? sizey - 1 - block : block;
+                const int srow = flipy ? 15 - (r & 15) : (r & 15);
+                for (int ax = 0; ax < sizex; ++ax) {
+                    // Tiles run down each column, then across.
+                    const u32 tile = (code + static_cast<u32>(ax * sizey + ay)) % sprite_count_;
+                    const int left = flipx ? sx + 16 * (sizex - ax - 1) : sx + 16 * ax;
+                    const u8 *src = &sprites_[tile * 256 + srow * 16];
+                    for (int px = 0; px < 16; ++px) {
+                        const int dx = left + px;
+                        if (dx < 0 || dx >= kWidth) continue;
+                        const u8 pen = src[flipx ? 15 - px : px];
+                        if (pen == kTransparent) continue;
+                        if (!((1u << pri[dx]) & pmask)) pens[dx] = static_cast<u16>(kSpriteColorBase + color * 16 + pen);
+                        pri[dx] = kPriSprite;
+                    }
+                }
+            }
+        }
+
+        if (!(s.layer_disable & 0x08)) {
+            const u16 *row = s.text_vram + (y >> 3) * 32;
+            for (int x = 0; x < kWidth; ++x) {
+                const u16 tile = row[x >> 3];
+                const u32 code = (tile & 0xfffu) % char_count_;
+                const u8 pen = chars_[code * 64 + (y & 7) * 8 + (x & 7)];
+                if (pen != kTransparent) pens[x] = static_cast<u16>(kTextColorBase + (tile >> 12) * 16 + pen);
+            }
+        }
+
+        u32 *dst = out + static_cast<size_t>(y - kFirstLine) * kWidth;
+        for (int x = 0; x < kWidth; ++x) dst[x] = rgb[pens[x]];
+    }
+}
+
+}  // namespace tad::bloodbro

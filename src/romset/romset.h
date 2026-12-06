@@ -1,0 +1,94 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// ROM sets: what each game's dump holds, and loading it from the user's
+// zip files or folders. No ROM data ships with this project.
+#pragma once
+
+#include <filesystem>
+#include <map>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "common/types.h"
+
+namespace tad::romset {
+
+enum class Load : u8 {
+    Plain,         // the file's bytes in order from `offset`
+    Interleave16,  // every other byte from `offset` (one ROM of an even/odd pair)
+};
+
+struct Region {
+    const char *name;
+    u32 size;
+};
+
+struct Rom {
+    const char *name;
+    u32 size;
+    u32 crc;
+    const char *region;
+    u32 offset;
+    Load load = Load::Plain;
+};
+
+struct SetDef {
+    const char *name;          // "cabal"
+    const char *parent;        // the set a clone shares files with, or nullptr
+    const char *title;         // "Cabal (World, Joystick)"
+    const char *year;
+    const char *manufacturer;
+    const char *board;         // which runtime plays it ("cabal")
+    unsigned variant;          // board-specific flags (controls, sound...)
+    std::span<const Region> regions;
+    std::span<const Rom> roms;
+};
+
+struct LoadedSet {
+    const SetDef *def = nullptr;
+    std::map<std::string, std::vector<u8>, std::less<>> regions;
+
+    std::span<const u8> region(std::string_view name) const {
+        auto it = regions.find(name);
+        return it == regions.end() ? std::span<const u8>{} : std::span<const u8>(it->second);
+    }
+    std::vector<u8> &mutable_region(std::string_view name) { return regions.find(name)->second; }
+};
+
+// The files available to a set: zip archives and folders, searched in order.
+class FileSource {
+public:
+    void add(const std::filesystem::path &zip_or_dir);
+    // The file with this CRC (any name), or else one with this name and size.
+    // `crc_ok` tells which of the two it was.
+    std::optional<std::vector<u8>> find(const Rom &rom, bool &crc_ok, std::string &error) const;
+    // Every CRC32 the sources hold (for identifying a set). Loose files are
+    // read only if their size is in `sizes` (when given), so that a big
+    // folder isn't read whole.
+    std::vector<u32> all_crcs(const std::vector<u64> *sizes = nullptr) const;
+    bool empty() const { return paths_.empty(); }
+
+private:
+    std::vector<std::filesystem::path> paths_;
+};
+
+struct LoadReport {
+    bool ok = false;
+    std::vector<std::string> missing;    // files not found
+    std::vector<std::string> wrong_crc;  // found by name, but a different dump
+    std::string error;
+    std::string summary() const;
+};
+
+// Where to look for a set: `roms` is a zip, a folder with the set's files, or a
+// folder holding <set>.zip or <set>/. Clones also look in their parent's.
+FileSource sources_for(const SetDef &set, const std::filesystem::path &roms);
+
+// Loads every ROM of the set into its regions, checking CRCs. A file found by
+// name with a different CRC still loads (reported in wrong_crc); missing files
+// fail the load.
+LoadReport load(const SetDef &set, const FileSource &files, LoadedSet &out);
+
+}  // namespace tad::romset

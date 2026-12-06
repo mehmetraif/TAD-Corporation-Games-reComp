@@ -1,0 +1,292 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "frontend/options.h"
+
+#include <cstdio>
+#include <cstdlib>
+#include <fstream>
+#include <sstream>
+
+#include "boards/games.h"
+
+namespace tad::frontend {
+
+namespace fs = std::filesystem;
+
+namespace {
+
+std::string trim(std::string s) {
+    const char *ws = " \t\r\n";
+    const size_t a = s.find_first_not_of(ws);
+    if (a == std::string::npos) return {};
+    const size_t b = s.find_last_not_of(ws);
+    return s.substr(a, b - a + 1);
+}
+
+void add_features(Options &o, const std::string &list) {
+    std::stringstream ss(list);
+    std::string item;
+    while (std::getline(ss, item, ',')) {
+        item = trim(item);
+        if (item.empty()) continue;
+        const size_t eq = item.find('=');
+        if (eq != std::string::npos) {
+            o.features[trim(item.substr(0, eq))] = trim(item.substr(eq + 1));
+        } else if (item[0] == '-') {
+            o.features[item.substr(1)] = "0";
+        } else {
+            o.features[item] = "1";
+        }
+    }
+}
+
+}  // namespace
+
+std::string Options::feature(const std::string &name, const std::string &fallback) const {
+    auto it = features.find(name);
+    return it == features.end() ? fallback : it->second;
+}
+
+std::string default_set(const char *argv0, const char *builtin) {
+    if (builtin && *builtin) return builtin;
+    if (!argv0) return {};
+    const std::string stem = fs::path(argv0).stem().string();
+    return find_set(stem) ? stem : std::string();
+}
+
+bool parse_options(int argc, char **argv, bool headless, const char *builtin_set, Options &o, std::string &error) {
+    o.game = default_set(argc > 0 ? argv[0] : nullptr, builtin_set);
+    for (int i = 1; i < argc; ++i) {
+        std::string arg = argv[i];
+        std::string value;
+        bool has_value = false;
+        if (arg.rfind("--", 0) == 0) {
+            const size_t eq = arg.find('=');
+            if (eq != std::string::npos) {
+                value = arg.substr(eq + 1);
+                arg = arg.substr(0, eq);
+                has_value = true;
+            }
+        }
+        auto take = [&](std::string &out) -> bool {
+            if (has_value) {
+                out = value;
+                return true;
+            }
+            if (i + 1 >= argc) {
+                error = arg + " needs a value";
+                return false;
+            }
+            out = argv[++i];
+            return true;
+        };
+        std::string v;
+        if (arg == "--roms" || arg == "--rom") {
+            if (!take(v)) return false;
+            o.roms = v;
+        } else if (arg == "--game" || arg == "--set") {
+            if (!take(o.game)) return false;
+        } else if (arg == "--settings") {
+            if (!take(v)) return false;
+            o.settings = v;
+        } else if (arg == "--saves") {
+            if (!take(v)) return false;
+            o.saves = v;
+        } else if (arg == "--features") {
+            if (!take(v)) return false;
+            add_features(o, v);
+        } else if (arg == "--fullscreen") {
+            o.fullscreen = true;
+        } else if (arg == "--windowed") {
+            o.fullscreen = false;
+        } else if (arg == "--list") {
+            o.list = true;
+        } else if (arg == "--help" || arg == "-h") {
+            o.help = true;
+        } else if (arg == "--version") {
+            o.version = true;
+        } else if (headless && arg == "--frames") {
+            if (!take(v)) return false;
+            o.frames = std::atoi(v.c_str());
+            if (o.frames < 0) {
+                error = "--frames must be 0 or more";
+                return false;
+            }
+        } else if (headless && arg == "--screenshot") {
+            if (!take(v)) return false;
+            o.screenshot = v;
+        } else if (headless && arg == "--wav") {
+            if (!take(v)) return false;
+            o.wav = v;
+        } else if (headless && arg == "--press") {
+            if (!take(v)) return false;
+            const size_t colon = v.find(':');
+            if (colon == std::string::npos) {
+                error = "--press takes FRAME:CONTROL[,CONTROL...]";
+                return false;
+            }
+            o.presses.emplace_back(std::atoi(v.substr(0, colon).c_str()), v.substr(colon + 1));
+        } else if (!arg.empty() && arg[0] != '-' && o.roms.empty()) {
+            o.roms = arg;
+        } else {
+            error = "unknown option " + arg;
+            return false;
+        }
+    }
+    return true;
+}
+
+std::string usage(const char *program, bool headless) {
+    std::string s = "usage: ";
+    s += program;
+    s += " --roms <zip or folder> [options]\n"
+         "  --roms, --rom PATH   your dump of the game: a zip, a folder of its files,\n"
+         "                       or a folder holding <set>.zip\n"
+         "  --game SET           which set to play (see --list); by default this\n"
+         "                       program's own, else found from the files\n"
+         "  --settings FILE      settings.ini (controls, DIP switches, display)\n"
+         "  --saves DIR          where screenshots and saves go\n"
+         "  --features LIST      name=value,name,-name: display_shape=0|1|2 (4:3,\n"
+         "                       whole pixels, fill), smooth, vsync\n"
+         "  --fullscreen         start full screen\n"
+         "  --list               list the sets and exit\n"
+         "  --version            print the version and exit\n";
+    if (headless) {
+        s += "  --frames N           frames to run (default 600)\n"
+             "  --screenshot FILE    write the last frame as PNG\n"
+             "  --wav FILE           write the sound as WAV\n"
+             "  --press F:C[,C]      hold controls from frame F for 6 frames: coin1, start1,\n"
+             "                       p1_up/down/left/right, p1_b1..b3, the same for p2, service\n";
+    }
+    return s;
+}
+
+// ---------------------------------------------------------------------------
+
+bool Ini::load(const fs::path &path) {
+    std::ifstream f(path);
+    if (!f) return false;
+    std::string line, current;
+    while (std::getline(f, line)) {
+        line = trim(line);
+        if (line.empty() || line[0] == ';' || line[0] == '#') continue;
+        if (line.front() == '[' && line.back() == ']') {
+            current = trim(line.substr(1, line.size() - 2));
+            if (!sections_.count(current)) order_.push_back(current);
+            sections_[current];
+            continue;
+        }
+        const size_t eq = line.find('=');
+        if (eq == std::string::npos) continue;
+        set(current, trim(line.substr(0, eq)), trim(line.substr(eq + 1)));
+    }
+    return true;
+}
+
+bool Ini::save(const fs::path &path) const {
+    std::error_code ec;
+    if (path.has_parent_path()) fs::create_directories(path.parent_path(), ec);
+    const fs::path tmp = fs::path(path).concat(".tmp");
+    {
+        std::ofstream f(tmp, std::ios::trunc);
+        if (!f) return false;
+        bool first = true;
+        for (const auto &name : order_) {
+            const auto &sec = sections_.at(name);
+            if (!first) f << "\n";
+            first = false;
+            if (!name.empty()) f << "[" << name << "]\n";
+            for (const auto &[k, v] : sec) f << k << " = " << v << "\n";
+        }
+        if (!f) return false;
+    }
+    fs::rename(tmp, path, ec);
+    return !ec;
+}
+
+std::string Ini::get(const std::string &section, const std::string &key, const std::string &fallback) const {
+    auto s = sections_.find(section);
+    if (s == sections_.end()) return fallback;
+    auto k = s->second.find(key);
+    return k == s->second.end() ? fallback : k->second;
+}
+
+bool Ini::has(const std::string &section, const std::string &key) const {
+    auto s = sections_.find(section);
+    return s != sections_.end() && s->second.count(key);
+}
+
+void Ini::set(const std::string &section, const std::string &key, const std::string &value) {
+    if (!sections_.count(section)) order_.push_back(section);
+    sections_[section][key] = value;
+}
+
+const std::map<std::string, std::string> *Ini::section(const std::string &name) const {
+    auto s = sections_.find(name);
+    return s == sections_.end() ? nullptr : &s->second;
+}
+
+// ---------------------------------------------------------------------------
+
+bool open_session(const Options &o, Session &session, std::string &error) {
+    if (o.roms.empty()) {
+        error = "no ROMs given: start it with --roms <your zip or folder>";
+        return false;
+    }
+    std::error_code ec;
+    if (!fs::exists(o.roms, ec)) {
+        error = "no file or folder at " + o.roms.string();
+        return false;
+    }
+    if (!o.game.empty() && !find_set(o.game)) {
+        error = "unknown set '" + o.game + "' (see --list)";
+        return false;
+    }
+    const romset::SetDef *def = identify_set(o.roms, o.game);
+    if (!def) {
+        error = "none of the sets this program plays is in " + o.roms.string();
+        return false;
+    }
+    const romset::FileSource files = romset::sources_for(*def, o.roms);
+    const romset::LoadReport report = romset::load(*def, files, session.set);
+    if (!report.ok) {
+        error = "the set " + std::string(def->name) + " couldn't be loaded from " + o.roms.string() + ": " +
+                trim(report.summary());
+        return false;
+    }
+    std::fprintf(stderr, "the set %s (%s)\n", def->name, def->title);
+    if (!report.wrong_crc.empty()) std::fprintf(stderr, "warning: %s\n", trim(report.summary()).c_str());
+    session.game = create_game(session.set, error);
+    return session.game != nullptr;
+}
+
+void apply_dips(Game &game, const Ini &ini) {
+    u32 dips = game.dips();
+    for (const DipSetting &d : game.dip_settings()) {
+        if (!ini.has("dips", d.name)) continue;
+        const std::string want = ini.get("dips", d.name);
+        bool found = false;
+        for (const DipChoice &c : d.choices) {
+            if (c.label == want) {
+                dips = (dips & ~d.mask) | (c.value & d.mask);
+                found = true;
+                break;
+            }
+        }
+        if (!found) std::fprintf(stderr, "warning: [dips] %s = %s is not one of its choices\n", d.name.c_str(), want.c_str());
+    }
+    game.set_dips(dips);
+}
+
+void store_dips(const Game &game, Ini &ini) {
+    const u32 dips = game.dips();
+    for (const DipSetting &d : game.dip_settings()) {
+        for (const DipChoice &c : d.choices) {
+            if ((dips & d.mask) == (c.value & d.mask)) {
+                ini.set("dips", d.name, c.label);
+                break;
+            }
+        }
+    }
+}
+
+}  // namespace tad::frontend

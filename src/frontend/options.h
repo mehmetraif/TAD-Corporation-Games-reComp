@@ -1,0 +1,76 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Command line and settings file, shared by the window and headless programs.
+//
+// The options follow the recomp program contract of OSD/OS
+// (modules/arcade/recomp-projects.json there): a program per game, started as
+//   <game> --roms <zip or folder> --settings <dir>/settings.ini
+//          --saves <dir>/saves [--fullscreen] [--features a=1,-b,c]
+#pragma once
+
+#include <filesystem>
+#include <map>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "boards/game.h"
+#include "romset/romset.h"
+
+namespace tad::frontend {
+
+struct Options {
+    std::filesystem::path roms;      // --roms / --rom: a zip, or a folder of files or of zips
+    std::string game;                // --game: the set; by default the program's own, else found from the files
+    std::filesystem::path settings;  // --settings: settings.ini
+    std::filesystem::path saves;     // --saves: folder for screenshots and saves
+    bool fullscreen = false;
+    std::map<std::string, std::string> features;  // --features: "name=value", "name" (=1), "-name" (=0)
+    bool list = false;
+    bool help = false;
+    bool version = false;
+
+    // Headless runner only.
+    int frames = 600;
+    std::filesystem::path screenshot;
+    std::filesystem::path wav;
+    std::vector<std::pair<int, std::string>> presses;  // --press FRAME:CONTROL[,CONTROL]
+
+    std::string feature(const std::string &name, const std::string &fallback = "") const;
+};
+
+// The set this program plays when nothing says otherwise: the build's own
+// (`builtin`, for a program per game), else the program file's name if it
+// names a set.
+std::string default_set(const char *argv0, const char *builtin);
+
+bool parse_options(int argc, char **argv, bool headless, const char *builtin_set, Options &out, std::string &error);
+std::string usage(const char *program, bool headless);
+
+// A small INI file: [section] then key = value lines; ';' and '#' comments.
+class Ini {
+public:
+    bool load(const std::filesystem::path &path);
+    bool save(const std::filesystem::path &path) const;
+    std::string get(const std::string &section, const std::string &key, const std::string &fallback = "") const;
+    bool has(const std::string &section, const std::string &key) const;
+    void set(const std::string &section, const std::string &key, const std::string &value);
+    const std::map<std::string, std::string> *section(const std::string &name) const;
+
+private:
+    std::vector<std::string> order_;
+    std::map<std::string, std::map<std::string, std::string>> sections_;
+};
+
+// A game ready to run: its loaded ROMs (which the game points into) and the
+// runtime. Prints the set it plays, or the reason it can't, to stderr.
+struct Session {
+    romset::LoadedSet set;
+    std::unique_ptr<Game> game;
+};
+bool open_session(const Options &options, Session &session, std::string &error);
+
+// DIP switches by name and choice label ([dips] in settings.ini).
+void apply_dips(Game &game, const Ini &ini);
+void store_dips(const Game &game, Ini &ini);
+
+}  // namespace tad::frontend

@@ -1,0 +1,182 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "romset/romset.h"
+
+#include <algorithm>
+#include <cctype>
+#include <fstream>
+
+#include "romset/crc32.h"
+#include "romset/zip.h"
+
+namespace tad::romset {
+
+namespace fs = std::filesystem;
+
+namespace {
+
+bool iequals(std::string_view a, std::string_view b) {
+    return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), [](char x, char y) {
+               return std::tolower(static_cast<unsigned char>(x)) == std::tolower(static_cast<unsigned char>(y));
+           });
+}
+
+// Name inside an archive without any folder part.
+std::string_view base_name(std::string_view name) {
+    const size_t slash = name.find_last_of("/\\");
+    return slash == std::string_view::npos ? name : name.substr(slash + 1);
+}
+
+bool is_zip(const fs::path &p) {
+    std::error_code ec;
+    return fs::is_regular_file(p, ec) && iequals(p.extension().string(), ".zip");
+}
+
+std::optional<std::vector<u8>> read_file(const fs::path &p) {
+    std::ifstream f(p, std::ios::binary);
+    if (!f) return std::nullopt;
+    return std::vector<u8>(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+}
+
+}  // namespace
+
+void FileSource::add(const fs::path &zip_or_dir) {
+    std::error_code ec;
+    if (!fs::exists(zip_or_dir, ec)) return;
+    if (std::find(paths_.begin(), paths_.end(), zip_or_dir) == paths_.end()) paths_.push_back(zip_or_dir);
+}
+
+std::optional<std::vector<u8>> FileSource::find(const Rom &rom, bool &crc_ok, std::string &error) const {
+    std::optional<std::vector<u8>> by_name;
+    for (const auto &path : paths_) {
+        if (is_zip(path)) {
+            ZipArchive zip;
+            if (!zip.open(path, error)) continue;
+            for (const auto &e : zip.entries()) {
+                if (e.size == rom.size && e.crc == rom.crc) {
+                    if (auto data = zip.read(e, error)) {
+                        crc_ok = true;
+                        return data;
+                    }
+                }
+            }
+            if (!by_name) {
+                for (const auto &e : zip.entries()) {
+                    if (iequals(base_name(e.name), rom.name) && e.size == rom.size) {
+                        by_name = zip.read(e, error);
+                        break;
+                    }
+                }
+            }
+        } else {
+            std::error_code ec;
+            for (const auto &entry : fs::directory_iterator(path, ec)) {
+                if (!entry.is_regular_file(ec) || entry.file_size(ec) != rom.size) continue;
+                auto data = read_file(entry.path());
+                if (!data) continue;
+                if (crc32(*data) == rom.crc) {
+                    crc_ok = true;
+                    return data;
+                }
+                if (!by_name && iequals(entry.path().filename().string(), rom.name)) by_name = std::move(data);
+            }
+        }
+    }
+    crc_ok = false;
+    return by_name;
+}
+
+std::vector<u32> FileSource::all_crcs(const std::vector<u64> *sizes) const {
+    std::vector<u32> out;
+    std::string error;
+    for (const auto &path : paths_) {
+        if (is_zip(path)) {
+            ZipArchive zip;
+            if (!zip.open(path, error)) continue;
+            for (const auto &e : zip.entries()) out.push_back(e.crc);
+        } else {
+            std::error_code ec;
+            for (const auto &entry : fs::directory_iterator(path, ec)) {
+                if (!entry.is_regular_file(ec)) continue;
+                const u64 size = entry.file_size(ec);
+                if (size > (8u << 20)) continue;
+                if (sizes && std::find(sizes->begin(), sizes->end(), size) == sizes->end()) continue;
+                if (auto data = read_file(entry.path())) out.push_back(crc32(*data));
+            }
+        }
+    }
+    return out;
+}
+
+FileSource sources_for(const SetDef &set, const fs::path &roms) {
+    FileSource src;
+    std::error_code ec;
+    auto add_set = [&](const fs::path &dir, const char *name) {
+        src.add(dir / (std::string(name) + ".zip"));
+        src.add(dir / name);
+    };
+    if (is_zip(roms)) {
+        src.add(roms);
+        if (set.parent) add_set(roms.parent_path(), set.parent);
+    } else if (fs::is_directory(roms, ec)) {
+        add_set(roms, set.name);
+        if (iequals(roms.filename().string(), set.name)) {
+            src.add(roms);
+            if (set.parent) add_set(roms.parent_path(), set.parent);
+        }
+        if (set.parent) add_set(roms, set.parent);
+        src.add(roms);  // loose files
+    }
+    return src;
+}
+
+LoadReport load(const SetDef &set, const FileSource &files, LoadedSet &out) {
+    LoadReport report;
+    out.def = &set;
+    out.regions.clear();
+    for (const auto &r : set.regions) out.regions.emplace(r.name, std::vector<u8>(r.size, 0));
+    for (const auto &rom : set.roms) {
+        bool crc_ok = false;
+        std::string error;
+        auto data = files.find(rom, crc_ok, error);
+        if (!data) {
+            report.missing.push_back(rom.name);
+            continue;
+        }
+        if (!crc_ok) report.wrong_crc.push_back(rom.name);
+        auto it = out.regions.find(rom.region);
+        if (it == out.regions.end()) {
+            report.error = std::string("set definition error: no region ") + rom.region;
+            return report;
+        }
+        std::vector<u8> &region = it->second;
+        const size_t step = rom.load == Load::Interleave16 ? 2 : 1;
+        for (size_t i = 0; i < data->size(); ++i) {
+            const size_t at = rom.offset + i * step;
+            if (at >= region.size()) {
+                report.error = std::string("set definition error: ") + rom.name + " overflows " + rom.region;
+                return report;
+            }
+            region[at] = (*data)[i];
+        }
+    }
+    report.ok = report.missing.empty();
+    return report;
+}
+
+std::string LoadReport::summary() const {
+    std::string s;
+    if (!error.empty()) s += error + "\n";
+    if (!missing.empty()) {
+        s += "missing files:";
+        for (const auto &m : missing) s += " " + m;
+        s += "\n";
+    }
+    if (!wrong_crc.empty()) {
+        s += "files with an unexpected CRC (a different or bad dump):";
+        for (const auto &m : wrong_crc) s += " " + m;
+        s += "\n";
+    }
+    return s;
+}
+
+}  // namespace tad::romset

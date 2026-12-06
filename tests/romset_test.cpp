@@ -1,0 +1,100 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Checks CRC-32, inflate, the zip reader and set loading (with made-up data).
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <string>
+
+#include "romset/crc32.h"
+#include "romset/inflate.h"
+#include "romset/romset.h"
+#include "romset/zip.h"
+#include "romset_vectors.h"
+
+using namespace tad;
+namespace fs = std::filesystem;
+
+static int failures = 0;
+#define CHECK(cond)                                                    \
+    do {                                                               \
+        if (!(cond)) {                                                 \
+            std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); \
+            ++failures;                                                \
+        }                                                              \
+    } while (0)
+
+static std::vector<u8> pattern(size_t n) {
+    std::vector<u8> v(n);
+    for (size_t i = 0; i < n; ++i) v[i] = (i % 97) ? static_cast<u8>(((i * 7) ^ (i >> 3)) & 0xff) : 0x41;
+    return v;
+}
+
+int main() {
+    const char *check = "123456789";
+    CHECK(romset::crc32(std::span(reinterpret_cast<const u8 *>(check), 9)) == 0xcbf43926u);
+
+    std::vector<u8> out;
+    CHECK(romset::inflate(kDynamic, out));
+    CHECK(out == pattern(5000));
+    CHECK(romset::crc32(out) == kPatternCrc5000);
+    CHECK(romset::inflate(kFixed, out));
+    CHECK(std::string(out.begin(), out.end()) == "hello hello hello hello fixed huffman");
+    std::vector<u8> broken(std::begin(kDynamic), std::begin(kDynamic) + 100);
+    CHECK(!romset::inflate(broken, out));
+
+    const fs::path dir = fs::temp_directory_path() / "tadrecomp_romset_test";
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    const fs::path zip_path = dir / "testset.zip";
+    {
+        std::ofstream f(zip_path, std::ios::binary);
+        f.write(reinterpret_cast<const char *>(kZip), sizeof kZip);
+    }
+    romset::ZipArchive zip;
+    std::string error;
+    CHECK(zip.open(zip_path, error));
+    CHECK(zip.entries().size() == 2);
+    for (const auto &e : zip.entries()) {
+        auto data = zip.read(e, error);
+        CHECK(data.has_value());
+        if (data) CHECK(romset::crc32(*data) == e.crc);
+    }
+
+    // A made-up set: one plain ROM, one interleaved pair built from the same file.
+    static const romset::Region regions[] = {{"main", 600}, {"other", 5000}};
+    static const romset::Rom roms[] = {
+        {"even.bin", 300, kPatternCrc300, "main", 0, romset::Load::Interleave16},
+        {"odd.bin", 300, kPatternCrc300, "main", 1, romset::Load::Interleave16},
+        {"big.bin", 5000, kPatternCrc5000, "other", 0},
+    };
+    static const romset::SetDef set = {"testset", nullptr, "Test", "2026", "nobody", "none", 0, regions, roms};
+    romset::LoadedSet loaded;
+    auto report = romset::load(set, romset::sources_for(set, zip_path), loaded);
+    CHECK(report.ok);
+    const auto main = loaded.region("main");
+    const auto p300 = pattern(300);
+    CHECK(main.size() == 600 && main[0] == p300[0] && main[1] == p300[0] && main[598] == p300[299]);
+    CHECK(loaded.region("other").size() == 5000 && loaded.region("other")[4999] == pattern(5000)[4999]);
+
+    // Same set from a folder of loose files with other names: found by CRC.
+    const fs::path loose = dir / "loose";
+    fs::create_directories(loose);
+    {
+        auto big = pattern(5000);
+        std::ofstream(loose / "renamed1", std::ios::binary).write(reinterpret_cast<char *>(big.data()), 5000);
+        auto small = pattern(300);
+        std::ofstream(loose / "renamed2", std::ios::binary).write(reinterpret_cast<char *>(small.data()), 300);
+    }
+    report = romset::load(set, romset::sources_for(set, loose), loaded);
+    CHECK(report.ok);
+
+    // Missing file is reported.
+    fs::remove(loose / "renamed1");
+    report = romset::load(set, romset::sources_for(set, loose), loaded);
+    CHECK(!report.ok && report.missing.size() == 1 && report.missing[0] == "big.bin");
+
+    fs::remove_all(dir);
+    std::printf(failures ? "romset_test: %d failure(s)\n" : "romset_test: all passed\n", failures);
+    return failures ? 1 : 0;
+}

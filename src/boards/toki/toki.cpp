@@ -1,0 +1,240 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "boards/toki/toki.h"
+
+#include <algorithm>
+
+#include "video/gfx.h"
+
+namespace tad::toki {
+
+// ---------------------------------------------------------------------------
+// Main CPU (68000) memory map
+//   000000-05ffff  program ROM
+//   060000-06d7ff  work RAM
+//   06d800-06dfff  sprite RAM (copied to the sprite buffer at vblank)
+//   06e000-06e7ff  palette RAM
+//   06e800-06efff  background layer RAM
+//   06f000-06f7ff  foreground layer RAM
+//   06f800-06ffff  text layer RAM
+//   080000-08000d  Seibu sound link (low byte)
+//   0a0000-0a005f  scroll / layer control (write only)
+//   0c0000 DIP switches, 0c0002 joysticks, 0c0004 start / service
+// ---------------------------------------------------------------------------
+
+u16 *Board::ram_word(u32 a) {
+    if (a >= 0x60000 && a < 0x6d800) return &ram_[(a - 0x60000) >> 1];
+    if (a >= 0x6d800 && a < 0x6e000) return &spriteram_[(a - 0x6d800) >> 1];
+    if (a >= 0x6e000 && a < 0x6e800) return &palette_[(a - 0x6e000) >> 1];
+    if (a >= 0x6e800 && a < 0x6f000) return &bg_vram_[(a - 0x6e800) >> 1];
+    if (a >= 0x6f000 && a < 0x6f800) return &fg_vram_[(a - 0x6f000) >> 1];
+    if (a >= 0x6f800 && a < 0x70000) return &text_vram_[(a - 0x6f800) >> 1];
+    return nullptr;
+}
+
+u16 Board::MainBus::read16(u32 a) {
+    a &= 0xfffffe;
+    if (a < 0x60000) return static_cast<u16>((b.main_rom_[a] << 8) | b.main_rom_[a + 1]);
+    if (u16 *w = b.ram_word(a)) return *w;
+    if (a >= 0x80000 && a < 0x8000e) {
+        b.sync_sound();
+        return b.sound_.main_read((a - 0x80000) >> 1);
+    }
+    if (a >= 0xc0000 && a < 0xc0006) return b.input_word(a);
+    return 0;
+}
+
+u8 Board::MainBus::read8(u32 a) {
+    const u16 w = read16(a);
+    return static_cast<u8>((a & 1) ? w : w >> 8);
+}
+
+void Board::MainBus::write16(u32 a, u16 v) {
+    a &= 0xfffffe;
+    if (u16 *w = b.ram_word(a)) {
+        *w = v;
+    } else if (a >= 0x80000 && a < 0x8000e) {
+        b.sync_sound();
+        b.sound_.main_write((a - 0x80000) >> 1, static_cast<u8>(v));
+    } else if (a >= 0xa0000 && a < 0xa0060) {
+        b.scroll_[(a - 0xa0000) >> 1] = v;
+    }
+}
+
+void Board::MainBus::write8(u32 a, u8 v) {
+    a &= 0xffffff;
+    const bool low = a & 1;
+    const u32 even = a & ~1u;
+    auto merge = [&](u16 &w) { w = low ? static_cast<u16>((w & 0xff00) | v) : static_cast<u16>((w & 0x00ff) | (v << 8)); };
+    if (u16 *w = b.ram_word(even)) {
+        merge(*w);
+    } else if (even >= 0x80000 && even < 0x8000e) {
+        if (low) {  // the link sits on the low byte lane only
+            b.sync_sound();
+            b.sound_.main_write((even - 0x80000) >> 1, v);
+        }
+    } else if (even >= 0xa0000 && even < 0xa0060) {
+        merge(b.scroll_[(even - 0xa0000) >> 1]);
+    }
+}
+
+int Board::MainBus::irq_acknowledge(int level) {
+    // The vblank interrupt is held until the CPU takes it.
+    if (level == 1) b.main_.set_irq_level(0);
+    return -1;  // autovector
+}
+
+u16 Board::input_word(u32 a) const {
+    const u32 p1 = in_.player[0], p2 = in_.player[1];
+    switch (a) {
+    case 0xc0000: return static_cast<u16>(dips_);
+    case 0xc0002: {
+        u16 v = 0xffff;
+        auto joy = [&](u32 p, int shift) {
+            if (p & kUp) v &= static_cast<u16>(~(0x01 << shift));
+            if (p & kDown) v &= static_cast<u16>(~(0x02 << shift));
+            if (p & kLeft) v &= static_cast<u16>(~(0x04 << shift));
+            if (p & kRight) v &= static_cast<u16>(~(0x08 << shift));
+            if (p & kButton1) v &= static_cast<u16>(~(0x10 << shift));
+            if (p & kButton2) v &= static_cast<u16>(~(0x20 << shift));
+        };
+        joy(p1, 0);
+        joy(p2, 8);
+        return v;
+    }
+    case 0xc0004: {
+        u16 v = 0xffff;
+        if (in_.service) v &= ~0x04;
+        if (p1 & kStart) v &= ~0x08;
+        if (p2 & kStart) v &= ~0x10;
+        return v;
+    }
+    default: return 0xffff;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Scheduling: the 68000 runs a scanline at a time and each visible line is
+// drawn when it ends, so scroll writes during the frame split the picture as
+// on the board. The sound Z80 follows behind (see seibu::OplSound).
+// ---------------------------------------------------------------------------
+
+void Board::run_frame(const Inputs &in) {
+    in_ = in;
+    sound_.clear_audio();
+    sound_.set_coins(((in.player[0] & kCoin) ? 1u : 0u) | ((in.player[1] & kCoin) ? 2u : 0u));
+
+    const Video::State state = {text_vram_.data(), bg_vram_.data(), fg_vram_.data(), sprite_buffer_.data(),
+                                scroll_.data()};
+    for (int line = 0; line < kLinesPerFrame; ++line) {
+        if (line == kVblankLine) {
+            sprite_buffer_ = spriteram_;
+            std::array<u32, 1024> rgb;
+            for (int i = 0; i < 1024; ++i) rgb[i] = gfx::xbgr444(palette_[i]);
+            for (size_t i = 0; i < pens_.size(); ++i) frame_[i] = rgb[pens_[i] & 1023];
+            main_.set_irq_level(1);
+        }
+        ++lines_;
+        const s64 line_end = lines_ * kCyclesPerLine;
+        while (main_cycles_ < line_end) main_cycles_ += main_.step();
+        sync_sound();
+        if (line >= Video::kFirstLine && line < Video::kFirstLine + Video::kHeight)
+            video_.draw_line(state, line, &pens_[static_cast<size_t>(line - Video::kFirstLine) * Video::kWidth]);
+    }
+}
+
+// ---------------------------------------------------------------------------
+
+namespace {
+
+constexpr seibu::OplSound::Config kSoundConfig = {Board::kSoundClock, Board::kOkiClock, true, true};
+
+}  // namespace
+
+Board::Board(romset::LoadedSet &set)
+    : main_bus_(*this),
+      main_(main_bus_),
+      sound_(kSoundConfig, set.region("audiocpu"), set.region("oki")),
+      pens_(static_cast<size_t>(Video::kWidth) * Video::kHeight, 0),
+      frame_(static_cast<size_t>(Video::kWidth) * Video::kHeight, 0) {
+    main_rom_ = set.region("maincpu");
+    video_.decode(set.region("chars"), set.region("sprites"), set.region("bgtiles"), set.region("fgtiles"));
+    reset();
+}
+
+Board::~Board() = default;
+
+void Board::reset() {
+    ram_.fill(0);
+    spriteram_.fill(0);
+    sprite_buffer_.fill(0);
+    palette_.fill(0);
+    bg_vram_.fill(0);
+    fg_vram_.fill(0);
+    text_vram_.fill(0);
+    scroll_.fill(0);
+    sound_.reset();
+    main_.reset();
+    main_.set_irq_level(0);
+    main_cycles_ = lines_ = 0;
+    std::fill(pens_.begin(), pens_.end(), 0);
+    std::fill(frame_.begin(), frame_.end(), 0);
+}
+
+VideoInfo Board::video() const {
+    // 6 MHz / (390 x 258)
+    return {Video::kWidth, Video::kHeight, 6'000'000.0 / (390.0 * 258.0), 4.0 / 3.0};
+}
+
+const std::vector<DipSetting> &Board::dip_settings() const {
+    static const std::vector<DipSetting> kDips = {
+        {"Coinage", 0x001f, 0x001f,
+         {{"6 Coins/1 Credit", 0x15}, {"5 Coins/1 Credit", 0x17}, {"4 Coins/1 Credit", 0x19},
+          {"3 Coins/1 Credit", 0x1b}, {"8 Coins/3 Credits", 0x03}, {"2 Coins/1 Credit", 0x1d},
+          {"5 Coins/3 Credits", 0x05}, {"3 Coins/2 Credits", 0x07}, {"1 Coin/1 Credit", 0x1f},
+          {"2 Coins/3 Credits", 0x09}, {"1 Coin/2 Credits", 0x13}, {"1 Coin/3 Credits", 0x11},
+          {"1 Coin/4 Credits", 0x0f}, {"1 Coin/5 Credits", 0x0d}, {"1 Coin/6 Credits", 0x0b},
+          {"A 1/1 B 1/2", 0x1e}, {"A 2/1 B 1/3", 0x14}, {"A 3/1 B 1/5", 0x0a}, {"A 5/1 B 1/6", 0x00},
+          {"Free Play", 0x01}}},
+        {"Joysticks", 0x0020, 0x0000, {{"1", 0x20}, {"2", 0x00}}},
+        {"Cabinet", 0x0040, 0x0040, {{"Upright", 0x40}, {"Cocktail", 0x00}}},
+        {"Flip Screen", 0x0080, 0x0080, {{"Off", 0x80}, {"On", 0x00}}},
+        {"Lives", 0x0300, 0x0300, {{"2", 0x200}, {"3", 0x300}, {"5", 0x100}, {"Infinite (Cheat)", 0x000}}},
+        {"Bonus Life", 0x0c00, 0x0c00,
+         {{"50000 150000", 0x800}, {"70000 140000 210000", 0x000}, {"70000", 0xc00}, {"100000 200000", 0x400}}},
+        {"Difficulty", 0x3000, 0x3000, {{"Easy", 0x2000}, {"Medium", 0x3000}, {"Hard", 0x1000}, {"Hardest", 0x0000}}},
+        {"Allow Continue", 0x4000, 0x4000, {{"No", 0x0000}, {"Yes", 0x4000}}},
+        {"Demo Sounds", 0x8000, 0x8000, {{"Off", 0x0000}, {"On", 0x8000}}},
+    };
+    return kDips;
+}
+
+namespace {
+
+// The sample ROM's address lines 13 and 15 are swapped on the board.
+void descramble_oki(std::vector<u8> &rom) {
+    const std::vector<u8> src = rom;
+    const size_t n = std::min<size_t>(rom.size(), 0x20000);
+    for (size_t i = 0; i < n; ++i) {
+        const size_t j = (i & ~size_t{0xe000}) | ((i >> 2) & 0x2000) | (i & 0x4000) | ((i << 2) & 0x8000);
+        rom[i] = src[j];
+    }
+}
+
+}  // namespace
+
+std::unique_ptr<Game> create(romset::LoadedSet &set, std::string &error) {
+    for (const char *r : {"maincpu", "audiocpu", "chars", "sprites", "bgtiles", "fgtiles", "oki"}) {
+        if (set.region(r).empty()) {
+            error = std::string("ROM region missing: ") + r;
+            return nullptr;
+        }
+    }
+    if (set.region("maincpu").size() < 0x60000 || set.region("audiocpu").size() < 0x10000) {
+        error = "ROM regions are smaller than the board's address space";
+        return nullptr;
+    }
+    descramble_oki(set.mutable_region("oki"));
+    return std::make_unique<Board>(set);
+}
+
+}  // namespace tad::toki
