@@ -11,38 +11,13 @@
 
 #include <array>
 
+#include "video/gfx.h"
+
 namespace tad::cabal {
 
 namespace {
 
-struct Layout {
-    int width, height, planes;
-    std::array<u32, 4> plane;
-    std::array<u32, 16> x, y;
-    u32 increment;  // bits per element
-};
-
-// Bit offsets count from the most significant bit of the first byte; the
-// first plane gives the pixel's most significant bit.
-std::vector<u8> decode_layout(std::span<const u8> src, const Layout &l, u32 &count) {
-    count = static_cast<u32>(src.size() * 8 / l.increment);
-    const int area = l.width * l.height;
-    std::vector<u8> out(static_cast<size_t>(count) * area, 0);
-    for (u32 code = 0; code < count; ++code) {
-        u8 *dst = &out[static_cast<size_t>(code) * area];
-        for (int p = 0; p < l.planes; ++p) {
-            const u8 planebit = static_cast<u8>(1u << (l.planes - 1 - p));
-            const u32 base = code * l.increment + l.plane[p];
-            for (int y = 0; y < l.height; ++y) {
-                for (int x = 0; x < l.width; ++x) {
-                    const u32 bitpos = base + l.y[y] + l.x[x];
-                    if (src[bitpos >> 3] & (0x80u >> (bitpos & 7))) dst[y * l.width + x] |= planebit;
-                }
-            }
-        }
-    }
-    return out;
-}
+using gfx::Layout;
 
 constexpr Layout kTextLayout = {
     8, 8, 2, {0, 4, 0, 0},
@@ -75,9 +50,10 @@ constexpr u32 kBgColorBase = 32 * 16;
 }  // namespace
 
 void Video::decode(std::span<const u8> chars, std::span<const u8> tiles, std::span<const u8> sprites) {
-    chars_ = decode_layout(chars, kTextLayout, char_count_);
-    tiles_ = decode_layout(tiles, kTileLayout, tile_count_);
-    sprites_ = decode_layout(sprites, kSpriteLayout, sprite_count_);
+    char_count_ = tile_count_ = sprite_count_ = 0;
+    chars_ = gfx::decode(chars, kTextLayout, char_count_);
+    tiles_ = gfx::decode(tiles, kTileLayout, tile_count_);
+    sprites_ = gfx::decode(sprites, kSpriteLayout, sprite_count_);
 }
 
 void Video::render(const State &s, u32 *out) const {
@@ -142,11 +118,7 @@ void Video::render(const State &s, u32 *out) const {
 
     // Palette: xBGR 4:4:4 to XRGB8888.
     std::array<u32, 1024> rgb;
-    for (int i = 0; i < 1024; ++i) {
-        const u16 w = s.palette[i];
-        const u32 r = (w & 15) * 17, g = ((w >> 4) & 15) * 17, b = ((w >> 8) & 15) * 17;
-        rgb[i] = 0xff000000u | (r << 16) | (g << 8) | b;
-    }
+    for (int i = 0; i < 1024; ++i) rgb[i] = gfx::xbgr444(s.palette[i]);
     for (size_t i = 0; i < pens.size(); ++i) out[i] = rgb[pens[i] & 1023];
 }
 

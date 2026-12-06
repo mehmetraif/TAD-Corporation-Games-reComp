@@ -21,8 +21,13 @@ else()
 endif()
 
 # --- third-party ----------------------------------------------------------
-# ymfm (BSD-3-Clause, Aaron Giles): the YM2151 (OPM).
-add_library(ymfm STATIC thirdparty/ymfm/src/ymfm_opm.cpp)
+# ymfm (BSD-3-Clause, Aaron Giles): the YM2151 (OPM) and YM3812 (OPL2). The
+# OPL file also holds the Y8950 and OPL4, which need the ADPCM and PCM files.
+add_library(ymfm STATIC
+  thirdparty/ymfm/src/ymfm_opm.cpp
+  thirdparty/ymfm/src/ymfm_opl.cpp
+  thirdparty/ymfm/src/ymfm_adpcm.cpp
+  thirdparty/ymfm/src/ymfm_pcm.cpp)
 target_include_directories(ymfm PUBLIC thirdparty/ymfm/src)
 if(NOT MSVC)
   target_compile_options(ymfm PRIVATE -w)
@@ -38,11 +43,18 @@ add_library(tadcore STATIC
   src/romset/romset.cpp
   src/sound/msm5205.cpp
   src/sound/ym2151.cpp
+  src/sound/ym3812.cpp
+  src/sound/okim6295.cpp
+  src/video/gfx.cpp
   src/machine/seibu/sei80bu.cpp
   src/machine/seibu/seibu_sound.cpp
+  src/machine/seibu/seibu_opl_sound.cpp
   src/boards/cabal/cabal.cpp
   src/boards/cabal/cabal_video.cpp
   src/boards/cabal/cabal_sets.cpp
+  src/boards/toki/toki.cpp
+  src/boards/toki/toki_video.cpp
+  src/boards/toki/toki_sets.cpp
   src/boards/games.cpp
 )
 target_include_directories(tadcore PUBLIC src)
@@ -60,7 +72,9 @@ target_link_libraries(tadrecomp-headless PRIVATE tadfrontend)
 # --- SDL3 frontend --------------------------------------------------------
 # `tadrecomp` plays any set (--game, or found from the files); OSD/OS starts a
 # program per game, named after its set, which plays that set alone.
-set(TADRECOMP_SETS cabal cabala cabalukj cabaluk cabalus cabalus2)
+set(TADRECOMP_SETS
+  cabal cabala cabalukj cabaluk cabalus cabalus2
+  toki tokiu tokip tokia tokiua juju)
 if(TADRECOMP_FRONTEND)
   find_package(SDL3 CONFIG QUIET)
   if(NOT SDL3_FOUND AND TADRECOMP_FETCH_SDL)
@@ -111,15 +125,19 @@ if(TADRECOMP_TESTS)
   target_include_directories(romset_test PRIVATE tests)
   add_test(NAME romset COMMAND romset_test)
 
-  add_executable(cabal_synthetic_test tests/cabal_synthetic_test.cpp)
-  target_link_libraries(cabal_synthetic_test PRIVATE tadcore)
-  add_test(NAME cabal_synthetic COMMAND cabal_synthetic_test)
-  # The programs on the synthetic set's files: loading by name, the CLI, PNG.
-  add_test(NAME synthetic_set_files COMMAND cabal_synthetic_test --write-set ${CMAKE_CURRENT_BINARY_DIR}/synthetic/cabal)
-  set_tests_properties(synthetic_set_files PROPERTIES FIXTURES_SETUP synthetic_set)
-  add_test(NAME headless_synthetic COMMAND tadrecomp-headless --roms ${CMAKE_CURRENT_BINARY_DIR}/synthetic/cabal
-           --frames 30 --screenshot ${CMAKE_CURRENT_BINARY_DIR}/synthetic/shot.png
-           --wav ${CMAKE_CURRENT_BINARY_DIR}/synthetic/sound.wav --press 2:coin1 --press 20:start1)
-  set_tests_properties(headless_synthetic PROPERTIES FIXTURES_REQUIRED synthetic_set
-                       PASS_REGULAR_EXPRESSION "last frame crc32 [0-9a-f]+")
+  # Each board's synthetic test, then the headless program on the synthetic
+  # set's files (loading by name, the CLI, PNG and WAV output).
+  foreach(board IN ITEMS cabal toki)
+    add_executable(${board}_synthetic_test tests/${board}_synthetic_test.cpp)
+    target_link_libraries(${board}_synthetic_test PRIVATE tadcore)
+    target_include_directories(${board}_synthetic_test PRIVATE tests)
+    add_test(NAME ${board}_synthetic COMMAND ${board}_synthetic_test)
+    set(dir ${CMAKE_CURRENT_BINARY_DIR}/synthetic/${board})
+    add_test(NAME ${board}_synthetic_files COMMAND ${board}_synthetic_test --write-set ${dir})
+    set_tests_properties(${board}_synthetic_files PROPERTIES FIXTURES_SETUP ${board}_set)
+    add_test(NAME ${board}_headless COMMAND tadrecomp-headless --roms ${dir} --frames 30
+             --screenshot ${dir}.png --wav ${dir}.wav --press 2:coin1 --press 20:start1)
+    set_tests_properties(${board}_headless PROPERTIES FIXTURES_REQUIRED ${board}_set
+                         PASS_REGULAR_EXPRESSION "last frame crc32 [0-9a-f]+")
+  endforeach()
 endif()

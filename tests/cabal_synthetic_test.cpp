@@ -3,52 +3,18 @@
 // programs (no game data): checks the 68000's boot and vblank interrupt, the
 // sound link round trip through the SEI80BU-encrypted Z80 ROM and its IM 0
 // RST 18h interrupt, the three video layers, and the YM2151 and ADPCM sound.
-#include <cmath>
 #include <cstdio>
 #include <cstring>
-#include <filesystem>
-#include <fstream>
 #include <vector>
 
 #include "boards/cabal/cabal.h"
-#include "machine/seibu/sei80bu.h"
 #include "machine/seibu/seibu_sound.h"
+#include "synthetic.h"
 
 using namespace tad;
+using namespace synthetic;
 
 namespace {
-
-int failures = 0;
-
-void check(bool ok, const char *what) {
-    std::printf("%s: %s\n", ok ? "ok  " : "FAIL", what);
-    if (!ok) ++failures;
-}
-
-// The byte the SEI80BU turns into `plain` at `address`, for M1 fetches or data reads.
-u8 encrypt(u16 address, u8 plain, bool opcode) {
-    for (int e = 0; e < 256; ++e) {
-        const u8 d = opcode ? seibu::sei80bu_opcode(address, static_cast<u8>(e)) : seibu::sei80bu_data(address, static_cast<u8>(e));
-        if (d == plain) return static_cast<u8>(e);
-    }
-    std::printf("FAIL: no encryption of %02x at %04x\n", plain, address);
-    ++failures;
-    return 0;
-}
-
-// JP nn in the encrypted part of the sound ROM.
-void encrypted_jp(std::vector<u8> &rom, u16 at, u16 target) {
-    rom[at] = encrypt(at, 0xc3, true);
-    rom[at + 1] = encrypt(static_cast<u16>(at + 1), static_cast<u8>(target), false);
-    rom[at + 2] = encrypt(static_cast<u16>(at + 2), static_cast<u8>(target >> 8), false);
-}
-
-void put16(std::vector<u8> &rom, u32 at, std::initializer_list<u16> words) {
-    for (u16 w : words) {
-        rom[at++] = static_cast<u8>(w >> 8);
-        rom[at++] = static_cast<u8>(w);
-    }
-}
 
 std::vector<u8> main_program() {
     std::vector<u8> rom(0x50000, 0xff);
@@ -118,12 +84,6 @@ std::vector<u8> sound_program() {
     return rom;
 }
 
-double rms(const std::vector<s16> &v) {
-    double sum = 0;
-    for (s16 s : v) sum += static_cast<double>(s) * s;
-    return v.empty() ? 0 : std::sqrt(sum / v.size());
-}
-
 romset::LoadedSet synthetic_set() {
     romset::LoadedSet set;
     set.def = &cabal::kSetCabal;
@@ -141,23 +101,6 @@ romset::LoadedSet synthetic_set() {
     set.regions["adpcm2"] = std::vector<u8>(0x10000, 0x00);
     set.regions["proms"] = std::vector<u8>(0x200, 0x00);
     return set;
-}
-
-// Writes the synthetic set as the files of the cabal set (with other CRCs
-// than the real dumps), for running the programs on it.
-bool write_set(const std::filesystem::path &dir) {
-    const romset::LoadedSet set = synthetic_set();
-    std::filesystem::create_directories(dir);
-    for (const romset::Rom &rom : set.def->roms) {
-        const std::span<const u8> region = set.region(rom.region);
-        std::vector<u8> data(rom.size);
-        for (u32 i = 0; i < rom.size; ++i)
-            data[i] = region[rom.load == romset::Load::Interleave16 ? rom.offset + 2 * i : rom.offset + i];
-        std::ofstream f(dir / rom.name, std::ios::binary);
-        f.write(reinterpret_cast<const char *>(data.data()), static_cast<std::streamsize>(data.size()));
-        if (!f) return false;
-    }
-    return true;
 }
 
 void board_test() {
@@ -214,7 +157,7 @@ void adpcm_test() {
 
 int main(int argc, char **argv) {
     if (argc == 3 && std::strcmp(argv[1], "--write-set") == 0) {
-        const bool ok = write_set(argv[2]);
+        const bool ok = write_set(synthetic_set(), argv[2]);
         std::printf("%s %s\n", ok ? "wrote" : "couldn't write", argv[2]);
         return ok ? 0 : 1;
     }

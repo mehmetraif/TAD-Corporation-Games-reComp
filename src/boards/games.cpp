@@ -5,6 +5,7 @@
 #include <unordered_set>
 
 #include "boards/cabal/cabal.h"
+#include "boards/toki/toki.h"
 
 namespace tad {
 
@@ -14,6 +15,8 @@ namespace {
 const romset::SetDef *const kSets[] = {
     &cabal::kSetCabal,   &cabal::kSetCabala,  &cabal::kSetCabalukj,
     &cabal::kSetCabaluk, &cabal::kSetCabalus, &cabal::kSetCabalus2,
+    &toki::kSetToki,     &toki::kSetTokiu,    &toki::kSetTokip,
+    &toki::kSetTokia,    &toki::kSetTokiua,   &toki::kSetJuju,
 };
 
 }  // namespace
@@ -75,6 +78,7 @@ std::unique_ptr<Game> create_game(romset::LoadedSet &set, std::string &error) {
     }
     const std::string_view board = set.def->board;
     if (board == "cabal") return cabal::create(set, error);
+    if (board == "toki") return toki::create(set, error);
     error = "no runtime for board '" + std::string(board) + "'";
     return nullptr;
 }

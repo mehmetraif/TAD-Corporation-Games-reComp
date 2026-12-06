@@ -9,7 +9,7 @@ Third-party code
 ----------------
 
 thirdparty/ymfm: ymfm, Copyright (c) 2021 Aaron Giles, BSD-3-Clause
-  (thirdparty/ymfm/LICENSE). Used for the YM2151.
+  (thirdparty/ymfm/LICENSE). Used for the YM2151 and YM3812.
 
 Hardware documentation
 ----------------------
@@ -25,6 +25,12 @@ BSD-3-Clause, and rewritten here:
                                 System's link and ADPCM player
   src/mame/seibu/sei80bu.cpp    Bryan McPhail, R. Belmont: the SEI80BU
                                 decryption formulas
+  src/mame/seibu/toki.cpp       Jarek Parchanski: Toki memory maps, video
+                                layout and scroll registers, inputs, DIP
+                                switches, ROM set catalogue, PCB notes
+  src/devices/sound/okim6295.cpp
+                                Mirko Buffoni, Aaron Giles: the MSM6295's
+                                command protocol and volume table
 
 MAME's license (BSD-3-Clause):
 
