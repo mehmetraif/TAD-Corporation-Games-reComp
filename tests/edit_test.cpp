@@ -518,6 +518,114 @@ void catalog(const fs::path &sets) {
     check(scan_error(c.set) == "the database knows only Blood Bros. for now", "Cabal: no tables to watch");
 }
 
+// A scene's objects whole (scene_objects), on a board of its own: 16-pixel
+// tiles, code 1 opaque and code 0 not; an opaque background and a
+// foreground over it.
+class Scene : public Inspect {
+public:
+    std::vector<SceneInfo> scene{SceneInfo{}};
+    std::vector<ObjectLook> looks;
+    std::vector<GfxBank> gfx_banks() const override {
+        GfxBank b;
+        b.layout.width = b.layout.height = 16;
+        b.layout.planes = 4;
+        b.count = 2;
+        GfxBank bg = b;
+        bg.transparent = -1;
+        return {bg, b, b};  // background, foreground, sprites
+    }
+    std::vector<u32> palette() const override { return std::vector<u32>(16, 0x123456); }
+    void graphics_changed() override {}
+    std::vector<TileLayer> tile_layers() const override {
+        return {{"Background", 0, 32, 16, 16, 0, 16}, {"Foreground", 1, 32, 16, 16, 0, 16}};
+    }
+    Cell cell(int, int, int) const override { return {1, 2}; }
+    void set_cell(int, int, int, const Cell &) override {}
+    std::vector<SpriteInfo> sprites() const override { return {}; }
+    const std::vector<SceneInfo> &scenes() const override { return scene; }
+    std::vector<ObjectLook> object_looks(int) const override { return looks; }
+
+    // A sprite of w x h opaque tiles at (x, y).
+    static SpriteInfo sprite(int index, int x, int y, int w, int h) {
+        SpriteInfo s;
+        s.index = index;
+        s.bank = 2;
+        s.x = x;
+        s.y = y;
+        s.w = w;
+        s.h = h;
+        s.tiles.assign(static_cast<size_t>(w * h), 1);
+        return s;
+    }
+    void add(int type, ObjectLook l) {
+        SceneObject o;
+        o.type = type;
+        o.half_w.value = l.half_w;
+        o.half_h.value = l.half_h;
+        scene[0].objects.push_back(o);
+        l.here = true;
+        looks.push_back(std::move(l));
+    }
+};
+
+void objects() {
+    std::printf("objects\n");
+    Scene s;
+    auto cells = [](int layer, int c0, int r0, int c1, int r1) {
+        ObjectLook l;
+        l.layer = layer;
+        for (int r = r0; r <= r1; ++r)
+            for (int c = c0; c <= c1; ++c) l.cells.push_back({c, r});
+        return l;
+    };
+    // A building in the foreground: 4 x 4 cells from (2, 2), on the
+    // picture at (32, 16) (the map's row 1 is its line 0).
+    ObjectLook building = cells(1, 2, 2, 5, 5);
+    building.half_w = building.half_h = 32;
+    s.add(4, building);
+    s.add(3, cells(0, 3, 3, 4, 3));  // behind its windows
+    ObjectLook railing;
+    railing.sprites = {Scene::sprite(5, 40, 24, 2, 1)};
+    s.add(1, railing);
+    // A barrel half in front of it (and another one elsewhere), and a
+    // windmill in it: frames with boxes of their own.
+    auto framed = [](int index, int x, int y, int w, int h) {
+        ObjectLook l;
+        l.sprites = {Scene::sprite(index, x, y, w, h)};
+        l.half_w = 8;
+        l.half_h = 8;
+        return l;
+    };
+    s.add(2, framed(3, 40, 64, 1, 2));
+    s.add(2, framed(9, 200, 100, 1, 2));
+    s.add(6, framed(1, 64, 32, 1, 1));
+    ObjectLook gone;
+    s.add(7, gone);
+    s.looks.back().here = false;
+    ObjectLook zone;
+    zone.x = 150;
+    zone.y = 150;
+    zone.half_w = zone.half_h = 4;
+    s.add(8, zone);  // nothing to show
+
+    const std::vector<CatalogObject> o = scene_objects(s, 0, [](int, u32 code, u8 *pens) {
+        std::fill(pens, pens + 256, static_cast<u8>(code ? 1 : 15));
+    });
+    check(o.size() == 4, "the building, the barrels, the windmill, the box (an object gone: none)");
+    if (o.size() != 4) return;
+    check(o[0].parts.size() == 3 && o[0].parts[0].type == 4 && o[0].parts[1].type == 3 && o[0].parts[2].type == 1,
+          "the building, with what's in it: behind its windows, its railing");
+    check(o[0].sprites.size() == 19 && o[0].sprites[0].bank == 2 && o[0].sprites[1].bank == 1 && o[0].sprites[18].bank == 0,
+          "drawn whole, the first on top: the railing, the foreground's cells, the background's");
+    check(o[0].sprites[1].x == 80 && o[0].sprites[1].y == 64 && o[0].sprites[16].x == 32 && o[0].sprites[16].y == 16 &&
+              o[0].sprites[1].colour == 2,
+          "a cell where the picture has it, in its colour");
+    check(o[0].palette.size() == 16, "in the colours of the time");
+    check(o[1].parts.size() == 1 && o[1].parts[0].type == 2 && o[1].count == 2, "a barrel in front: on its own, two alike");
+    check(o[2].parts.size() == 1 && o[2].parts[0].type == 6, "a frame with a box of its own in it: on its own");
+    check(o[3].parts.size() == 1 && o[3].parts[0].type == 8 && o[3].sprites.empty(), "a box showing nothing");
+}
+
 // Blood Bros.' aids for the agent, and pokes into its work RAM.
 void aids(const fs::path &sets) {
     std::printf("aids\n");
@@ -526,9 +634,9 @@ void aids(const fs::path &sets) {
     Inspect &ins = *s.game->inspect();
     check(frontend::Agent(*s.game).usable(), "Blood Bros.: the agent can play");
     const PlayAids aids = ins.play_aids();
-    check(aids.lives == 0x8086c && aids.aim_x == 0x80898 && aids.aim_y == 0x8089c && aids.bomb == kButton3 &&
-              aids.no_kill == 99,
-          "Blood Bros.: player 1's lives and crosshair, dynamite, what can't be killed");
+    check(aids.lives == 0x8086c && aids.shield == 0x80821 && aids.shield_bits == 0x02 && aids.shield_time == 0x80825 &&
+              aids.aim_x == 0x80898 && aids.aim_y == 0x8089c && aids.bomb == kButton3 && aids.no_kill == 99,
+          "Blood Bros.: player 1's lives, shield and crosshair, dynamite, what can't be killed");
     const RamView r = ins.work_ram();
     check(ins.poke(0x8086c, 7) && ins.poke(0x8086d, 9) && r.byte(0x8086c) == 7 && r.byte(0x8086d) == 9,
           "poke: a byte of a word, either half");
@@ -551,6 +659,7 @@ int main(int argc, char **argv) {
     pictures(sets);
     palettes(sets, tmp);
     catalog(sets);
+    objects();
     aids(sets);
     std::printf("%s\n", failures ? "FAILED" : "all passed");
     return failures ? 1 : 0;

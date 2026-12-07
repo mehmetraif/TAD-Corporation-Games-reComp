@@ -4,14 +4,15 @@
 // on, it puts in a coin and starts; in a game, it aims at the nearest enemy
 // it can kill and fires, and throws a bomb now and then. With its aids,
 // after each frame enemies have one hit left at most (bosses too) and
-// player 1 keeps its lives: enough to see the game through to its ending.
+// player 1 keeps its lives and nothing hits it: enough to see the game
+// through to its ending.
 // It's for finding code (--cover) and the game's things (the editor's
 // database), not for play.
 //
 // Not every slot's hits field counts hits: some things keep a count of
-// their own there. A thing whose field reads 0 while it's still about (as
-// it's spawned, or once it's hit for good) is left alone for the rest of
-// its life, and so is one the agent has aimed at for a while to no end.
+// their own there. A thing whose field reads 0 as it comes is left alone
+// for the rest of its life, and one the agent has aimed at for a while to
+// no end until its hits change.
 #pragma once
 
 #include <functional>
@@ -27,6 +28,7 @@ public:
     struct Aids {
         bool one_hit = true;  // enemies have one hit left at most
         bool lives = true;    // player 1 keeps the lives it began with
+        bool shield = true;   // nothing hits player 1
     };
     explicit Agent(Game &game) : Agent(game, Aids{}) {}
     Agent(Game &game, Aids aids);
@@ -49,7 +51,7 @@ private:
         int hits = -1;     // as last read
         bool aid = true;   // its field counts hits
         int aimed = 0;     // frames aimed at with its hits as they are
-        bool skip = false;  // aimed at to no end
+        bool skip = false;  // aimed at to no end, its hits as they are
     };
     bool killable(const Slot &s) const;
 

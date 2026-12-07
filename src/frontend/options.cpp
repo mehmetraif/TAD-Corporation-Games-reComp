@@ -208,9 +208,9 @@ std::string usage(const char *program, bool headless) {
              "                       p1_up/down/left/right, p1_b1..b3, the same for p2, service\n"
              "  --scene NAME         games begin at this scene (Blood Bros.: 1-1 to 5-4)\n"
              "  --agent              a player of its own plays player 1 (Blood Bros.): coin,\n"
-             "                       start, aims and fires; enemies take one hit, its lives\n"
-             "                       are kept. With --cover, to reach code a person seldom\n"
-             "                       does (the bosses, the ending)\n";
+             "                       start, aims and fires; enemies take one hit, nothing\n"
+             "                       hits it and its lives are kept. With --cover, to reach\n"
+             "                       code a person seldom does (the bosses, the ending)\n";
     }
     return s;
 }

@@ -109,7 +109,7 @@ These are the sections OSD/OS writes.
 ```
 
 On Blood Bros., `--agent` lets a player of its own play player 1 through
-to the ending (enemies die of one hit, its lives are kept), and `--scene`
+to the ending (enemies die of one hit, nothing hits it), and `--scene`
 begins games at a scene:
 
 ```sh

@@ -55,7 +55,7 @@ Inputs Agent::inputs() {
         const u32 slot = enemies_.base + static_cast<u32>(i) * enemies_.stride;
         if (!killable(slots_[static_cast<size_t>(i)])) continue;
         if (enemies_.half_w >= 0 && field(slot, enemies_.half_w) <= 0) continue;
-        const int x = field(slot, enemies_.x), y = field(slot, enemies_.y) + field(slot, enemies_.box_dy);
+        const int x = field(slot, enemies_.x), y = field(slot, enemies_.y) - field(slot, enemies_.box_up);
         if (x < 0 || x >= v.width || y + aids_.aim_dy < 0 || y + aids_.aim_dy >= v.height) continue;
         const long d = static_cast<long>(x - cx) * (x - cx) + static_cast<long>(y - cy) * (y - cy);
         if (best < 0 || d < best) {
@@ -86,11 +86,15 @@ void Agent::after_frame(const std::function<bool(u32 slot)> &leave) {
         if (s.age++ < 1) continue;  // its other fields can still be the slot's last thing's
         if (enemies_.hits < 0) continue;
         const int hits = r.byte(slot + static_cast<u32>(enemies_.hits));
-        if (!hits) s.aid = false;
-        if (i == target_ && hits == s.hits) {
-            if (++s.aimed > kGiveUp) s.skip = true;
-        } else if (hits != s.hits) {
+        // A field that reads 0 as the thing comes isn't its hits. (Later, 0
+        // is a thing hit for good, or the slot's next thing of the same
+        // type, come with no frame between.)
+        if (s.hits < 0 && !hits) s.aid = false;
+        if (hits != s.hits) {
             s.aimed = 0;
+            s.skip = false;
+        } else if (i == target_ && ++s.aimed > kGiveUp) {
+            s.skip = true;
         }
         s.hits = hits;
     }
@@ -100,6 +104,14 @@ void Agent::after_frame(const std::function<bool(u32 slot)> &leave) {
         const int now = r.byte(aids_.lives);
         if (!lives_) lives_ = now;
         else if (now < lives_) ins_->poke(aids_.lives, static_cast<u8>(lives_));
+    }
+    if (aid_.shield && aids_.shield) {
+        const u8 flags = r.byte(aids_.shield);
+        if (flags) {
+            if ((flags & aids_.shield_bits) != aids_.shield_bits) ins_->poke(aids_.shield, static_cast<u8>(flags | aids_.shield_bits));
+            if (aids_.shield_time && r.byte(aids_.shield_time) < aids_.shield_min)
+                ins_->poke(aids_.shield_time, aids_.shield_min);
+        }
     }
     if (aid_.one_hit && enemies_.hits >= 0)
         for (int i = 0; i < enemies_.count; ++i) {

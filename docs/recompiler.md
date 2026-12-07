@@ -26,8 +26,8 @@ it or ship it.** The repository's `.gitignore` leaves out files named the way
    interprets everything.
 
    On Blood Bros., the headless runner's agent plays the game through to its
-   ending for you. Every enemy dies of one hit, bosses too, and player 1
-   keeps its lives:
+   ending for you. Every enemy dies of one hit, bosses too; nothing hits
+   player 1 (it blinks, as when it comes back), and it keeps its lives:
 
    ```sh
    ./tadrecomp-headless --roms ~/roms/bloodbro.zip --agent --frames 200000 --cover ~/tadgen/bloodbro.cover

@@ -207,8 +207,8 @@ from its start till it's cleared, in a game of its own on another thread,
 with the ROMs as edited so far. The headless program's agent plays it
 (`--agent`, see [the recompiler's page](recompiler.md)): a coin, start,
 then it aims at the nearest enemy, fires and throws dynamite. Every enemy
-dies of one hit, once its hits have been written down, bosses too, and
-player 1 keeps its lives. The scan watches the RAM tables the game keeps
+dies of one hit, once its hits have been written down, bosses too;
+nothing hits player 1, and it keeps its lives. The scan watches the RAM tables the game keeps
 its things in and writes down each type that comes. It takes about two
 minutes where the program runs interpreted; *Stop* ends it.
 
@@ -221,7 +221,7 @@ everything once. Each level has a table for each kind:
 | NPCs | In the enemy table, but shots don't take them down (no hits, or 99 and more) or they give no points: people and animals (the horses, the carts...). |
 | Items | What falls, from the falling things' table, with the enemies nearest where it came in. |
 | Weapons | The players' shots, with the damage they do, and what enemies fire and throw, with which enemies sent it. |
-| Objects | What each scene puts on screen as it begins (the buildings, the barrels...), cropped from the picture once the scene is on. Ones of a scene that look the same are one row. |
+| Objects | What each scene puts on screen as it begins (the buildings, the barrels...), each whole. Ones of a scene that look the same are one row. |
 | Effects | With *Effects* ticked: what the enemy table holds that has no box to hit (smoke, blasts). |
 
 *Look* is the thing as the game draws it: its animation, as it moved the
@@ -230,7 +230,22 @@ the colours it had. Edit its tiles and it shows the edit. *Came* is how
 many times it came in the level, in which scenes, and how many of those
 the scene's enemy script sent; *Hits*, *Points* and *Box* are as its
 slot had them. *PNG out* and *in* take its first frame as one picture,
-as the Sprites window's do.
+as the Sprites window's do, in the colours the *Look* has.
+
+An object is drawn from what the game draws it with, not cut from the
+picture, so nothing else on screen comes with it (no crosshair, no
+score). A barrel or a sign is its own frame, as the sprites of its slot
+have it. A building drawn in the background's or the foreground's tiles
+is every cell its hits rewrite: the game keeps a script of tiles for
+each such object, a step for each hit, and the scan reads it. A piece
+mostly within a bigger one is part of it, so a building comes with its
+railing and posts, and with what shows through its windows (its own
+object in the game, broken on its own). What only stands in front of
+it, like a barrel, isn't, nor a frame with a box of its own, which shots
+break on its own. *Types*, *Hits* and *Boxes* are of the pieces it's
+made of; *PNG out* and *in* take it as one picture, tiles of the layers
+and sprites together, and a pixel read back goes to the tile that shows
+it.
 
 The kinds are worked out from what was seen, so the scan names them, not
 the game: a thing the scan never met isn't there, and a scan that played

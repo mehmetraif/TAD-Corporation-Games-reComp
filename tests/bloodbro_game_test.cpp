@@ -29,6 +29,7 @@ struct Program {
 
 constexpr u32 kTable = 0x800, kRoutines = 0x900, kBgCopy = 0x200, kFgCopy = 0x240;
 constexpr u32 kObjectA = 0x300, kObjectB = 0x340, kHandlers = 0x400, kRecords = 0x700, kScript = 0xc00, kMoves = 0xd00;
+constexpr u32 kTiles = 0x1700;
 
 Program program() {
     Program p;
@@ -64,6 +65,13 @@ Program program() {
     // -, two words, x, y, a word, hp, -, half width, half height, two longs.
     p.words(kRecords, {0x0410, 0x0028, 0x0050, 0x0028, 0x0018, 0, 0, 0, 0, 0, 0});
     p.words(kRecords + 22, {0x040c, 0x00d8, 0x0050, 0x0028, 0x0018, 0, 0, 0, 0, 0, 0});
+    // The first one's tile script, and its place in the foreground (column
+    // 2 of row 1): two tiles, 60 bytes on, a tile; debris, a new box, the
+    // step's end; a routine, three tiles from the start again, the end.
+    p.put_long(kRecords + 14, kTiles);
+    p.put_long(kRecords + 18, 0x8d044);
+    p.words(kTiles, {0x4408, 0x440a, 0xfffb, 0x003c, 0x0001, 0xfffa, 1, 2, 3, 4, 0xfffd, 5, 6, 0xfffc, 0xfff9, 2,
+                     0x4409, 0x440b, 0x440d, 0xfffe, 0x4400});
     p.words(kRecords + 44, {0x0200, 0, 0, 0x0080, 0x0048, 0, 0x0800, 0x0038, 0x0008, 0, 0, 0, 0});
     // The script: an enemy 11 (20 frames to the next step); if object
     // 831c0 is broken go on at c20; wait 60; an enemy 15; go back to the
@@ -113,13 +121,13 @@ int main() {
         if (o.size() == 3) {
             check(o[0].record == kRecords && o[0].slot == 0x831c0 && o[0].type == 4 && o[0].hp.value == 0x10 &&
                       o[0].hp.address == kRecords + 1 && o[0].x.value == 40 && o[0].y.value == 80 &&
-                      o[0].half_w.value == 40 && o[0].half_h.value == 24 && o[0].screen_dy == -16,
-                  "the first: its record, slot, hits, box and where they are in the ROM");
+                      o[0].half_w.value == 40 && o[0].half_h.value == 24 && o[0].screen_dy == -16 && o[0].tiles,
+                  "the first: its record, slot, hits, box and where they are in the ROM; drawn in tiles");
             check(o[1].record == kRecords + 22 && o[1].slot == 0x83220 && o[1].x.value == 216 && o[1].hp.value == 12,
                   "the loop's second: the next record, the next slot");
             check(o[2].record == kRecords + 44 && o[2].slot == 0x822c0 && o[2].x.value == 128 &&
-                      o[2].x.address == kRecords + 50 && o[2].hp.value == 8 && o[2].half_w.value == 56,
-                  "then one of the other kind, its record going on from there");
+                      o[2].x.address == kRecords + 50 && o[2].hp.value == 8 && o[2].half_w.value == 56 && !o[2].tiles,
+                  "then one of the other kind, its record going on from there, drawn as sprites");
         }
         check(scenes[1].objects.empty() && !scenes[1].script, "1-2: no objects, no script");
 
@@ -211,10 +219,18 @@ int main() {
                   !live[0].broken,
               "an object's box on the picture: 16 lines up");
         check(live[1].broken, "the broken one");
-        check(live[2].kind == LiveObject::Kind::Enemy && live[2].type == 0x11 && live[2].x == 100 && live[2].y == 57 &&
+        check(live[2].kind == LiveObject::Kind::Enemy && live[2].type == 0x11 && live[2].x == 100 && live[2].y == 41 &&
                   live[2].half_w == 6 && live[2].half_h == 18,
-              "the enemy's box: its y offset taken in");
+              "the enemy's box: its y offset up (as the enemies' hit test at 1a648 has it)");
     }
+    const std::vector<ObjectLook> looks = bloodbro::object_looks(r.view(), scenes, 0, p.bytes, {});
+    check(looks.size() == 3 && looks[0].here && looks[0].sprites.empty() && looks[0].x == 40 && looks[0].y == 64 &&
+              looks[0].half_w == 40 && looks[0].half_h == 24 && !looks[2].here,
+          "the scene's objects, one for each: its box; the third's slot empty");
+    using Cells = std::vector<std::pair<int, int>>;
+    check(looks.size() == 3 && looks[0].layer == 1 && looks[0].cells == Cells{{2, 1}, {2, 2}, {3, 1}, {4, 1}},
+          "a tile object: the foreground's cells its script writes, each step from its place");
+    check(looks.size() == 3 && looks[1].layer == -1 && looks[1].cells.empty(), "no script: no cells");
 
     r.byte(ram::kSceneId, 0x55);
     check(bloodbro::game_state(r.view(), scenes).section == "ending", "the ending");

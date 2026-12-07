@@ -14,8 +14,8 @@ using synthetic::check;
 namespace {
 
 constexpr u32 kBase = 0x1000, kSlots = 0x1100, kStride = 0x20;
-constexpr u32 kFlag = 0x1000, kLives = 0x1002, kAimX = 0x1004, kAimY = 0x1006;
-constexpr int kX = 2, kY = 4, kHits = 6, kHalfW = 8, kHalfH = 10, kBoxDy = 12;
+constexpr u32 kFlag = 0x1000, kLives = 0x1002, kAimX = 0x1004, kAimY = 0x1006, kShield = 0x1008, kShieldTime = 0x1009;
+constexpr int kX = 2, kY = 4, kHits = 6, kHalfW = 8, kHalfH = 10, kBoxUp = 12;
 
 class Board : public Game, public Inspect {
 public:
@@ -65,24 +65,37 @@ public:
         t.hits = kHits;
         t.half_w = kHalfW;
         t.half_h = kHalfH;
-        t.box_dy = kBoxDy;
+        t.box_up = kBoxUp;
         return {t};
     }
-    PlayAids play_aids() const override { return {kLives, kAimX, kAimY, -16, kButton3, 99}; }
+    PlayAids play_aids() const override {
+        PlayAids a;
+        a.lives = kLives;
+        a.shield = kShield;
+        a.shield_bits = 0x02;
+        a.shield_time = kShieldTime;
+        a.shield_min = 0x40;
+        a.aim_x = kAimX;
+        a.aim_y = kAimY;
+        a.aim_dy = -16;
+        a.bomb = kButton3;
+        a.no_kill = 99;
+        return a;
+    }
 
     void put(u32 address, int value, int size = 2) {
         for (int i = 0; i < size; ++i) poke(address + static_cast<u32>(i), static_cast<u8>(value >> (8 * (size - 1 - i))));
     }
     int byte(u32 address) const { return work_ram().byte(address); }
     u32 slot(int i) const { return kSlots + static_cast<u32>(i) * kStride; }
-    void enemy(int i, int type, int x, int y, int hits, int box_dy = 0) {
+    void enemy(int i, int type, int x, int y, int hits, int box_up = 0) {
         put(slot(i), type << 8);
         put(slot(i) + kX, x);
         put(slot(i) + kY, y);
         put(slot(i) + kHits, hits, 1);
         put(slot(i) + kHalfW, 8);
         put(slot(i) + kHalfH, 8);
-        put(slot(i) + kBoxDy, box_dy);
+        put(slot(i) + kBoxUp, box_up);
     }
 };
 
@@ -102,8 +115,8 @@ int main() {
     b.put(kAimX, 50);
     b.put(kAimY, 50);
     // An enemy of 5 hits; one that can't be killed; one whose field keeps a
-    // count of its own (it reads 0 while it's about); one off the screen.
-    b.enemy(0, 0x11, 100, 90, 5, 10);
+    // count of its own (it reads 0 as it comes); one off the screen.
+    b.enemy(0, 0x11, 100, 110, 5, 10);
     b.enemy(1, 0x12, 52, 52, 99);
     b.enemy(2, 0x13, 54, 54, 0);
     b.enemy(3, 0x14, 300, 50, 3);
@@ -114,23 +127,41 @@ int main() {
     check(b.byte(b.slot(1) + kHits) == 99, "99, what can't be killed: left");
     b.put(b.slot(2) + kHits, 7, 1);
     a.after_frame();
-    check(b.byte(b.slot(2) + kHits) == 7, "a field that read 0 while about: not hits, left");
+    check(b.byte(b.slot(2) + kHits) == 7, "a field that read 0 as it came: not hits, left");
     b.put(kLives, 1 << 8);
     a.after_frame();
     check(b.byte(kLives) == 3, "lives kept");
+    check(b.byte(kShield) == 0 && b.byte(kShieldTime) == 0, "player 1 not about: no shield");
+    b.put(kShield, 0x0105);
+    a.after_frame();
+    check(b.byte(kShield) == 0x03 && b.byte(kShieldTime) == 0x40, "player 1 about: shielded");
+    b.put(kShield, 0x0120);
+    a.after_frame();
+    check(b.byte(kShield) == 0x03 && b.byte(kShieldTime) == 0x40, "and kept so");
+    b.put(kShield, 0x0160);
+    a.after_frame();
+    check(b.byte(kShieldTime) == 0x60, "a longer time: left");
 
     const u32 in = a.inputs().player[0];
     check(in == (kButton1 | kRight | kDown), "fires, steering to the nearest it can kill, at its box");
     b.put(kAimX, 100);
     b.put(kAimY, 101);
     check(a.inputs().player[0] == kButton1, "on its box: only fires");
-    b.enemy(0, 0x11, 100, 90, 1, 10);
+    b.enemy(0, 0x11, 100, 110, 1, 10);
     for (int i = 0; i < 400; ++i) {
         a.inputs();
         a.after_frame();
     }
     // Nothing else it can kill is on the screen: to the middle.
     check(a.inputs().player[0] == (kButton1 | kRight | kDown), "aimed at for long to no end: left");
+    // It's hit for good, and the slot's next thing, of the same type, comes
+    // with no frame between.
+    b.put(b.slot(0) + kHits, 0, 1);
+    a.after_frame();
+    b.put(b.slot(0) + kHits, 3, 1);
+    a.after_frame();
+    check(b.byte(b.slot(0) + kHits) == 1, "the slot's next thing of the same type: one hit left");
+    check(a.inputs().player[0] == kButton1, "and aimed at again");
 
     b.enemy(0, 0x15, 60, 60, 4);
     b.enemy(3, 0x16, 70, 60, 4);

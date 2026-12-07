@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 
 namespace tad::bloodbro {
@@ -62,7 +63,10 @@ std::vector<SceneObject> objects_of(std::span<const u8> p, const Code &code, u32
                 o.type = p[r];
                 o.screen_dy = kScreenDy;
                 if (routine == code.object_a) {
-                    // type, hp, x, y, half width, half height, and three longs.
+                    // type, hp, x, y, half width, half height, and three
+                    // longs: points, the tile script its hits run and where
+                    // in video RAM (object_looks()).
+                    o.tiles = true;
                     o.hp = rom_byte(p, r + 1);
                     o.x = rom_word(p, r + 2);
                     o.y = rom_word(p, r + 4);
@@ -352,7 +356,9 @@ std::vector<LiveObject> live_objects(const RamView &ram, const std::vector<Scene
     std::vector<LiveObject> out;
     const auto word = [&](u32 a) { return static_cast<int>(static_cast<s16>((ram.byte(a) << 8) | ram.byte(a + 1))); };
     // A slot: its type, flags, x (16.16) at 18, y at 1c, the box's y offset
-    // at 46, half its width and height at 48 and 4a, and the hp at 4c.
+    // at 46, half its width and height at 48 and 4a, and the hp at 4c. The
+    // enemies' hit test (1a648, which 44 of their routines call) has the
+    // box's centre at y - offset; the scene objects' (5f16) at y + offset.
     const auto add = [&](LiveObject::Kind kind, u32 slot) {
         LiveObject o;
         o.kind = kind;
@@ -362,7 +368,8 @@ std::vector<LiveObject> live_objects(const RamView &ram, const std::vector<Scene
         o.half_h = word(slot + 0x4a);
         if (o.type == 0 || o.half_w <= 0 || o.half_h <= 0) return;
         o.x = word(slot + 0x18);
-        o.y = word(slot + 0x1c) + word(slot + 0x46) + kScreenDy;
+        const int offset = word(slot + 0x46);
+        o.y = word(slot + 0x1c) + (kind == LiveObject::Kind::Object ? offset : -offset) + kScreenDy;
         o.hp = ram.byte(slot + 0x4c);
         o.broken = kind == LiveObject::Kind::Object && (ram.byte(slot + 1) & 0x04);
         out.push_back(o);
@@ -372,6 +379,81 @@ std::vector<LiveObject> live_objects(const RamView &ram, const std::vector<Scene
     for (int i = 0; i < ram::kEnemyCount; ++i) {
         const u32 slot = ram::kEnemySlots + static_cast<u32>(i) * ram::kSlotSize;
         if (ram.byte(slot) < 0x50) add(LiveObject::Kind::Enemy, slot);
+    }
+    return out;
+}
+
+namespace {
+// The cells a tile object's hits write: its script (slot +14, from the
+// record) runs a step a hit (5bc6), each from its place in video RAM (+34):
+//   a word under fff9  a tile, at the next cell
+//   fffb n             n bytes on
+//   fffa a b c d       a thing comes (debris: 5e90)
+//   fff9 n             a routine of the table at 5ef6
+//   fffd y h           its box's y offset and half height
+//   fffc               the step's end
+//   fffe, ffff         the last step's end (ffff: it goes)
+// The background's cells at 8c000, the foreground's at 8d000; 32 a row,
+// 16 rows.
+void script_cells(std::span<const u8> p, u32 script, u32 at, ObjectLook &l) {
+    const u32 layer = at >= 0x8d000 && at < 0x8d400 ? 1 : at >= 0x8c000 && at < 0x8c400 ? 0 : 2;
+    if (layer > 1) return;
+    const u32 base = layer ? 0x8d000 : 0x8c000;
+    l.layer = static_cast<int>(layer);
+    std::set<std::pair<int, int>> cells;
+    u32 a = at;
+    for (int n = 0; n < 4096 && script + 2 <= p.size(); ++n) {
+        const u16 w = word_at(p, script);
+        script += 2;
+        if (w < 0xfff9) {
+            if (a >= base && a < base + 0x400) cells.insert({static_cast<int>((a - base) / 2 % 32), static_cast<int>((a - base) / 64)});
+            a += 2;
+        } else if (w >= 0xfffe) {
+            break;
+        } else if (w == 0xfffd) {
+            script += 4;
+        } else if (w == 0xfffc) {
+            a = at;
+        } else if (w == 0xfffb) {
+            a += static_cast<u32>(static_cast<s16>(word_at(p, script)));
+            script += 2;
+        } else {
+            script += w == 0xfffa ? 8 : 2;
+        }
+    }
+    l.cells.assign(cells.begin(), cells.end());
+}
+}  // namespace
+
+// A scene object's slot is as an enemy's: its frame at 8 and attribute at 6,
+// x at 18 and y at 1c. The box as live_objects() has it.
+std::vector<ObjectLook> object_looks(const RamView &ram, const std::vector<SceneInfo> &scenes, int scene,
+                                     std::span<const u8> program, const FrameTables &t) {
+    std::vector<ObjectLook> out;
+    if (scene < 0 || scene >= static_cast<int>(scenes.size())) return out;
+    const auto word = [&](u32 a) { return static_cast<int>(static_cast<s16>((ram.byte(a) << 8) | ram.byte(a + 1))); };
+    for (const SceneObject &so : scenes[static_cast<size_t>(scene)].objects) {
+        ObjectLook &l = out.emplace_back();
+        const u32 slot = so.slot;
+        l.here = ram.byte(slot) != 0;
+        if (!l.here) continue;
+        const int x = word(slot + 0x18), y = word(slot + 0x1c);
+        if (so.tiles) {
+            if (so.record + 22 <= program.size()) script_cells(program, long_at(program, so.record + 14), long_at(program, so.record + 18), l);
+        } else if (const u32 frame = static_cast<u16>(word(slot + 0x08))) {
+            l.sprites = frame_sprites(program, t, frame, static_cast<u16>(word(slot + 0x06)));
+            for (SpriteInfo &s : l.sprites) {
+                s.x += x;
+                s.y += y + kScreenDy;
+            }
+        }
+        const int half_w = word(slot + 0x48), half_h = word(slot + 0x4a);
+        if (half_w > 0 && half_h > 0) {
+            l.x = x;
+            l.y = y + word(slot + 0x46) + kScreenDy;
+            l.half_w = half_w;
+            l.half_h = half_h;
+        }
     }
     return out;
 }
@@ -409,6 +491,7 @@ std::vector<SpriteInfo> frame_sprites(std::span<const u8> p, const FrameTables &
         s.colour = a & 15;
         s.flip_y = a & 0x4000;
         s.flip_x = a & 0x2000;
+        s.behind = a & 0x0800;
         s.w = ((a >> 7) & 7) + 1;
         s.h = ((a >> 4) & 7) + 1;
         s.x = static_cast<s16>(word_at(p, at));
@@ -460,7 +543,7 @@ SlotField enemy_field(int offset) {
     case 0x3c: return {"where it falls to", 0, S::Number, "The depth it falls to if what it stands on breaks."};
     case 0x40: return {"points", 4, S::Bcd, "Added to the score of the player who shoots it (shared by its body)."};
     case 0x44: return {"box x"};
-    case 0x46: return {"box y"};
+    case 0x46: return {"box y", 0, S::Number, "How far above y the box's centre is (below, for a scene's objects)."};
     case 0x48: return {"box half width"};
     case 0x4a: return {"box half height"};
     case 0x4c: return {"hits it takes"};

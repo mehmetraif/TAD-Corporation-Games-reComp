@@ -46,6 +46,10 @@ FrameTables find_frame_tables(std::span<const u8> program);
 // word `attr` (its colour in the low bits).
 std::vector<SpriteInfo> frame_sprites(std::span<const u8> program, const FrameTables &t, u32 frame, u32 attr);
 
+// The objects of scenes[scene] as they are now (Inspect::object_looks).
+std::vector<ObjectLook> object_looks(const RamView &ram, const std::vector<SceneInfo> &scenes, int scene,
+                                     std::span<const u8> program, const FrameTables &t);
+
 // What the fields of an enemy slot hold, where the code says (no name: not
 // known).
 SlotField enemy_field(int offset);

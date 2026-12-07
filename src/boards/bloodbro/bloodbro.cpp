@@ -357,8 +357,31 @@ std::vector<LiveObject> Board::live_objects() const {
     return bloodbro::live_objects(work_ram(), scenes_, game_state().scene);
 }
 
+// The sprites of an object's frame as the sprite list has them now: its
+// order is what's drawn over what.
+std::vector<ObjectLook> Board::object_looks(int scene) const {
+    std::vector<ObjectLook> looks = bloodbro::object_looks(work_ram(), scenes_, scene, main_rom_, {frames_, frames_alt_});
+    const std::vector<SpriteInfo> list = sprites();
+    int unlisted = 512;
+    for (ObjectLook &l : looks)
+        for (SpriteInfo &s : l.sprites) {
+            const auto it = std::find_if(list.begin(), list.end(), [&](const SpriteInfo &k) {
+                return k.x == s.x && k.y == s.y && k.colour == s.colour && k.flip_x == s.flip_x && k.flip_y == s.flip_y &&
+                       k.tiles == s.tiles;
+            });
+            s.index = it != list.end() ? it->index : unlisted++;
+        }
+    return looks;
+}
+
+// The picture's line 0 is the CRTC's line 16 (Video::kFirstLine); the text
+// doesn't scroll.
 std::vector<TileLayer> Board::tile_layers() const {
-    return {{"Background", 1, 32, 16, 16}, {"Foreground", 2, 32, 16, 16}, {"Text", 0, 32, 32, 16}};
+    auto scroll = [&](int i) { return static_cast<int>(crtc_[kCrtcScroll + i]); };
+    const int top = Video::kFirstLine;
+    return {{"Background", 1, 32, 16, 16, scroll(0), scroll(1) + top},
+            {"Foreground", 2, 32, 16, 16, scroll(2), scroll(3) + top},
+            {"Text", 0, 32, 32, 16, 0, top}};
 }
 
 namespace {
@@ -406,6 +429,7 @@ std::vector<SpriteInfo> Board::sprites() const {
         s.colour = w[0] & 15;
         s.flip_y = w[0] & 0x4000;
         s.flip_x = w[0] & 0x2000;
+        s.behind = w[0] & 0x0800;
         s.w = ((w[0] >> 7) & 7) + 1;
         s.h = ((w[0] >> 4) & 7) + 1;
         s.x = w[2] & 0x1ff;
@@ -454,7 +478,7 @@ std::vector<CatalogTable> Board::catalog_tables() const {
     enemies.points = 0x40;
     enemies.half_w = 0x48;
     enemies.half_h = 0x4a;
-    enemies.box_dy = 0x46;
+    enemies.box_up = 0x46;
     enemies.origin = 0x34;
     CatalogTable thrown = table("Fired and thrown", H::Thrown, 0x800a0, 20);
     thrown.points = 0x40;
@@ -465,10 +489,26 @@ std::vector<CatalogTable> Board::catalog_tables() const {
 }
 
 // Player 1 (at 80820): its lives at +4c, its crosshair at +78 and +7c, as
-// the enemies' positions are (the picture's y is 16 less). Dynamite is the
-// third button. What can't be killed has 99 hits (the hit code at 5f36
-// takes a shot's damage off, and at 0 or less the thing is hit for good).
-PlayAids Board::play_aids() const { return {0x8086c, 0x80898, 0x8089c, kScreenDy, kButton3, 99}; }
+// the enemies' positions are (the picture's y is 16 less). +1 bit 0 is it
+// about; with bit 1 set, nothing hits it (the enemies' aim at 1a97e passes
+// it by) till the timer at +5 runs out: as it comes back, blinking (16148
+// sets the timer to $60). Dynamite is the third button. What can't be
+// killed has 99 hits (the hit code at 5f36 takes a shot's damage off, and
+// at 0 or less the thing is hit for good).
+PlayAids Board::play_aids() const {
+    PlayAids a;
+    a.lives = 0x8086c;
+    a.shield = 0x80821;
+    a.shield_bits = 0x02;
+    a.shield_time = 0x80825;
+    a.shield_min = 0x40;
+    a.aim_x = 0x80898;
+    a.aim_y = 0x8089c;
+    a.aim_dy = kScreenDy;
+    a.bomb = kButton3;
+    a.no_kill = 99;
+    return a;
+}
 
 SlotField Board::slot_field(int table, int offset) const { return table == 0 ? enemy_field(offset) : SlotField{}; }
 

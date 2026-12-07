@@ -8,6 +8,7 @@
 #pragma once
 
 #include <atomic>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <set>
@@ -54,14 +55,27 @@ struct CatalogEntry {
     std::vector<u32> palette;
 };
 
-// An object a scene puts on screen, as the picture had it once the scene was on.
+// An object a scene puts on screen, whole, as it was once the scene was
+// on: the scene's objects it's made of (a building, its railing and posts,
+// what shows through its windows) and its look as sprites, where the
+// picture had them: the frames as the game draws them and the cells of the
+// tile layers, as one picture. The first is on top.
 struct CatalogObject {
     int scene = 0;
-    SceneObject object;
-    int w = 0, h = 0;
-    std::vector<u32> picture;  // ARGB
-    int count = 1;             // objects of the scene that look the same, of the same type
+    std::vector<SceneObject> parts;   // as the scene has them
+    std::vector<SpriteInfo> sprites;  // none: nothing of its own shows (a box over the backdrop)
+    std::vector<u32> palette;         // XRGB, as it was
+    int count = 1;                    // objects of the scene that look the same
 };
+
+// A tile's pens, as the ROMs have them now.
+using TilePens = std::function<void(int bank, u32 code, u8 *pens)>;
+
+// The objects of scenes()[scene] whole, as the game has them now
+// (Inspect::object_looks): each one's frame or cells, and a piece mostly
+// within a bigger one joined to it (a building's railing, what shows
+// through its windows). Objects that look the same are counted once.
+std::vector<CatalogObject> scene_objects(const Inspect &ins, int scene, const TilePens &pens);
 
 struct Catalog {
     std::vector<CatalogTable> tables;

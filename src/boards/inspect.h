@@ -33,6 +33,9 @@ struct TileLayer {
     int bank = 0;  // into gfx_banks()
     int cols = 0, rows = 0;
     u32 colours = 16;  // colour values a cell holds
+    // The picture's top left is this pixel of the map, as it is now (the
+    // map wraps round).
+    int scroll_x = 0, scroll_y = 0;
 };
 
 struct Cell {
@@ -49,6 +52,7 @@ struct SpriteInfo {
     int w = 1, h = 1;
     bool flip_x = false, flip_y = false;
     std::vector<u32> tiles;  // w * h codes within the bank, row by row, unflipped
+    bool behind = false;     // drawn under the tile layers but the first (Blood Bros.: the foreground)
 };
 
 // The main CPU's work RAM, as 16-bit words from `base` on its bus: what the
@@ -76,9 +80,14 @@ struct GameState {
 };
 
 // Where the game keeps what a player of its own needs (frontend::Agent):
-// player 1's lives and crosshair.
+// player 1's lives, what keeps it from being hit, and its crosshair.
 struct PlayAids {
     u32 lives = 0;             // a byte; 0: not known
+    // While the byte at shield isn't 0 (player 1 is about), its shield_bits
+    // set and the byte at shield_time kept at shield_min at least, nothing
+    // hits player 1 (as just after it comes back). 0: none.
+    u32 shield = 0, shield_time = 0;
+    u8 shield_bits = 0, shield_min = 0;
     u32 aim_x = 0, aim_y = 0;  // words, positions as the catalog tables have them; 0: none
     int aim_dy = 0;            // the picture's y of such a position's y is y + aim_dy
     u32 bomb = 0;              // the button (Inputs) that throws a bomb; 0: none
@@ -113,6 +122,7 @@ struct SceneObject {
     int type = 0;
     RomValue x, y, hp, half_w, half_h;  // hp, half_w, half_h: none for what can't be hit
     int screen_dy = 0;                  // the picture's y is y.value + screen_dy
+    bool tiles = false;                 // drawn in a tile layer, not as sprites
 };
 
 // A step of a scene's enemy script: the game runs it from the scene's start,
@@ -193,7 +203,7 @@ struct CatalogTable {
     int count = 0;
     int player = 0;  // Shots: whose (0: the first)
     int frame = -1, attr = -1, x = -1, y = -1, hits = -1, points = -1, half_w = -1, half_h = -1;
-    int box_dy = -1;  // a word: the box's centre is this far below y
+    int box_up = -1;  // a word: the box's centre is this far above y
     int damage = -1;  // what one takes off what it hits
     int origin = -1;  // as SlotTable::origin: where it came from (an enemy's moves)
 };
@@ -238,6 +248,18 @@ struct LiveObject {
     int x = 0, y = 0, half_w = 0, half_h = 0;
     int hp = 0;
     bool broken = false;  // shot to pieces, going
+};
+
+// One of a scene's objects as it is now (Inspect::object_looks): its
+// frame's sprites, where the picture has them, or the cells of a tile layer
+// it's drawn in (every cell its hits ever write), and its box in the
+// picture (half_w 0: none).
+struct ObjectLook {
+    bool here = false;  // its slot holds it still
+    std::vector<SpriteInfo> sprites;  // index: in the board's sprite list now, if it's there
+    int layer = -1;                   // in tile_layers()
+    std::vector<std::pair<int, int>> cells;  // (column, row)
+    int x = 0, y = 0, half_w = 0, half_h = 0;
 };
 
 class Inspect {
@@ -292,6 +314,12 @@ public:
     virtual int start_scene() const { return 0; }
     // What can hit or be hit on screen now.
     virtual std::vector<LiveObject> live_objects() const { return {}; }
+    // The objects of scenes()[scene] as the game has them now, one for each
+    // (empty: not known).
+    virtual std::vector<ObjectLook> object_looks(int scene) const {
+        (void)scene;
+        return {};
+    }
     // The slot tables, and what a field of a table's slots is.
     virtual std::vector<SlotTable> slot_tables() const { return {}; }
     // The tables the editor's database plays the scenes to look in.

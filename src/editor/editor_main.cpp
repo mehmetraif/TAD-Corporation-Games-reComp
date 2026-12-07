@@ -233,13 +233,19 @@ private:
     void frame_preview(u32 frame, u32 attr, float zoom);
     // PNG out and in of sprites put together: `sprites` are kept for the
     // path asked for; `name` suggests the file.
-    void sprites_png_buttons(const std::vector<SpriteInfo> &sprites, const std::string &name);
+    // `palette`: the colours to write and read the picture in (none: as
+    // the game has them now).
+    void sprites_png_buttons(const std::vector<SpriteInfo> &sprites, const std::string &name,
+                             const std::vector<u32> *palette = nullptr);
     // Clicking a sprite: open it, or (`add`, Ctrl held) add it to the group
     // or take it out.
     void pick_sprite(const SpriteInfo &s, bool add);
     bool in_group(int index) const;
     // The pen colours the editor shows (Grey too), for pictures.
     PenColour pens() const;
+    // The pens in `palette`'s colours (XRGB, as Inspect::palette() has them),
+    // or grey ones.
+    PenColour palette_pens(const std::vector<u32> &palette) const;
     bool read_picture(const fs::path &path, Picture &picture);
     void write_picture(const fs::path &path, const Picture &picture);
     void report_put(const fs::path &path, const PutResult &r);
@@ -309,6 +315,7 @@ private:
     std::vector<SpriteInfo> sprites_;
     std::vector<SpriteInfo> sprite_group_;    // picked with Ctrl+click, as they were then
     std::vector<SpriteInfo> picture_sprites_;  // for the PNG out or in asked for
+    std::vector<u32> picture_palette_;         // its colours (empty: as they are now)
     std::vector<u32> palette_;
     std::vector<std::string> layers_;  // the board's, back to front
     u32 hidden_layers_ = 0;            // bit n: layers_[n] not drawn
@@ -426,7 +433,13 @@ private:
         Texture tex;
     };
     std::map<std::pair<int, int>, DbLook> db_looks_;  // by (table, type)
-    std::map<size_t, Texture> db_object_tex_;        // by catalog_.objects index
+    struct DbObjectLook {
+        u64 revision = ~0ull;
+        bool grey = false;
+        int w = 0, h = 0;
+        Texture tex;
+    };
+    std::map<size_t, DbObjectLook> db_object_looks_;  // by catalog_.objects index
     Texture map_tex_;
     std::vector<u32> map_px_;
 
@@ -631,6 +644,14 @@ PenColour App::pens() const {
     return [this](const GfxBank &bank, u32 colour, int pen) { return pen_colour(bank, colour, pen); };
 }
 
+PenColour App::palette_pens(const std::vector<u32> &palette) const {
+    return [this, &palette](const GfxBank &bank, u32 colour, int p) -> u32 {
+        if (grey_) return pen_colour(bank, colour, p);
+        const size_t i = bank.palette_base + static_cast<size_t>(colour) * (1u << bank.layout.planes) + static_cast<size_t>(p);
+        return 0xff000000u | (i < palette.size() ? palette[i] & 0xffffff : 0);
+    };
+}
+
 bool App::read_picture(const fs::path &path, Picture &picture) {
     std::string error;
     if (read_png(path, picture.w, picture.h, picture.px, error)) return true;
@@ -654,10 +675,12 @@ void App::report_put(const fs::path &path, const PutResult &r) {
     message(text);
 }
 
-void App::sprites_png_buttons(const std::vector<SpriteInfo> &sprites, const std::string &name) {
+void App::sprites_png_buttons(const std::vector<SpriteInfo> &sprites, const std::string &name,
+                              const std::vector<u32> *palette) {
     ImGui::BeginDisabled(sprites.empty());
     if (ImGui::Button("PNG out...")) {
         picture_sprites_ = sprites;
+        picture_palette_ = palette ? *palette : std::vector<u32>{};
         ask_path(PathAction::ExportSprites, "Write the sprites as one PNG, put together as the game draws them",
                  work_dir() / (name + ".png"));
     }
@@ -665,6 +688,7 @@ void App::sprites_png_buttons(const std::vector<SpriteInfo> &sprites, const std:
     ImGui::SameLine();
     if (ImGui::Button("PNG in...")) {
         picture_sprites_ = sprites;
+        picture_palette_ = palette ? *palette : std::vector<u32>{};
         ask_path(PathAction::ImportSprites, "Read a PNG of the same size back into the sprites' tiles",
                  work_dir() / (name + ".png"));
     }
@@ -3042,7 +3066,7 @@ void App::database_window() {
         catalog_ = scan_->take();
         scan_.reset();
         db_looks_.clear();
-        db_object_tex_.clear();
+        db_object_looks_.clear();
         if (!error.empty()) message("database: " + error);
     }
     if (scan_) {
@@ -3193,7 +3217,7 @@ void App::database_table(CatalogEntry::Kind kind, const std::vector<const Catalo
             const AnimStep &first = e->animation.front();
             char name[32];
             std::snprintf(name, sizeof name, "%s_%02x_frame_%x", names[k], e->type, first.frame);
-            sprites_png_buttons(doc_.inspect().frame_sprites(first.frame, first.attr), name);
+            sprites_png_buttons(doc_.inspect().frame_sprites(first.frame, first.attr), name, &e->palette);
         }
         ImGui::PopID();
     }
@@ -3208,11 +3232,7 @@ void App::database_look(const CatalogEntry &e) {
         l.grey = grey_;
         l.shown = -1;
         l.steps.clear();
-        const PenColour pen = [this, &e](const GfxBank &bank, u32 colour, int p) -> u32 {
-            if (grey_) return pen_colour(bank, colour, p);
-            const size_t i = bank.palette_base + static_cast<size_t>(colour) * (1u << bank.layout.planes) + static_cast<size_t>(p);
-            return 0xff000000u | (i < e.palette.size() ? e.palette[i] & 0xffffff : 0);
-        };
+        const PenColour pen = palette_pens(e.palette);
         std::vector<SpritesPicture> pictures;
         int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
         for (const AnimStep &s : e.animation) {
@@ -3264,17 +3284,21 @@ void App::database_look(const CatalogEntry &e) {
         ImGui::SetTooltip("%zu frames of animation, %d frames round", e.animation.size(), total);
 }
 
+// Each object whole, in the colours it had: its frames and the tiles it's
+// drawn in, as one picture to write out and read back.
 void App::database_objects(const std::vector<const CatalogObject *> &objects) {
     const std::string title = "Objects (" + std::to_string(objects.size()) + ")";
     ImGui::SeparatorText(title.c_str());
-    ImGui::SetItemTooltip("What each scene puts on screen as it begins, as the picture had it then");
+    ImGui::SetItemTooltip("What each scene puts on screen as it begins, whole: pieces that touch are one object "
+                          "(a building, its railing and posts)");
     const ImGuiTableFlags flags = ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingFixedFit;
-    if (!ImGui::BeginTable("objects", 5, flags)) return;
+    if (!ImGui::BeginTable("objects", 6, flags)) return;
     ImGui::TableSetupColumn("Look");
-    ImGui::TableSetupColumn("Type");
+    ImGui::TableSetupColumn("Types");
     ImGui::TableSetupColumn("Scene", ImGuiTableColumnFlags_WidthStretch);
     ImGui::TableSetupColumn("Hits");
-    ImGui::TableSetupColumn("Box");
+    ImGui::TableSetupColumn("Boxes");
+    ImGui::TableSetupColumn("Picture");
     ImGui::TableHeadersRow();
     const std::vector<SceneInfo> &scenes = doc_.inspect().scenes();
     const float box = 72 * scale_;
@@ -3283,21 +3307,71 @@ void App::database_objects(const std::vector<const CatalogObject *> &objects) {
         ImGui::PushID(static_cast<int>(index));
         ImGui::TableNextRow();
         ImGui::TableNextColumn();
-        Texture &tex = db_object_tex_[index];
-        if (!tex) tex.update(renderer_, o->w, o->h, o->picture.data());
-        const float zoom = std::min({2.0f * scale_, box / static_cast<float>(o->w), box / static_cast<float>(o->h)});
-        const ImVec2 at = ImGui::GetCursorScreenPos();
-        ImGui::Dummy(ImVec2(std::max(o->w * zoom, box), o->h * zoom));
-        add_pixels(ImGui::GetWindowDrawList(), tex.id(), at, ImVec2(at.x + o->w * zoom, at.y + o->h * zoom));
+        DbObjectLook &l = db_object_looks_[index];
+        if (l.revision != doc_.revision() || l.grey != grey_) {
+            l.revision = doc_.revision();
+            l.grey = grey_;
+            const SpritesPicture p = sprites_picture(doc_, o->sprites, palette_pens(o->palette));
+            l.w = p.picture.w;
+            l.h = p.picture.h;
+            if (l.w > 0 && l.h > 0) l.tex.update(renderer_, l.w, l.h, p.picture.px.data());
+        }
+        if (l.w > 0 && l.h > 0) {
+            const float zoom = std::min({2.0f * scale_, box / static_cast<float>(l.w), box / static_cast<float>(l.h)});
+            const ImVec2 at = ImGui::GetCursorScreenPos();
+            const ImVec2 end(at.x + l.w * zoom, at.y + l.h * zoom);
+            ImGui::Dummy(ImVec2(std::max(l.w * zoom, box), l.h * zoom));
+            ImDrawList *dl = ImGui::GetWindowDrawList();
+            dl->AddRectFilled(at, end, im_colour(kBackdrop));
+            add_pixels(dl, l.tex.id(), at, end);
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%dx%d pixels, %zu sprites and tiles", l.w, l.h, o->sprites.size());
+        } else {
+            ImGui::TextDisabled("nothing of its own");
+            ImGui::SetItemTooltip("A box over what's behind it");
+        }
+        // Its parts' types, hits and boxes, each once.
+        std::vector<int> types, hits;
+        std::vector<std::pair<int, int>> boxes;
+        for (const SceneObject &p : o->parts) {
+            if (std::find(types.begin(), types.end(), p.type) == types.end()) types.push_back(p.type);
+            if (p.hp && std::find(hits.begin(), hits.end(), p.hp.value) == hits.end()) hits.push_back(p.hp.value);
+            if (p.half_w && p.half_h) boxes.emplace_back(2 * p.half_w.value, 2 * p.half_h.value);
+        }
+        auto joined = [](const std::vector<int> &v, const char *format) {
+            std::string out;
+            char text[16];
+            for (int x : v) {
+                std::snprintf(text, sizeof text, format, x);
+                out += (out.empty() ? "" : " ") + std::string(text);
+            }
+            return out;
+        };
         ImGui::TableNextColumn();
-        ImGui::Text("%02x", o->object.type);
+        ImGui::TextUnformatted(joined(types, "%02x").c_str());
         if (o->count > 1) ImGui::TextDisabled("x%d", o->count);
         ImGui::TableNextColumn();
         if (o->scene >= 0 && o->scene < static_cast<int>(scenes.size())) ImGui::TextUnformatted(scenes[static_cast<size_t>(o->scene)].name.c_str());
         ImGui::TableNextColumn();
-        if (o->object.hp) ImGui::Text("%d", o->object.hp.value);
+        if (!hits.empty()) ImGui::TextUnformatted(joined(hits, "%d").c_str());
         ImGui::TableNextColumn();
-        if (o->object.half_w && o->object.half_h) ImGui::Text("%dx%d", 2 * o->object.half_w.value, 2 * o->object.half_h.value);
+        if (boxes.size() == 1) {
+            ImGui::Text("%dx%d", boxes[0].first, boxes[0].second);
+        } else if (!boxes.empty()) {
+            ImGui::Text("%zu", boxes.size());
+            if (ImGui::IsItemHovered()) {
+                std::string list;
+                for (const auto &[w, h] : boxes) list += (list.empty() ? "" : ", ") + std::to_string(w) + "x" + std::to_string(h);
+                ImGui::SetTooltip("Boxes shots hit: %s", list.c_str());
+            }
+        }
+        ImGui::TableNextColumn();
+        char name[48];
+        std::snprintf(name, sizeof name, "object_%s_%s",
+                      o->scene >= 0 && o->scene < static_cast<int>(scenes.size()) ? scenes[static_cast<size_t>(o->scene)].name.c_str() : "",
+                      joined(types, "%02x").c_str());
+        for (char *c = name; *c; ++c)
+            if (*c == ' ') *c = '_';
+        sprites_png_buttons(o->sprites, name, &o->palette);
         ImGui::PopID();
     }
     ImGui::EndTable();
@@ -3662,7 +3736,8 @@ void App::do_path(PathAction action, const fs::path &path) {
         break;
     }
     case PathAction::ExportSprites: {
-        const SpritesPicture p = sprites_picture(doc_, picture_sprites_, pens());
+        const SpritesPicture p =
+            sprites_picture(doc_, picture_sprites_, picture_palette_.empty() ? pens() : palette_pens(picture_palette_));
         if (p.picture.px.empty()) message("nothing to write");
         else write_picture(path, p.picture);
         break;
@@ -3671,7 +3746,9 @@ void App::do_path(PathAction action, const fs::path &path) {
         Picture picture;
         PutResult r;
         if (!read_picture(path, picture)) break;
-        if (put_sprites_picture(doc_, picture_sprites_, picture, pens(), r, error)) report_put(path, r);
+        if (put_sprites_picture(doc_, picture_sprites_, picture,
+                                picture_palette_.empty() ? pens() : palette_pens(picture_palette_), r, error))
+            report_put(path, r);
         else message("not read: " + error);
         break;
     }
