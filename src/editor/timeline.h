@@ -57,6 +57,17 @@ struct Section {
     int scene = -1;  // in Inspect::scenes(), or -1
 };
 
+// An enemy's time in its slot (Inspect::slot_tables()[0]), as the frames
+// ran: from the frame it came in to the frame it went, or became something
+// else (SlotTable::types).
+struct EnemyLife {
+    int slot = 0;   // in the table
+    int type = 0;
+    int first = 0;  // the frame it came in
+    int last = -1;  // the frame it went; -1: still in, as far as the frames ran
+    u32 step = 0;   // the step of the scene's enemy script that sent it in (0: none known)
+};
+
 // What the board said of a frame when it ran.
 struct FrameState {
     u16 section = 0xffff;  // index into Timeline::section_names(); ffff: none
@@ -193,6 +204,10 @@ public:
     u32 spawn_step(u32 slot, int f) const;
     // Frame -> the enemies that came in during it.
     const std::map<int, std::vector<Birth>> &births() const { return births_; }
+    // Every enemy's time in its slot, in the order they came.
+    std::vector<EnemyLife> enemy_lives() const;
+    // The frames run since the inputs last changed: [0, ran_to()).
+    int ran_to() const { return ran_to_; }
 
     // A text file of the presses ("press p1_b1 120 6" and "length N"), the
     // scene new games begin at ("start-scene N", Inspect::set_start_scene),
@@ -247,6 +262,10 @@ private:
     u32 default_dips_ = 0;
     std::map<int, std::map<u32, u8>> pokes_;
     std::map<int, std::vector<Birth>> births_;  // frame -> the enemies that came in during it
+    SlotTable enemies_;  // Inspect::slot_tables()[0] (count 0: none)
+    int ran_to_ = 0;
+    // Frame -> the enemy slots whose type changed in it: slot, the new type.
+    std::map<int, std::vector<std::pair<u8, u8>>> slot_changes_;
     int old_from_ = std::numeric_limits<int>::max();
 };
 

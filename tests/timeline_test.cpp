@@ -97,6 +97,32 @@ int main(int argc, char **argv) {
         }
     }
 
+    // The enemies' lives: each in its slot from the frame it came in, gone
+    // from it by the frame after the one it went; the same when gone back to.
+    if (Inspect *ins = game.inspect(); ins && !ins->slot_tables().empty()) {
+        const SlotTable st = ins->slot_tables()[0];
+        const std::vector<editor::EnemyLife> lives = t.enemy_lives();
+        for (size_t i = 0; i < lives.size() && i < 12; ++i) {
+            const editor::EnemyLife &l = lives[i];
+            const u32 at = st.base + st.stride * static_cast<u32>(l.slot);
+            t.seek(l.first + 1);
+            expect(ins->work_ram().byte(at) == l.type, "an enemy is in its slot from the frame it came in");
+            if (l.last >= 0) {
+                t.seek(l.last + 1);
+                expect(ins->work_ram().byte(at) != l.type, "... and not after the frame it went");
+            }
+        }
+        t.seek(frames);
+        const std::vector<editor::EnemyLife> again = t.enemy_lives();
+        bool same = again.size() == lives.size();
+        for (size_t i = 0; same && i < lives.size(); ++i)
+            same = again[i].slot == lives[i].slot && again[i].type == lives[i].type && again[i].first == lives[i].first &&
+                   again[i].last == lives[i].last && again[i].step == lives[i].step;
+        expect(same, "the enemies' lives, the same after going back and forth");
+        expect(t.ran_to() == frames, "the frames run");
+        std::printf("  %zu enemy lives\n", lives.size());
+    }
+
     // What was played reads back as presses, keyframes and phases.
     const std::vector<editor::Press> coins = t.presses(coin);
     expect(coins.size() == 1 && coins[0].start == 30 && coins[0].length == 6, "the coin press");

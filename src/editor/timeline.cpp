@@ -2,6 +2,7 @@
 #include "editor/timeline.h"
 
 #include <algorithm>
+#include <array>
 #include <cstdio>
 #include <fstream>
 #include <sstream>
@@ -47,6 +48,8 @@ void picture(const Game &game, std::vector<u32> &t) {
 }  // namespace
 
 Timeline::Timeline(Game &game) : game_(game), default_dips_(game.dips()) {
+    if (Inspect *inspect = game_.inspect())
+        if (const std::vector<SlotTable> t = inspect->slot_tables(); !t.empty() && t[0].count <= 256) enemies_ = t[0];
     game_.reset();
     std::vector<u8> state;
     states_ = game_.save_state(state);
@@ -89,6 +92,29 @@ void Timeline::unpoke(int f, u32 address) {
     changed_from(f - 1);
 }
 
+std::vector<EnemyLife> Timeline::enemy_lives() const {
+    std::vector<EnemyLife> out;
+    std::map<int, size_t> open;  // slot -> its life in out
+    for (const auto &[f, changes] : slot_changes_)
+        for (const auto &[slot, type] : changes) {
+            if (const auto it = open.find(slot); it != open.end()) {
+                out[it->second].last = f;
+                open.erase(it);
+            }
+            if (type == 0 || type >= enemies_.types) continue;
+            EnemyLife l;
+            l.slot = slot;
+            l.type = type;
+            l.first = f;
+            if (const auto b = births_.find(f); b != births_.end())
+                for (const Birth &x : b->second)
+                    if (x.slot == enemies_.base + enemies_.stride * slot) l.step = x.step;
+            open[slot] = out.size();
+            out.push_back(l);
+        }
+    return out;
+}
+
 u32 Timeline::spawn_step(u32 slot, int f) const {
     for (auto it = births_.upper_bound(f); it != births_.begin();) {
         --it;
@@ -101,11 +127,26 @@ u32 Timeline::spawn_step(u32 slot, int f) const {
 void Timeline::run(const Inputs &in) {
     Inspect *board = game_.inspect();
     if (board) board->before_frame();
+    // The enemy slots' types before the frame, to see which change in it.
+    std::array<u8, 256> types{};
+    if (board && enemies_.count) {
+        const RamView ram = board->work_ram();
+        for (int i = 0; i < enemies_.count; ++i) types[static_cast<size_t>(i)] = ram.byte(enemies_.base + enemies_.stride * static_cast<u32>(i));
+    }
     game_.run_frame(in);
     if (board) {
         std::vector<Birth> born = board->births();
         if (born.empty()) births_.erase(current_);
         else births_[current_] = std::move(born);
+    }
+    if (board && enemies_.count) {
+        const RamView ram = board->work_ram();
+        std::vector<std::pair<u8, u8>> changed;
+        for (int i = 0; i < enemies_.count; ++i)
+            if (const u8 now = ram.byte(enemies_.base + enemies_.stride * static_cast<u32>(i)); now != types[static_cast<size_t>(i)])
+                changed.emplace_back(static_cast<u8>(i), now);
+        if (changed.empty()) slot_changes_.erase(current_);
+        else slot_changes_[current_] = std::move(changed);
     }
     // The players can't be hit: their shields' bits kept set, and their
     // time kept up, while they're about (as frontend::Agent does).
@@ -126,6 +167,7 @@ void Timeline::run(const Inputs &in) {
         if (const auto it = pokes_.find(current_ + 1); it != pokes_.end())
             for (const auto &[address, value] : it->second) inspect->poke(address, value);
     const int f = current_++;
+    ran_to_ = std::max(ran_to_, current_);
     if (states_ && current_ % kInterval == 0 && !snapshots_.count(current_)) game_.save_state(snapshots_[current_]);
     if (is_keyframe(f) && !thumbnails_.count(f)) picture(game_, thumbnails_[f]);
     note_state(f);
@@ -260,6 +302,8 @@ void Timeline::invalidate_from(int f) {
     // What the game did from f on comes again when it runs.
     if (frame_states_.size() > static_cast<size_t>(std::max(f, 0))) frame_states_.resize(static_cast<size_t>(std::max(f, 0)));
     births_.erase(births_.lower_bound(std::max(f, 0)), births_.end());
+    slot_changes_.erase(slot_changes_.lower_bound(std::max(f, 0)), slot_changes_.end());
+    ran_to_ = std::min(ran_to_, std::max(f, 0));
     section_pictures_.erase(section_pictures_.lower_bound(std::max(f - kSectionPicture, 0)), section_pictures_.end());
     if (current_ > f) stale_ = true;
     if (old_from_ >= static_cast<int>(frame_states_.size())) old_from_ = std::numeric_limits<int>::max();

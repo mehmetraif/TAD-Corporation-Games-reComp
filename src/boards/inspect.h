@@ -248,6 +248,9 @@ struct SlotTable {
     // The field whose first value comes from what sent the slot's thing in
     // (an enemy's moves, in the ROM), or -1.
     int origin = -1;
+    // The table's own things have types 1 to types - 1; above, what they
+    // turn into (a blast, say).
+    int types = 256;
 };
 
 // A slot table for the editor's database of the game's things: what its

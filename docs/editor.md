@@ -126,6 +126,16 @@ show them (hover over the frame number to see how many there are).
   frames. Drag a press to move it, or drag its right end to make it longer
   or shorter. Right-click a press to take it away. The game runs again
   from the change.
+- **Enemies** (Blood Bros.). Under the lanes, a row of how many enemies
+  were in, frame by frame; click it, or its arrow, to open or close a row
+  for each enemy in view, from the frame it came in to the frame it went
+  (or became something else). A bar is coloured by the enemy's type and
+  has the type in it; the label has the type and its slot. Hover over a
+  bar for its frames, how long it was in and the step of the scene's
+  enemy script that sent it; click it to go to where it came in and pick
+  that step in the Enemies tab. A bar still open at its right end (paler)
+  is an enemy still in as far as the game has run. Only the frames run
+  since the last edit are known: run on to see the rest.
 - **Record from here** throws away the inputs after now: play on and
   you're recording. It asks first: the timeline's edits have no undo yet.
 - **Save** and **Load** write and read the inputs as a `.tadtimeline` text

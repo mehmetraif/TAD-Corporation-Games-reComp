@@ -453,6 +453,7 @@ private:
     // Timeline window.
     float tl_zoom_ = 3.0f;    // pixels a frame (before the display's scale)
     bool tl_p2_ = false;      // player 2's lanes, also when empty
+    bool tl_enemies_open_ = true;  // a row for each enemy under the enemies row
     int tl_new_length_ = 8;   // frames a new press holds
     int tl_drag_ = 0;         // a press dragged: 1 moved, 2 made longer or shorter
     Press tl_press_;
@@ -2858,6 +2859,13 @@ void App::timeline_window() {
         lanes.push_back(static_cast<int>(i));
         presses.push_back(std::move(p));
     }
+    // Under them, the enemies: a row of how many were in, and when it's
+    // open, a row for each in view, from the frame it came in to the frame
+    // it went.
+    const std::vector<SlotTable> enemy_tables = doc_.inspect().slot_tables();
+    const std::vector<EnemyLife> lives = enemy_tables.empty() ? std::vector<EnemyLife>{} : t.enemy_lives();
+    const int ran = t.ran_to();
+    auto life_end = [&](const EnemyLife &l) { return l.last >= 0 ? l.last : ran; };
 
     const float s = scale_;
     const float label_w = 64 * s, ruler_h = 18 * s, phase_h = 16 * s, thumb_h = Timeline::kThumbH * s,
@@ -2866,9 +2874,18 @@ void App::timeline_window() {
     const int frames = t.length() + static_cast<int>(hz * 20);  // and room to record into
     const float content_w = label_w + frames * px;
     const float y_off_lanes = ruler_h + phase_h + thumb_h + 6 * s;
-    const float content_h = y_off_lanes + lanes.size() * lane_h + 4 * s;
 
     ImGui::BeginChild("lanes", ImVec2(0, 0), ImGuiChildFlags_Borders, ImGuiWindowFlags_HorizontalScrollbar);
+    std::vector<const EnemyLife *> rows_of;  // the enemies in view, as they came in
+    if (!enemy_tables.empty() && tl_enemies_open_) {
+        const float sx = ImGui::GetScrollX();
+        const int v0 = static_cast<int>(std::floor(sx / px)),
+                  v1 = static_cast<int>((sx + ImGui::GetContentRegionAvail().x - label_w) / px) + 1;
+        for (const EnemyLife &l : lives)
+            if (life_end(l) > v0 && l.first <= v1) rows_of.push_back(&l);
+    }
+    const size_t enemy_rows = enemy_tables.empty() ? 0 : 1 + rows_of.size();
+    const float content_h = y_off_lanes + (lanes.size() + enemy_rows) * lane_h + 4 * s;
     const ImVec2 o = ImGui::GetCursorScreenPos();
     ImGui::InvisibleButton("canvas", ImVec2(content_w, content_h),
                            ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight);
@@ -3042,6 +3059,65 @@ void App::timeline_window() {
         }
     }
 
+    // The enemies.
+    const float y_enemies = y_lanes + static_cast<float>(lanes.size()) * lane_h;
+    auto type_colour = [](int type, int alpha) {
+        float r, g, b;
+        ImGui::ColorConvertHSVtoRGB(std::fmod(static_cast<float>(type) * 0.618034f, 1.0f), 0.55f, 0.9f, r, g, b);
+        return IM_COL32(static_cast<int>(r * 255), static_cast<int>(g * 255), static_cast<int>(b * 255), alpha);
+    };
+    if (enemy_rows) {
+        // How many were in, frame by frame.
+        dl->AddRectFilled(ImVec2(left, y_enemies), ImVec2(clip_max.x, y_enemies + lane_h), IM_COL32(255, 90, 70, 16));
+        const int a = first, b = std::max(a, std::min(last + 1, ran));
+        std::vector<int> in(static_cast<size_t>(b - a + 1), 0);
+        for (const EnemyLife &l : lives)
+            if (const int f0 = std::max(l.first, a), f1 = std::min(life_end(l), b); f0 < f1) {
+                ++in[static_cast<size_t>(f0 - a)];
+                --in[static_cast<size_t>(f1 - a)];
+            }
+        // As tall as the most there were in at once.
+        std::map<int, int> ins;
+        for (const EnemyLife &l : lives) {
+            ++ins[l.first];
+            --ins[life_end(l)];
+        }
+        int most_in = 1;
+        for (int n = 0; const auto &[f, d] : ins) most_in = std::max(most_in, n += d);
+        const float most = static_cast<float>(most_in);
+        for (int f = a, n = 0; f < b;) {
+            n += in[static_cast<size_t>(f - a)];
+            int g = f + 1;  // the frames with as many in
+            while (g < b && in[static_cast<size_t>(g - a)] == 0) ++g;
+            if (n > 0) {
+                const float h = std::max((lane_h - 4 * s) * std::min(n / most, 1.0f), 1.0f);
+                dl->AddRectFilled(ImVec2(fx(f), y_enemies + lane_h - 2 * s - h), ImVec2(fx(g), y_enemies + lane_h - 2 * s),
+                                  IM_COL32(255, 110, 90, 200));
+            }
+            f = g;
+        }
+        for (size_t i = 0; i < rows_of.size(); ++i) {
+            const EnemyLife &l = *rows_of[i];
+            const float y = y_enemies + static_cast<float>(i + 1) * lane_h;
+            if (y + lane_h < clip_min.y || y > clip_max.y) continue;
+            if (i % 2) dl->AddRectFilled(ImVec2(left, y), ImVec2(clip_max.x, y + lane_h), IM_COL32(255, 255, 255, 8));
+            const int e = life_end(l);
+            if (e < first || l.first > last) continue;
+            const float x0 = fx(l.first), x1 = std::max(fx(e), x0 + 2 * s);
+            const ImVec2 p0(x0, y + 2 * s), p1(x1, y + lane_h - 2 * s);
+            dl->AddRectFilled(p0, p1, type_colour(l.type, l.last >= 0 ? 230 : 140), 2 * s);
+            if (l.step && l.step == hot_step_) dl->AddRect(p0, p1, IM_COL32(255, 255, 255, 255), 2 * s, 0, 2 * s);
+            char name[8];
+            std::snprintf(name, sizeof name, "%02x", l.type);
+            const float tx = std::max(x0, left) + 3 * s;
+            if (tx + ImGui::CalcTextSize(name).x <= x1) {
+                dl->PushClipRect(ImVec2(std::max(x0, left), y), ImVec2(std::min(x1, clip_max.x), y + lane_h), true);
+                dl->AddText(ImVec2(tx, y), IM_COL32(20, 20, 24, 255), name);
+                dl->PopClipRect();
+            }
+        }
+    }
+
     // Now: the frames left of the line have run.
     const float now_x = fx(t.current());
     dl->AddLine(ImVec2(now_x, o.y), ImVec2(now_x, bottom), IM_COL32(255, 70, 60, 255), 2 * s);
@@ -3055,9 +3131,34 @@ void App::timeline_window() {
     for (size_t r = 0; r < lanes.size(); ++r)
         dl->AddText(ImVec2(clip_min.x + 4 * s, y_lanes + static_cast<float>(r) * lane_h), text,
                     kLanes[static_cast<size_t>(lanes[r])].name);
+    if (enemy_rows) {
+        // An arrow, pointing down when it's open.
+        const float ax = clip_min.x + 4 * s, ay = y_enemies + lane_h * 0.5f, r = 3.5f * s;
+        if (tl_enemies_open_)
+            dl->AddTriangleFilled(ImVec2(ax, ay - r * 0.6f), ImVec2(ax + 2 * r, ay - r * 0.6f), ImVec2(ax + r, ay + r * 0.8f), text);
+        else
+            dl->AddTriangleFilled(ImVec2(ax + r * 0.4f, ay - r), ImVec2(ax + r * 0.4f, ay + r), ImVec2(ax + r * 2.0f, ay), text);
+        dl->AddText(ImVec2(ax + 10 * s, y_enemies), text, "enemies");
+        for (size_t i = 0; i < rows_of.size(); ++i) {
+            const EnemyLife &l = *rows_of[i];
+            const float y = y_enemies + static_cast<float>(i + 1) * lane_h;
+            if (y + lane_h < clip_min.y || y > clip_max.y) continue;
+            char name[24];
+            std::snprintf(name, sizeof name, "%02x  #%d", l.type, l.slot);
+            dl->AddRectFilled(ImVec2(clip_min.x + 8 * s, y + 4 * s), ImVec2(clip_min.x + 12 * s, y + lane_h - 4 * s),
+                              type_colour(l.type, 255));
+            dl->AddText(ImVec2(clip_min.x + 16 * s, y), l.step == hot_step_ && l.step ? text : dim, name);
+        }
+    }
 
     // The mouse.
     const int mf = frame_at(m.x);
+    const bool on_enemies = enemy_rows && m.y >= y_enemies && m.y < y_enemies + lane_h;
+    if (hovered && on_enemies && m.x < left) {
+        ImGui::SetTooltip("%zu enemies came in, as far as the game ran\nclick: %s", lives.size(),
+                          tl_enemies_open_ ? "close" : "a row for each");
+        if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) tl_enemies_open_ = !tl_enemies_open_;
+    }
     if (hovered && m.x >= left && mf >= 0) {
         if (m.y < y_lanes) {
             // Ruler, phases, pictures: go there.
@@ -3108,6 +3209,28 @@ void App::timeline_window() {
             } else {
                 ImGui::SetTooltip("frame %d (%s), %s", mf, frame_time(mf, hz).c_str(), phase.c_str());
                 if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) tl_scrub_ = true;
+            }
+        } else if (!tl_drag_ && m.y >= y_enemies && enemy_rows) {
+            const size_t r = static_cast<size_t>((m.y - y_enemies) / lane_h);
+            if (r == 0) {
+                int in = 0;
+                for (const EnemyLife &l : lives) in += l.first <= mf && mf < life_end(l);
+                ImGui::SetTooltip("frame %d: %d enemies in\nclick: %s", mf, in, tl_enemies_open_ ? "close" : "a row for each");
+                if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) tl_enemies_open_ = !tl_enemies_open_;
+            } else if (r - 1 < rows_of.size()) {
+                const EnemyLife &l = *rows_of[r - 1];
+                const int e = life_end(l);
+                char from[48] = "";
+                if (l.step) std::snprintf(from, sizeof from, "\nsent in by step %05x", l.step);
+                ImGui::SetTooltip("enemy %02x in slot %d: frames %d to %d (%s)%s%s\nclick: go to where it came in", l.type, l.slot,
+                                  l.first, e - 1, frame_time(e - l.first, hz).c_str(), l.last < 0 ? ", still in" : "", from);
+                if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+                    go(l.first + 1);
+                    if (l.step) {
+                        pick_spawn(l.step);
+                        scene_pick_ = -1;
+                    }
+                }
             }
         } else if (!tl_drag_) {
             const size_t r = static_cast<size_t>((m.y - y_lanes) / lane_h);

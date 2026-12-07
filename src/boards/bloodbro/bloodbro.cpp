@@ -463,7 +463,8 @@ std::vector<SpriteInfo> Board::sprites() const {
 
 std::vector<SlotTable> Board::slot_tables() const {
     // +30: the move, the first read from its moves.
-    return {{"Enemies", ram::kEnemySlots, ram::kSlotSize, ram::kEnemyCount, 0x30}};
+    // An enemy's type is 01-4f (the loop at 184ee).
+    return {{"Enemies", ram::kEnemySlots, ram::kSlotSize, ram::kEnemyCount, 0x30, 0x50}};
 }
 
 // The tables of things that move, all of 0x60-byte slots laid out alike
