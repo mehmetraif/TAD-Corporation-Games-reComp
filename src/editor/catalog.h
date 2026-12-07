@@ -37,9 +37,12 @@ struct CatalogEntry {
     Kind kind = Kind::Enemy;
     int table = 0;  // in Inspect::catalog_tables()
     int type = 0;   // its slot's type
-    int lives = 0;  // the times it came
-    int scripted = 0;  // of them, sent in by the scene's enemy script
-    std::map<int, int> scenes;  // scene (in Inspect::scenes()) -> the times it came there
+    struct Came {
+        int lives = 0;     // the times it came
+        int scripted = 0;  // of them, sent in by the scene's enemy script
+    };
+    Came came;                    // in all
+    std::map<int, Came> scenes;  // by scene (in Inspect::scenes())
     int hits = -1;        // the hits it takes (-1: the table has none)
     int points = 0;       // given for it, at most
     int half_w = 0, half_h = 0;  // its box, at most
@@ -57,6 +60,7 @@ struct CatalogObject {
     SceneObject object;
     int w = 0, h = 0;
     std::vector<u32> picture;  // ARGB
+    int count = 1;             // objects of the scene that look the same, of the same type
 };
 
 struct Catalog {
@@ -65,12 +69,18 @@ struct Catalog {
     std::vector<CatalogObject> objects;
 };
 
+// What a thing of `table` is, from what was seen of it: the table says
+// weapons and items; in the enemy table, no box is an effect, and no hits to
+// lose (none, or 99 and more) or no points is a person or an animal.
+CatalogEntry::Kind kind_of(const CatalogTable &table, const CatalogEntry &e);
+
 // Stage `stage` of a scene's name ("2-3": "2"), for grouping.
 std::string stage_of(const std::string &scene_name);
 
 class CatalogScan {
 public:
-    // Plays every scene of `set` (copied) for `frames` frames each.
+    // Plays every scene of `set` (copied), firing about for `frames` frames
+    // once it's on.
     explicit CatalogScan(const romset::LoadedSet &set, int frames = 1500);
     ~CatalogScan();  // stops it
     CatalogScan(const CatalogScan &) = delete;
