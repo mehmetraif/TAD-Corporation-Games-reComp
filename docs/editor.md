@@ -128,6 +128,21 @@ and a mark where each enemy comes in (an arrow for those that walk in from
 outside the picture). Drag a box or a mark to move it; hover over one to
 see which it is. A drag is one undo step.
 
+**The Enemy window** shows the enemy of the spawn picked (in the Enemies
+tab, or its mark on the game): how it looks as it comes in, when it came
+in and went, and every number the game put in its slot, with where in the
+program ROM that number came from. To find that, the editor runs the
+scene's frames of the timeline again, interpreted, and watches each write
+to the enemies' slots: a value the game had just read from the ROM (a
+table, the enemy's moves, or an instruction's operand, *code*) is taken
+from there. Change the number there and every enemy that reads it changes:
+*Shared* says how many spawns of the scene read the same place, and a
+*code* value is read by every enemy that runs that code. Those the code
+says what they are have a name (the type, its body, frame, colour, speeds,
+its box, the hits it takes, whom it shoots at); the others are shown by
+their place in the slot. *Trace again* runs it once more (after a change,
+say). The scene has to be on the timeline.
+
 All of these are **PCB-compatible**: the numbers change in place in the
 program ROM, so the patch and *Export ROM files* carry them, and the
 timeline runs again from where the scene first comes.
@@ -199,8 +214,10 @@ only these programs can run them (not yet).
   tracer that records which ROM bytes end up in which tilemap cells is
   the step for them.
 - **Enemies and objects.** Blood Bros.' can be edited in place (above):
-  steps and objects can't be added yet, nor an enemy's moves after it
-  comes in. That needs room past the ROMs: the native mode. The other
-  games' enemy tables are still to be found.
+  steps and objects can't be added yet. That needs room past the ROMs: the
+  native mode. An enemy's moves are a script each kind of enemy reads in
+  its own way: the Enemy window shows the numbers it reads from them, not
+  yet the script itself. The other games' enemy tables are still to be
+  found.
 - **Palettes**, except Exzisus' PROMs, are written by the game program too,
   so they can't be saved yet either.
