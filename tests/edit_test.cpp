@@ -9,6 +9,7 @@
 // the ROMs: a table the demo set's program copies, an instruction, PROMs).
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -467,6 +468,150 @@ void png(const fs::path &tmp) {
     check(!frontend::read_png(tmp / "c.png", w, h, back, error), "not a PNG: refused");
 }
 
+// A GIF read as a viewer reads it: its global colours, its frames' delays
+// and pixels (LZW, the code size growing as the table fills, cleared at
+// 4096 codes), each pixel 0 where it's see-through.
+struct GifRead {
+    int w = 0, h = 0;
+    bool loops = false;
+    std::vector<u32> colours;
+    std::vector<int> delays;
+    std::vector<std::vector<u32>> frames;
+};
+
+std::vector<u8> lzw_decode(const std::vector<u8> &data, int min_code, size_t want) {
+    const u32 clear = 1u << min_code, end = clear + 1;
+    std::vector<std::vector<u8>> dict;
+    std::vector<u8> out, prev;
+    int size = min_code + 1;
+    size_t bit = 0;
+    auto reset = [&] {
+        dict.assign(clear + 2, {});
+        for (u32 i = 0; i < clear; ++i) dict[i] = {static_cast<u8>(i)};
+        size = min_code + 1;
+        prev.clear();
+    };
+    reset();
+    while (bit + static_cast<size_t>(size) <= data.size() * 8) {
+        u32 code = 0;
+        for (int i = 0; i < size; ++i, ++bit) code |= ((data[bit / 8] >> (bit % 8)) & 1u) << i;
+        if (code == clear) {
+            reset();
+            continue;
+        }
+        if (code == end) break;
+        std::vector<u8> entry;
+        if (code < dict.size() && code != clear && code != end) entry = dict[code];
+        else if (code == dict.size() && !prev.empty()) {
+            entry = prev;
+            entry.push_back(prev[0]);
+        } else {
+            return {};  // a code the table hasn't got
+        }
+        out.insert(out.end(), entry.begin(), entry.end());
+        if (!prev.empty() && dict.size() < 4096) {
+            std::vector<u8> e = prev;
+            e.push_back(entry[0]);
+            dict.push_back(std::move(e));
+            if (dict.size() == (1u << size) && size < 12) ++size;
+        }
+        prev = std::move(entry);
+    }
+    if (out.size() != want) return {};
+    return out;
+}
+
+bool read_gif(const fs::path &path, GifRead &g) {
+    std::ifstream f(path, std::ios::binary);
+    const std::vector<u8> b((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    size_t at = 0;
+    auto le16 = [&](size_t k) { return k + 2 <= b.size() ? b[k] | b[k + 1] << 8 : 0; };
+    if (b.size() < 13 || std::string(b.begin(), b.begin() + 6) != "GIF89a") return false;
+    g.w = le16(6), g.h = le16(8);
+    if (!(b[10] & 0x80)) return false;
+    const size_t table = size_t{2} << (b[10] & 7);
+    at = 13;
+    if (at + 3 * table > b.size()) return false;
+    for (size_t i = 0; i < table; ++i, at += 3) g.colours.push_back(u32{b[at]} << 16 | u32{b[at + 1]} << 8 | b[at + 2]);
+    auto blocks = [&](std::vector<u8> *into) {
+        while (at < b.size() && b[at]) {
+            const size_t len = b[at++];
+            if (into) into->insert(into->end(), b.begin() + static_cast<std::ptrdiff_t>(at), b.begin() + static_cast<std::ptrdiff_t>(std::min(at + len, b.size())));
+            at += len;
+        }
+        ++at;
+    };
+    bool clear_bg = false, transparent = false;
+    int delay = 0;
+    while (at < b.size()) {
+        const u8 kind = b[at++];
+        if (kind == 0x3b) return true;
+        if (kind == 0x21 && at < b.size()) {
+            const u8 label = b[at++];
+            if (label == 0xff && at + 12 <= b.size() && std::string(b.begin() + static_cast<std::ptrdiff_t>(at) + 1, b.begin() + static_cast<std::ptrdiff_t>(at) + 12) == "NETSCAPE2.0")
+                g.loops = true;
+            if (label == 0xf9 && at + 5 <= b.size()) {
+                clear_bg = ((b[at + 1] >> 2) & 7) == 2;
+                transparent = b[at + 1] & 1;
+                delay = le16(at + 2);
+            }
+            blocks(nullptr);
+        } else if (kind == 0x2c) {
+            if (le16(at) || le16(at + 2) || le16(at + 4) != g.w || le16(at + 6) != g.h || b[at + 8]) return false;
+            at += 9;
+            const int min_code = at < b.size() ? b[at++] : 0;
+            std::vector<u8> data;
+            blocks(&data);
+            const std::vector<u8> idx = lzw_decode(data, min_code, static_cast<size_t>(g.w) * static_cast<size_t>(g.h));
+            if (idx.empty() || !clear_bg || !transparent) return false;
+            std::vector<u32> px;
+            for (u8 i : idx) px.push_back(i ? 0xff000000u | g.colours[i] : 0);
+            g.frames.push_back(std::move(px));
+            g.delays.push_back(delay);
+        } else {
+            return false;
+        }
+    }
+    return false;
+}
+
+void gif(const fs::path &tmp) {
+    std::printf("gif\n");
+    // Two small frames: see-through, three colours, delays in 1/100 s.
+    std::vector<frontend::GifFrame> two = {{{0, 0xffff0000, 0xff00ff00, 0xff0000ff, 0, 0xffff0000}, 5},
+                                           {{0xff0000ff, 0, 0, 0, 0xff00ff00, 0x80ff0000}, 1}};
+    GifRead g;
+    check(frontend::write_gif(tmp / "a.gif", 3, 2, two) && read_gif(tmp / "a.gif", g), "a GIF written and read");
+    check(g.w == 3 && g.h == 2 && g.loops && g.frames.size() == 2 && g.delays == std::vector<int>{5, 2},
+          "its size, looping, each frame's delay (2 at least: viewers slow a shorter one)");
+    if (g.frames.size() == 2)
+        check(g.frames[0] == two[0].pixels &&
+                  g.frames[1] == std::vector<u32>{0xff0000ff, 0, 0, 0, 0xff00ff00, 0xffff0000},
+              "each frame's pixels, see-through ones 0 (any alpha but 0 opaque)");
+    // A frame of more codes than the table holds (4096): cleared on the way.
+    std::vector<frontend::GifFrame> big(1);
+    u32 seed = 1;
+    for (int i = 0; i < 160 * 120; ++i) {
+        seed = seed * 1103515245u + 12345u;
+        big[0].pixels.push_back((seed >> 16) % 7 ? 0xff000000u | ((seed >> 8) % 200) * 0x010203u : 0);
+    }
+    GifRead gb;
+    check(frontend::write_gif(tmp / "b.gif", 160, 120, big) && read_gif(tmp / "b.gif", gb) && gb.frames.size() == 1 &&
+              gb.frames[0] == big[0].pixels,
+          "200 colours in noise: the table cleared and grown again, every pixel back");
+    // More colours than a GIF has: made coarser, each close to its own.
+    std::vector<frontend::GifFrame> many(1);
+    for (u32 i = 0; i < 1024; ++i) many[0].pixels.push_back(0xff000000u | i * 0x3f1u);
+    GifRead gm;
+    bool close = frontend::write_gif(tmp / "c.gif", 32, 32, many) && read_gif(tmp / "c.gif", gm) && gm.frames.size() == 1;
+    for (size_t i = 0; close && i < 1024; ++i)
+        for (int sh : {0, 8, 16})
+            close &= std::abs(static_cast<int>((gm.frames[0][i] >> sh) & 0xff) - static_cast<int>((many[0].pixels[i] >> sh) & 0xff)) < 64;
+    check(close && gm.colours.size() <= 256, "1024 colours: 255 at most, each pixel near its own");
+    check(!frontend::write_gif(tmp / "d.gif", 3, 2, {}) && !frontend::write_gif(tmp / "d.gif", 3, 2, {{{1, 2}, 2}}),
+          "no frames, or a frame of the wrong size: none written");
+}
+
 }  // namespace
 
 // The database: how what's seen sorts into kinds, the levels scenes group
@@ -624,6 +769,7 @@ int main(int argc, char **argv) {
     program_bytes(sets / "bloodbro");
     exzisus(sets / "exzisus", tmp);
     png(tmp);
+    gif(tmp);
     pictures(sets);
     palettes(sets, tmp);
     catalog(sets);

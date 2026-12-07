@@ -223,7 +223,7 @@ everything once. Each level has a table for each kind:
 | NPCs | In the enemy table, but shots don't take them down (no hits, or 99 and more) or they give no points: people and animals (the horses, the carts...). |
 | Items | What falls, from the falling things' table, with the enemies nearest where it came in. |
 | Weapons | The players' shots, with the damage they do, and what enemies fire and throw, with which enemies sent it. |
-| Objects | What each scene's setup puts on screen (the buildings, the barrels...), read from the program, each whole and in each state its hits leave it in. Ones of a scene that are the same are one row. |
+| Objects | What each scene's setup puts on screen (the buildings, the barrels...), read from the program, each whole and in each state its hits leave it in, then falling as the scene's code makes it. Ones of a scene that are the same are one row. |
 | Effects | With *Effects* ticked: what the enemy table holds that has no box to hit (smoke, blasts). |
 
 *Look* is the thing as the game draws it: its animation, as it moved the
@@ -253,11 +253,36 @@ object each:
 - A sprite object is a frame, drawn as the game draws it (its first
   sprite on top); from type 2 on its script gives it the next frame a
   hit. Type 1 is only drawn: a railing, a post, a sign, its own object
-  in the game, so its own row.
+  in the game, so its own row. The game sets it up as broken already,
+  so no shot or bullet hits it; it changes only as it falls.
+
+Some of them fall. Each scene's routine of each frame holds blocks that
+run once, when an object of theirs is shot to pieces or when the scene's
+enemies are all beaten. A block starts things sinking, each as its own
+record in the program says:
+
+- a sprite object goes down by a speed a frame till a line, shaking
+  sideways every 4 frames; then its record gives it the next frame,
+  line and depth, or moves it, till it goes;
+- a building in the foreground sinks with the whole layer (its scroll),
+  shaking as well, its rows going to nothing from the bottom up as it
+  goes down; first it can put tiles of its own in its place;
+- and a block can run more steps of another object's script, clear the
+  cells of one, or take objects away.
+
+*Falls* says what goes with what: for the object that starts a block,
+*yes*, or *with* how many go with it (its tip lists their records); for
+the others, *with* the record of the one that starts it.
 
 The colours are the scene's, as its setup loads them into the palette.
-The slider under a *Look* goes through the states; *PNG out* and *in*
-take the state shown as one picture, and a pixel read back goes to the
+With *Play* ticked a *Look* plays, round and round: its states, a while
+each, then its fall as the game's frames run it, with what goes with it,
+the sprites drawn from the far depth to the near one as the game sorts
+them (a railing in front of the sign it stands on). *GIF out...* writes
+that as an animated GIF, at the game's 60 frames a second. The slider
+under a *Look* goes through the states (with *Play* off, it shows the
+one picked); *PNG out* and *in*
+take the state picked as one picture, and a pixel read back goes to the
 tile that shows it. *Type* is the record's type, with the layer its
 cells are in; *Hits* and *Box* are as its record has them.
 

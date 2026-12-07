@@ -4,6 +4,7 @@
 // them, each with its maps (or none, keeping the scene before's), its
 // objects and its enemy script, and the game's state and what is on screen
 // read from its RAM.
+#include <algorithm>
 #include <cstdio>
 #include <initializer_list>
 #include <vector>
@@ -227,6 +228,38 @@ int main() {
                   "at c20: while more than 5 enemies are left, go back");
             check(st[6].kind == K::End, "then stop");
         }
+
+        // What falls, from each scene's routine of each frame.
+        check(scenes[0].routine == 0x1b00 && scenes[1].routine == 0x1ae0 && scenes[1].falls.empty(),
+              "each scene's routine of each frame, by the table its call reads; 1-2's makes nothing fall");
+        using F = SceneFall::Kind;
+        auto starts = [](const SceneFall &f, u32 slot, u32 record, F kind) {
+            for (const SceneFall::Start &s : f.starts)
+                if (s.slot == slot && s.record == record && s.kind == kind) return true;
+            return false;
+        };
+        const std::vector<SceneFall> &fa = scenes[0].falls;
+        check(fa.size() == 2, "1-1: two blocks");
+        if (fa.size() == 2) {
+            check(fa[0].at == 0x1b00 && fa[0].trigger == 0x831c0 && fa[0].starts.size() == 2 &&
+                      starts(fa[0], 0x822c0, kSink, F::Sprite) && starts(fa[0], 0x831c0, kSinkTiles, F::PutTiles),
+                  "the first: once 831c0 breaks, sprite 822c0 sinks, 831c0 puts its tiles and the foreground sinks");
+            check(fa[0].removed == std::vector<u32>{0x83220} && fa[0].cleared.empty() && fa[0].steps.empty(),
+                  "... and 83220 goes");
+            check(fa[1].at == 0x1b4c && fa[1].trigger == 0x83220 && fa[1].starts.size() == 1 &&
+                      starts(fa[1], 0x83220, kSinkLayer, F::Tiles),
+                  "the second: its trigger by lea, then btst #1, 1(a0); the foreground sinks with no tiles put");
+            check(fa[1].steps.size() == 1 && fa[1].steps[0] == std::pair<u32, int>{0x831c0, 2} &&
+                      fa[1].cleared.size() == 1 && fa[1].cleared[0] == std::pair<u32, u32>{0x831c0, kTiles} &&
+                      fa[1].removed == std::vector<u32>{0x822c0},
+                  "831c0 runs two steps, its script's first step's cells go to 0, 822c0 goes (a loop of one)");
+        }
+    }
+    {
+        Program other = program();
+        other.words(0x1a00, {0x1038});  // not the call by the scene
+        const std::vector<SceneInfo> s = bloodbro::find_scenes(other.bytes);
+        check(s.size() == 3 && !s[0].routine && s[0].falls.empty(), "no routine of each frame found: nothing falls");
     }
     {
         Program other = program();
@@ -340,6 +373,92 @@ int main() {
         }
     }
     check(bloodbro::object_looks(scenes, 3, p.bytes, {kFrames, 0}, {1, 2}).empty(), "no such scene: none");
+
+    // How they play: each state a while, then the fall frame by frame.
+    auto frames = [](const std::vector<LookFrame> &play) {
+        int n = 0;
+        for (const LookFrame &f : play) n += f.frames;
+        return n;
+    };
+    auto sprite = [](const std::vector<SpriteInfo> &picture, u32 tile, int x, int y) {
+        for (const SpriteInfo &s : picture)
+            if (s.bank == 3 && s.tiles == std::vector<u32>{tile} && s.x == x && (y < -100 || s.y == y)) return true;
+        return false;
+    };
+    auto no_sprites = [](const std::vector<SpriteInfo> &picture) {
+        return std::none_of(picture.begin(), picture.end(), [](const SpriteInfo &s) { return s.bank == 3; });
+    };
+    auto any = [](const std::vector<LookFrame> &play, auto pred) {
+        return std::any_of(play.begin(), play.end(), [&](const LookFrame &f) { return pred(f.sprites); });
+    };
+    auto cell_at = [](const std::vector<SpriteInfo> &picture, int x, int y, u32 colour, u32 code) {
+        for (const SpriteInfo &s : picture)
+            if (s.bank == 2 && s.x == x && s.y == y) return s.colour == colour && s.tiles == std::vector<u32>{code};
+        return false;
+    };
+    if (looks.size() == 3) {
+        const ObjectLook &t = looks[0];
+        check(t.falls && !t.lead && t.with == std::vector<u32>{kRecords + 44, kRecords + 22},
+              "831c0 starts the first block; 822c0 and 83220 go with it (by their records)");
+        check(t.play.size() > 4 && t.play[0].frames == 60 && t.play[1].frames == 40 && t.play[2].frames == 40,
+              "it plays its three states, the first a while longer");
+        check(frames(t.play) == 60 + 40 + 40 + 1 + 33 + 60,
+              "then its fall: the start, 33 frames till the foreground's list ends (reading the list is a frame), "
+              "and the end a second");
+        if (t.play.size() > 4) {
+            check(sprite(t.play[0].sprites, 0x100, 120, 40) && cell(t.play[0].sprites, 2, 1, 5, 0x001),
+                  "its states show what goes with it, as set up: 822c0's frame 1");
+            const std::vector<SpriteInfo> &first = t.play[3].sprites;
+            check(sprite(first, 0x200, 128, 56) && cell(first, 2, 1, 6, 0x001) && cell(first, 3, 1, 6, 0x002) &&
+                      cell(first, 2, 2, 6, 0x003) && cell(first, 4, 1, 4, 0x40d),
+                  "the fall's start: the sprite as its record has it, the tiles 831c0 puts over all its steps'");
+            check(any(t.play, [&](const auto &p) { return sprite(p, 0x100, 119, 64); }),
+                  "the sprite's next frame at the next line, shaken 1 to the left");
+            check(any(t.play, [&](const auto &p) { return sprite(p, 0x100, 135, -1000) || sprite(p, 0x100, 136, -1000); }),
+                  "then 16 to the right");
+            const std::vector<SpriteInfo> &last = t.play.back().sprites;
+            check(no_sprites(last) && t.play.back().frames == 61, "at the end the sprite is gone, shown a second");
+            check(cell_at(last, 66, 16, 4, 0x40d) && cell_at(last, 34, 16, 0, 0) && cell_at(last, 50, 16, 0, 0) &&
+                      cell_at(last, 34, 32, 0, 0),
+                  "the foreground 16 lines down and 2 to the right (the shake's last), the cells its list clears gone");
+        }
+        const ObjectLook &f = looks[2];
+        check(f.falls && f.lead == kRecords, "822c0 goes with 831c0 (its record)");
+        check(f.play.size() > 3 && f.play[0].frames == 60 && f.play[1].frames == 40 && frames(f.play) == 60 + 40 + 1 + 22 + 60,
+              "it moves, so it plays its own: its two states, then its fall alone, gone at the 22nd frame");
+        const ObjectLook &b = looks[1];
+        check(b.falls && b.with == std::vector<u32>{kRecords, kRecords + 44} && frames(b.play) == 1 + 8 + 60,
+              "83220 starts the second block: its fall, 8 frames");
+        if (!b.play.empty()) {
+            const std::vector<SpriteInfo> &first = b.play.front().sprites;
+            check(no_sprites(first) && cell(first, 2, 1, 0, 0) && cell(first, 3, 1, 0, 0) && cell(first, 2, 2, 0, 0) &&
+                      cell(first, 4, 1, 4, 0x40d),
+                  "822c0 gone; 831c0 after its two steps, its first step's cells cleared");
+            check(cell_at(b.play.back().sprites, 64, 4, 0, 0), "the foreground 4 lines down, the cell its list clears gone");
+        }
+    }
+    {
+        // A second sprite sinking with the first, nearer: drawn over it,
+        // though its slot comes after.
+        std::vector<SceneInfo> two = scenes;
+        Program q = p;
+        if (!two.empty() && two[0].objects.size() == 3 && !two[0].falls.empty()) {
+            SceneObject near = two[0].objects[2];
+            near.slot = 0x82320;
+            two[0].objects.push_back(near);
+            q.words(0x1e00, {0x0001, 0x0048, 0x0009, 0x0050, 0x0000, 0x8000, 0xffff});
+            two[0].falls[0].starts.push_back({0x82320, 0x1e00, SceneFall::Kind::Sprite});
+        }
+        const std::vector<ObjectLook> l = bloodbro::object_looks(two, 0, q.bytes, {kFrames, 0}, {1, 2});
+        bool nearer_first = false;
+        if (!l.empty() && l[0].play.size() > 3) {
+            const std::vector<SpriteInfo> &first = l[0].play[3].sprites;
+            const auto a = std::find_if(first.begin(), first.end(), [](const SpriteInfo &s) { return s.tiles == std::vector<u32>{0x100}; });
+            const auto b = std::find_if(first.begin(), first.end(), [](const SpriteInfo &s) { return s.tiles == std::vector<u32>{0x200}; });
+            nearer_first = a != first.end() && b != first.end() && a < b;
+        }
+        check(nearer_first, "by depth (9 over 5), not by slot");
+    }
 
     // The palette as 1-2's setup leaves it.
     const std::vector<int> colours = bloodbro::scene_palette(p.bytes, 1);
