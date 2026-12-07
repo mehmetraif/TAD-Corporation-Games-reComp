@@ -265,6 +265,10 @@ void Board::graphics_changed() {
 
 GameState Board::game_state() const { return bloodbro::game_state(work_ram(), scenes_); }
 
+std::vector<LiveObject> Board::live_objects() const {
+    return bloodbro::live_objects(work_ram(), scenes_, game_state().scene);
+}
+
 std::vector<TileLayer> Board::tile_layers() const {
     return {{"Background", 1, 32, 16, 16}, {"Foreground", 2, 32, 16, 16}, {"Text", 0, 32, 32, 16}};
 }

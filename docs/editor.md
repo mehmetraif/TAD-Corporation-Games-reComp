@@ -32,14 +32,14 @@ games' own graphics. `scripts/editor-screenshots.sh` takes them again.
 
 | Window | |
 |--------|--|
-| Game | The game, running. Click it to give it the keyboard (the same keys as `tadrecomp`). With *Sprite boxes*, each sprite on screen is outlined. Click a sprite to open its tiles in the editor. *Layers* hides layers of the picture; right-click one to see it alone. F5 pauses, F6 steps a frame, F3 goes back to reset. |
+| Game | The game, running. Click it to give it the keyboard (the same keys as `tadrecomp`). With *Sprite boxes*, each sprite on screen is outlined. Click a sprite to open its tiles in the editor. *Layers* hides layers of the picture; right-click one to see it alone. On Blood Bros., *Hit boxes* and *Scene layout* (see below). F5 pauses, F6 steps a frame, F3 goes back to reset. |
 | Tiles | Every tile of a bank (text, background, foreground, sprites; each board has its own), in the colour you choose. Click a tile to open it. *W* and *H* open a block of several tiles as one picture. *Down columns* numbers the block's tiles down each column, as Blood Bros.' sprites do. |
 | Editor | The open tiles as one picture. Pencil, fill and picker tools: the left button uses one pen and the right button the other; X swaps them. It also has flip, copy/paste and clear, and PNG out and in. |
 | Palette | The palette as the game has it at this moment. Click a colour of the bank you're on to draw in it. |
 | Tilemaps | A tilemap in video RAM, drawn whole. *Pick* opens a cell's tile; *Paint* puts the open tile into cells. On Blood Bros., paint goes into the scene's map in the program ROM too (see below). |
 | Sprites | The sprites on screen, as the board's sprite list has them. |
 | Timeline | The game since reset, frame by frame, with a lane for each control. See below. |
-| Scenes | Blood Bros. only: the game's scenes, their enemies and maps, and where new games begin. See below. |
+| Scenes | Blood Bros. only: the game's scenes, where new games begin, and each scene's enemy script and objects. See below. |
 
 Ctrl+Z / Ctrl+Y undo and redo; Ctrl+S saves the patch.
 
@@ -64,7 +64,8 @@ show them (hover over the frame number to see how many there are).
 - **Phase.** On Blood Bros., the parts of the game as its RAM tells them:
   *TAD logo*, *title*, *high scores*, each *demo* scene, then each scene
   played (*1-1*, *1-2*, ...) and the *ending*. A thin red strip along a
-  scene shows the enemies left of its gauge. On the other games, what the
+  scene shows the enemies left of its gauge, and a tick at its top each
+  enemy the scene's script sent in (hover: which; click: show its step). On the other games, what the
   controls say: the *attract mode* with its demo until the first coin,
   then a *credit*, and *playing* from the first start after it.
 - **Keys.** A keyframe is where a part of the game begins (Blood Bros.) or
@@ -95,13 +96,41 @@ the game's scene table and each scene's setup routine in the program ROM
 (by their code, so every version of the program works), and reads the game's
 RAM to tell which scene is on screen and how many enemies are left.
 
-The **Scenes** window lists them: the enemy gauge, where the players can
-walk, the ROM addresses of the background and foreground maps (*kept*: the
-scene keeps the one before it), and the first frame each is played on the
-timeline (*go* goes there). *New games begin at* makes the game start at
-any scene, so you can get to *4-4* without playing there. It changes only
-where a game starts, not the ROMs, and the timeline saves it
+The **Scenes** window's first tab lists them: the enemy gauge, where the
+players can walk, the ROM addresses of the background and foreground maps
+(*kept*: the scene keeps the one before it), and the first frame each is
+played on the timeline (*go* goes there). Click a scene to show it in the
+other tabs (again: the scene on screen). *New games begin at* makes the
+game start at any scene, so you can get to *4-4* without playing there. It
+changes only where a game starts, not the ROMs, and the timeline saves it
 (`start-scene N`).
+
+**Enemies.** Each scene has an enemy script in the program ROM, which the
+game runs from the scene's start: send an enemy in, wait, and go on or
+back by conditions (an object broken, how many enemies are left, one or
+two players...). The *Enemies* tab lists every step it can get to; the
+one the game runs next is green. A spawn has the enemy's type (it can
+become another type the game moves with the same code), the frames until
+the next step (the game takes fewer with two players, or few enemies left
+after 1-2), and X and Y, where it comes in on the picture. Those are the
+first of the moves it starts with, which a few spawns can share (*x2*):
+they all move.
+
+**Objects.** What a scene's setup routine puts on screen as it begins: the
+things that can be shot to pieces (and a few that can't), each with its
+box (centre, half width and height, on the picture) and the hits it takes.
+The *Objects* tab lists them.
+
+On the Game window, **Hit boxes** draws what can hit or be hit, as the game
+has it now: enemies red, objects yellow with the hits left, broken ones
+grey. **Scene layout** draws the scene's objects as the ROM has them (blue)
+and a mark where each enemy comes in (an arrow for those that walk in from
+outside the picture). Drag a box or a mark to move it; hover over one to
+see which it is. A drag is one undo step.
+
+All of these are **PCB-compatible**: the numbers change in place in the
+program ROM, so the patch and *Export ROM files* carry them, and the
+timeline runs again from where the scene first comes.
 
 The game copies a scene's maps, 16 by 16 cells, from the program ROM into
 video RAM when the scene begins. With *Paint into the scene's map* ticked,
@@ -169,8 +198,9 @@ only these programs can run them (not yet).
   over it: saving their stage edits needs each game's level format. A
   tracer that records which ROM bytes end up in which tilemap cells is
   the step for them.
-- **Enemies and objects.** When and where enemies come, and the things on
-  the screen that can be shot, are in each scene's setup in the program
-  ROM. Editing them as boxes is next, on Blood Bros. first.
+- **Enemies and objects.** Blood Bros.' can be edited in place (above):
+  steps and objects can't be added yet, nor an enemy's moves after it
+  comes in. That needs room past the ROMs: the native mode. The other
+  games' enemy tables are still to be found.
 - **Palettes**, except Exzisus' PROMs, are written by the game program too,
   so they can't be saved yet either.

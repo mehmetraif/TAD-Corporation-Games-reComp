@@ -21,10 +21,19 @@ constexpr u32 kEnemiesLeft = 0x85c21;   // ... and now
 constexpr u32 kFirstScene = 0x85c24;    // a new game begins at the scene after this one (ff: the first)
 constexpr u32 kScene = 0x85c28;         // the scene, counted from 0
 constexpr u32 kSceneId = 0x85c29;       // the scene as stage and screen: 0x23 is 2-3; 0x55 the ending
+constexpr u32 kScript = 0x859e4;        // the step the enemy script is at (a long)
+constexpr u32 kEnemySlots = 0x818a0;    // the enemies, kSlotSize bytes each
+constexpr int kEnemyCount = 27;
+constexpr u32 kSlotSize = 0x60;
 }  // namespace ram
+
+// The picture's y of an object's y: the board shows lines 16 to 239.
+constexpr int kScreenDy = -16;
 
 // The scenes of the program ROM (empty if it isn't one this knows).
 std::vector<SceneInfo> find_scenes(std::span<const u8> program);
 GameState game_state(const RamView &ram, const std::vector<SceneInfo> &scenes);
+// The enemies on screen, and the objects of the scene (`scene` in scenes).
+std::vector<LiveObject> live_objects(const RamView &ram, const std::vector<SceneInfo> &scenes, int scene);
 
 }  // namespace tad::bloodbro

@@ -61,6 +61,7 @@ struct FrameState {
     u16 section = 0xffff;  // index into Timeline::section_names(); ffff: none
     u8 enemies_left = 0xff, enemies = 0xff;  // ff: none
     s8 scene = -1;
+    u32 script = 0;  // GameState::script
 };
 
 class Timeline {

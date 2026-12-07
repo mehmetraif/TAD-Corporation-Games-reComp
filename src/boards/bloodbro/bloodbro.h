@@ -81,7 +81,8 @@ public:
     void set_hidden_layers(u32 mask) override { hidden_layers_ = mask; }
     RamView work_ram() const override;
     GameState game_state() const override;
-    std::vector<SceneInfo> scenes() const override { return scenes_; }
+    std::vector<LiveObject> live_objects() const override;
+    const std::vector<SceneInfo> &scenes() const override { return scenes_; }
     void set_start_scene(int scene) override { start_scene_ = scene; }
     int start_scene() const override { return start_scene_; }
     u16 map_word(int, const Cell &c) const override { return static_cast<u16>(((c.colour & 15) << 12) | (c.code & 0xfff)); }

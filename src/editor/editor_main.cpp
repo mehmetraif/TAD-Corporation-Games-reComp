@@ -14,6 +14,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <map>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -159,6 +160,8 @@ public:
     // Drives the UI as a user would (a stroke on the open block, then
     // Ctrl+Z) and reports what happened: for tests.
     void self_test() { self_test_ = true; }
+    // The Scenes window's tab to show first: 0 Scenes, 1 Enemies, 2 Objects.
+    void open_scenes_tab(int tab) { scenes_tab_ = tab; }
     // Opens tiles from the start: "BANK:CODE[:WxH]" (bank by number, code in hex).
     bool open_at_start(const std::string &what);
     // Loads a timeline (.tadtimeline), runs through it and stops at frame
@@ -180,6 +183,10 @@ private:
     void sprites_window();
     void timeline_window();
     void scenes_window();
+    void scene_list(const std::vector<SceneInfo> &scenes, const GameState &g, int shown);
+    void enemies_tab(const std::vector<SceneInfo> &scenes, const GameState &g, int scene);
+    void objects_tab(const std::vector<SceneInfo> &scenes, int scene);
+    void scene_layout(const std::vector<SceneInfo> &scenes, int scene, ImVec2 origin, float sx, float sy, bool *took_click);
     void path_popup();
     void status_bar();
 
@@ -198,6 +205,9 @@ private:
     void self_test_step(int frame);
     void set_hidden_layers(u32 mask);
     int first_frame_of(int first_scene, int last_scene) const;
+    // Changes a number in the program ROM (an edit of scene `scene`): the
+    // timeline runs again from where that scene first comes.
+    void set_rom(const RomValue &v, int value, int scene);
 
     const Options &o_;
     Session &session_;
@@ -280,6 +290,20 @@ private:
     int map_mode_ = 0;  // 0 pick, 1 paint
     bool map_rom_ = true;       // paint into the scene's map in the program ROM too
     bool map_stroke_ = false;   // painting cells: one undo step
+
+    // Scenes window and the scene's layout on the game (Blood Bros.).
+    int scene_pick_ = -1;     // the scene its tabs show; -1: the one on screen
+    int scenes_tab_ = -1;     // a tab to open (open_scenes_tab()), once
+    u32 hot_step_ = 0;        // SpawnStep::at picked (in the window or on the game)
+    u32 hot_object_ = 0;      // SceneObject::record picked
+    bool hit_boxes_ = true;   // what can hit or be hit, as the game has it now
+    bool layout_ = true;      // the scene's objects and where its enemies come in, from the ROM
+    struct Drag {
+        RomValue x, y;  // as they were when the drag began
+        int scene = -1;
+        ImVec2 from;
+    };
+    std::optional<Drag> drag_;
     Texture map_tex_;
     std::vector<u32> map_px_;
 
@@ -358,6 +382,8 @@ bool App::init(std::string &error) {
         if (doc_.banks()[i].name.find("Sprite") != std::string::npos) bank_ = static_cast<int>(i);
     palette_ = doc_.inspect().palette();
     layers_ = doc_.inspect().layers();
+    // On a game the editor knows, its hit boxes say more than the sprites'.
+    if (!doc_.inspect().scenes().empty()) sprite_boxes_ = false;
     timeline_path_ = work_dir() / (std::string(session_.set.def->name) + ".tadtimeline");
     return true;
 }
@@ -758,8 +784,21 @@ void App::game_window() {
         }
         if (mask != hidden_layers_) set_hidden_layers(mask);
     }
-    // What the game is doing, on boards that know their game.
-    if (const GameState g = doc_.inspect().game_state(); !g.section.empty()) {
+    // What the game is doing, on boards that know their game, and what can
+    // hit or be hit; the scene's layout as its program ROM has it.
+    const GameState g = doc_.inspect().game_state();
+    const std::vector<SceneInfo> &scenes = doc_.inspect().scenes();
+    if (!scenes.empty()) {
+        ImGui::Checkbox("Hit boxes", &hit_boxes_);
+        ImGui::SetItemTooltip("What can hit or be hit, as the game has it now: enemies red, objects yellow,\n"
+                              "with the hits they take.");
+        ImGui::SameLine();
+        ImGui::Checkbox("Scene layout", &layout_);
+        ImGui::SetItemTooltip("The scene's objects (blue) and where its enemies come in (marks), as the program\n"
+                              "ROM has them. Drag one to move it there: the scene has it so when it begins again.");
+        ImGui::SameLine();
+    }
+    if (!g.section.empty()) {
         ImGui::TextDisabled("Now");
         ImGui::SameLine();
         if (g.enemies >= 0) ImGui::Text("%s, %d of %d enemies left", g.section.c_str(), g.enemies_left, g.enemies);
@@ -792,8 +831,30 @@ void App::game_window() {
         const ImVec2 b(a.x + s.w * doc_.tile_w(s.bank) * sx, a.y + s.h * doc_.tile_h(s.bank) * sy);
         dl->AddRect(a, b, hot ? IM_COL32(255, 220, 0, 255) : IM_COL32(255, 64, 160, 200), 0, 0, hot ? 2.0f : 1.0f);
     }
+    if (hit_boxes_ && !scenes.empty()) {
+        for (const LiveObject &o : doc_.inspect().live_objects()) {
+            const ImVec2 a(origin.x + (o.x - o.half_w) * sx, origin.y + (o.y - o.half_h) * sy);
+            const ImVec2 b(origin.x + (o.x + o.half_w) * sx, origin.y + (o.y + o.half_h) * sy);
+            const ImU32 c = o.broken                               ? IM_COL32(150, 150, 150, 150)
+                            : o.kind == LiveObject::Kind::Enemy ? IM_COL32(255, 70, 60, 230)
+                                                                : IM_COL32(255, 210, 0, 220);
+            dl->AddRect(a, b, c);
+            if (!o.broken && o.kind == LiveObject::Kind::Object) {
+                char hits[8];
+                std::snprintf(hits, sizeof hits, "%d", o.hp);
+                dl->AddText(ImVec2(a.x + 2, a.y + 1), c, hits);
+            }
+        }
+    }
+    bool took = false;
+    if (layout_ && g.scene >= 0 && g.scene < static_cast<int>(scenes.size()))
+        scene_layout(scenes, g.scene, origin, sx, sy, &took);
+    else if (drag_) {
+        doc_.end_edit();
+        drag_.reset();
+    }
     // The sprite drawn on top: the earliest in the list on most of these boards.
-    if (ImGui::IsItemHovered()) {
+    if (ImGui::IsItemHovered() && !took) {
         for (const SpriteInfo &s : sprites_) {
             const int tw = doc_.tile_w(s.bank), th = doc_.tile_h(s.bank);
             const ImVec2 a(origin.x + s.x * sx, origin.y + s.y * sy);
@@ -1201,7 +1262,7 @@ void App::tilemap_window() {
     // The scene on screen and its map of this layer in the program ROM:
     // painted cells go there too, so the scene has them each time it comes
     // and the edited ROMs (patch, Export ROMs) carry them to the PCB.
-    const std::vector<SceneInfo> scenes = doc_.inspect().scenes();
+    const std::vector<SceneInfo> &scenes = doc_.inspect().scenes();
     int owner = -1, last = -1;
     const SceneMap *rom_map = scene_map(scenes, doc_.inspect().game_state().scene, layer_, &owner, &last);
     if (map_mode_ == 1) {
@@ -1491,6 +1552,13 @@ void App::timeline_window() {
     // The game's sections, as the board tells them (with the enemies left
     // in a scene drawn along its bottom), or the phases the controls give.
     const Phases ph = t.phases();
+    // The spawn steps of every scene, by the step after them: where the
+    // script waits once it has sent an enemy in.
+    const std::vector<SceneInfo> &scenes = doc_.inspect().scenes();
+    std::unordered_map<u32, const SpawnStep *> spawn_at;
+    for (const SceneInfo &sc : scenes)
+        for (const SpawnStep &st : sc.steps)
+            if (st.kind == SpawnStep::Kind::Spawn) spawn_at[st.at + 6] = &st;
     const int end = t.length();
     auto band = [&](int a, int b, ImU32 colour, const char *name) {
         if (a < 0 || b <= a) return;
@@ -1520,6 +1588,16 @@ void App::timeline_window() {
                 dl->AddRectFilled(ImVec2(x, y_phase + phase_h - 1 * s - h), ImVec2(x + 2 * s, y_phase + phase_h - 1 * s),
                                   IM_COL32(255, 110, 90, 200));
             }
+        }
+        // A tick where an enemy came in: the script went on from a spawn.
+        const int f0 = std::max(frame_at(left), 1), f1 = std::min(frame_at(clip_max.x) + 1, t.length());
+        for (int f = f0; f < f1; ++f) {
+            const FrameState *st = t.state_at(f), *before = t.state_at(f - 1);
+            if (!st || !before || st->script == before->script || !spawn_at.count(st->script)) continue;
+            const float x = fx(f);
+            dl->AddLine(ImVec2(x, y_phase + 1), ImVec2(x, y_phase + 5 * s), spawn_at[st->script]->at == hot_step_
+                                                                                 ? IM_COL32(255, 255, 255, 255)
+                                                                                 : IM_COL32(255, 160, 230, 200));
         }
     } else {
         band(0, ph.credit >= 0 ? ph.credit : end, IM_COL32(70, 80, 150, 255), "attract mode, demo");
@@ -1622,6 +1700,20 @@ void App::timeline_window() {
                 phase = t.section_names()[st->section];
                 if (st->enemies != 0xff)
                     phase += ", " + std::to_string(st->enemies_left) + " of " + std::to_string(st->enemies) + " enemies left";
+                // An enemy that came in about here.
+                for (int f = std::max(mf - 1, 1); f <= mf + 1; ++f) {
+                    const FrameState *a = t.state_at(f), *b = t.state_at(f - 1);
+                    if (!a || !b || a->script == b->script || !spawn_at.count(a->script)) continue;
+                    const SpawnStep *sp = spawn_at[a->script];
+                    char came[96];
+                    std::snprintf(came, sizeof came, "\nenemy %02x came in at frame %d (step %05x; click: show it)", sp->type.value, f, sp->at);
+                    phase += came;
+                    if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+                        hot_step_ = sp->at;
+                        scene_pick_ = -1;
+                    }
+                    break;
+                }
             } else if (!sections.empty()) {
                 phase = "not run since it changed";
             }
@@ -1709,14 +1801,94 @@ int App::first_frame_of(int first_scene, int last_scene) const {
     return now;
 }
 
+// The scene's objects (their boxes as the program ROM has them) and where
+// its enemies come in, over the game; dragging one moves it in the ROM.
+void App::scene_layout(const std::vector<SceneInfo> &scenes, int scene, ImVec2 origin, float sx, float sy, bool *took_click) {
+    const SceneInfo &sc = scenes[static_cast<size_t>(scene)];
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    const VideoInfo v = doc_.game().video();
+    const ImVec2 mouse = ImGui::GetIO().MousePos;
+    const bool over = ImGui::IsItemHovered();
+    const auto at = [&](int x, int y) { return ImVec2(origin.x + x * sx, origin.y + y * sy); };
+    struct Hit {
+        RomValue x, y;
+        u32 step = 0, object = 0;
+        std::string what;
+    };
+    std::optional<Hit> under;
+    char buf[160];
+    for (const SceneObject &o : sc.objects) {
+        if (!o.half_w || o.half_w.value <= 0 || o.half_h.value <= 0) continue;
+        const int cx = o.x.value, cy = o.y.value + o.screen_dy;
+        const ImVec2 a = at(cx - o.half_w.value, cy - o.half_h.value), b = at(cx + o.half_w.value, cy + o.half_h.value);
+        const bool hot = hot_object_ == o.record;
+        dl->AddRect(a, b, hot ? IM_COL32(130, 255, 255, 255) : IM_COL32(80, 190, 255, 150), 0, 0, hot ? 2.0f : 1.0f);
+        if (over && mouse.x >= a.x && mouse.x < b.x && mouse.y >= a.y && mouse.y < b.y && (!under || hot)) {
+            std::snprintf(buf, sizeof buf, "object %02x (record %05x), %d hits, at %d,%d\ndrag to move it", o.type, o.record,
+                          o.hp ? o.hp.value : 0, cx, cy);
+            under = Hit{o.x, o.y, 0, o.record, buf};
+        }
+    }
+    // A mark where enemies come in (on the picture's edge for those that
+    // walk in from outside it), one for all that come in at the same place.
+    std::map<std::pair<int, int>, std::vector<const SpawnStep *>> points;
+    for (const SpawnStep &st : sc.steps)
+        if (st.kind == SpawnStep::Kind::Spawn && st.x) points[{st.x.value, st.y.value + st.screen_dy}].push_back(&st);
+    for (const auto &[pos, list] : points) {
+        const int x = std::clamp(pos.first, 2, v.width - 3), y = std::clamp(pos.second, 2, v.height - 3);
+        const auto hot = std::find_if(list.begin(), list.end(), [&](const SpawnStep *st) { return st->at == hot_step_; });
+        const ImVec2 c = at(x, y);
+        const float r = (hot != list.end() ? 5.0f : 3.5f) * scale_;
+        const ImU32 col = hot != list.end() ? IM_COL32(255, 255, 255, 255) : IM_COL32(255, 120, 220, 230);
+        dl->AddQuadFilled(ImVec2(c.x, c.y - r), ImVec2(c.x + r, c.y), ImVec2(c.x, c.y + r), ImVec2(c.x - r, c.y), col);
+        dl->AddQuad(ImVec2(c.x, c.y - r), ImVec2(c.x + r, c.y), ImVec2(c.x, c.y + r), ImVec2(c.x - r, c.y), IM_COL32(0, 0, 0, 200));
+        if (pos.first != x) {  // outside: an arrow out to it
+            const float d = pos.first < x ? -1.0f : 1.0f;
+            dl->AddTriangleFilled(ImVec2(c.x + d * (r + 5 * scale_), c.y), ImVec2(c.x + d * (r + 1), c.y - 3 * scale_),
+                                  ImVec2(c.x + d * (r + 1), c.y + 3 * scale_), col);
+        }
+        if (over && std::fabs(mouse.x - c.x) <= r + 2 && std::fabs(mouse.y - c.y) <= r + 2) {
+            const SpawnStep *st = hot != list.end() ? *hot : list.front();
+            std::snprintf(buf, sizeof buf, "enemy %02x comes in at %d,%d (step %05x)%s\ndrag to move where it comes in",
+                          st->type.value, pos.first, pos.second, st->at,
+                          list.size() > 1 ? (", and " + std::to_string(list.size() - 1) + " more here").c_str() : "");
+            under = Hit{st->x, st->y, st->at, 0, buf};
+        }
+    }
+    if (under) {
+        *took_click = true;
+        if (!drag_) ImGui::SetTooltip("%s", under->what.c_str());
+        if (ImGui::IsItemActivated()) {
+            drag_ = Drag{under->x, under->y, scene, mouse};
+            doc_.begin_edit();
+            if (under->step) hot_step_ = under->step;
+            if (under->object) hot_object_ = under->object;
+        }
+    }
+    if (drag_) {
+        *took_click = true;
+        if (ImGui::IsItemActive()) {
+            const int dx = static_cast<int>(std::lround((mouse.x - drag_->from.x) / sx));
+            const int dy = static_cast<int>(std::lround((mouse.y - drag_->from.y) / sy));
+            set_rom(drag_->x, drag_->x.value + dx, drag_->scene);
+            set_rom(drag_->y, drag_->y.value + dy, drag_->scene);
+        } else {
+            doc_.end_edit();
+            drag_.reset();
+        }
+    }
+}
+
 // The game's scenes, on boards that know their game: each with its enemy
-// gauge, where the players walk and its tile maps in the program ROM. New
-// games can begin at any of them, to get to it without playing there.
+// gauge, where the players walk and its tile maps in the program ROM, its
+// enemy script and its objects. New games can begin at any of them, to get
+// to it without playing there.
 void App::scenes_window() {
-    const std::vector<SceneInfo> scenes = doc_.inspect().scenes();
+    const std::vector<SceneInfo> &scenes = doc_.inspect().scenes();
     if (scenes.empty()) return;
-    ImGui::SetNextWindowPos(ImVec2(1000 * scale_, 60 * scale_), ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSize(ImVec2(440 * scale_, 470 * scale_), ImGuiCond_FirstUseEver);
+    // Over the Editor, leaving its title bar to click.
+    ImGui::SetNextWindowPos(ImVec2(984 * scale_, 54 * scale_), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(608 * scale_, 528 * scale_), ImGuiCond_FirstUseEver);
     if (!ImGui::Begin("Scenes", &show_scenes_)) {
         ImGui::End();
         return;
@@ -1742,56 +1914,245 @@ void App::scenes_window() {
     }
     ImGui::SetItemTooltip("Insert a coin and start: the game begins there.\nSaved with the timeline.");
 
+    // The scene the Enemies and Objects tabs show.
+    if (scene_pick_ >= static_cast<int>(scenes.size())) scene_pick_ = -1;
+    const int shown = scene_pick_ >= 0 ? scene_pick_ : g.scene;
+    const auto opens = [&](int tab) { return scenes_tab_ == tab ? ImGuiTabItemFlags_SetSelected : 0; };
+    if (ImGui::BeginTabBar("scene tabs")) {
+        if (ImGui::BeginTabItem("Scenes", nullptr, opens(0))) {
+            scene_list(scenes, g, shown);
+            ImGui::EndTabItem();
+        }
+        char label[48];
+        std::snprintf(label, sizeof label, "Enemies %s###enemies", shown >= 0 ? scenes[static_cast<size_t>(shown)].name.c_str() : "");
+        if (ImGui::BeginTabItem(label, nullptr, opens(1))) {
+            enemies_tab(scenes, g, shown);
+            ImGui::EndTabItem();
+        }
+        std::snprintf(label, sizeof label, "Objects %s###objects", shown >= 0 ? scenes[static_cast<size_t>(shown)].name.c_str() : "");
+        if (ImGui::BeginTabItem(label, nullptr, opens(2))) {
+            objects_tab(scenes, shown);
+            ImGui::EndTabItem();
+        }
+        ImGui::EndTabBar();
+        scenes_tab_ = -1;
+    }
+    ImGui::End();
+}
+
+void App::scene_list(const std::vector<SceneInfo> &scenes, const GameState &g, int shown) {
     // Where each scene is on the timeline (the first time it comes).
     const std::vector<Section> sections = timeline_.sections();
     const ImGuiTableFlags flags = ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_ScrollY |
                                   ImGuiTableFlags_SizingFixedFit;
-    if (ImGui::BeginTable("scenes", 5, flags)) {
-        ImGui::TableSetupScrollFreeze(0, 1);
-        ImGui::TableSetupColumn("Scene");
-        ImGui::TableSetupColumn("Enemies");
-        ImGui::TableSetupColumn("Walk x");
-        ImGui::TableSetupColumn("Maps (BG, FG)");
-        ImGui::TableSetupColumn("On the timeline", ImGuiTableColumnFlags_WidthStretch);
-        ImGui::TableHeadersRow();
-        for (size_t i = 0; i < scenes.size(); ++i) {
-            const SceneInfo &sc = scenes[i];
-            ImGui::TableNextRow();
-            ImGui::PushID(static_cast<int>(i));
-            ImGui::TableNextColumn();
-            const bool now = g.scene == static_cast<int>(i);
-            ImGui::Selectable(sc.name.c_str(), now, ImGuiSelectableFlags_SpanAllColumns | ImGuiSelectableFlags_AllowOverlap);
-            ImGui::SetItemTooltip("its entry in the scene table: %05x\nthe routine that sets it up: %05x", sc.entry, sc.setup);
-            ImGui::TableNextColumn();
-            ImGui::Text("%d", sc.enemies);
-            ImGui::TableNextColumn();
-            ImGui::Text("%d-%d", sc.left, sc.right);
-            ImGui::TableNextColumn();
-            for (int layer = 0; layer < 2; ++layer) {
-                if (layer) ImGui::SameLine();
-                const auto m = std::find_if(sc.maps.begin(), sc.maps.end(), [&](const SceneMap &x) { return x.layer == layer; });
-                if (m != sc.maps.end()) ImGui::Text("%05x", m->address);
-                else ImGui::TextDisabled("kept ");
-            }
-            ImGui::TableNextColumn();
-            const auto at = std::find_if(sections.begin(), sections.end(),
-                                         [&](const Section &x) { return x.scene == static_cast<int>(i) && !x.name.starts_with("demo"); });
-            if (at != sections.end()) {
-                if (ImGui::SmallButton("go")) {
-                    paused_ = true;
-                    timeline_.seek(at->start + 1);
-                    tl_show_now_ = true;
-                }
-                ImGui::SameLine();
-                ImGui::Text("frame %d", at->start);
-            } else {
-                ImGui::TextDisabled("not reached");
-            }
-            ImGui::PopID();
+    ImGui::TextDisabled("Click a scene to show its enemies and objects; again for the one on screen.");
+    if (!ImGui::BeginTable("scenes", 5, flags)) return;
+    ImGui::TableSetupScrollFreeze(0, 1);
+    ImGui::TableSetupColumn("Scene");
+    ImGui::TableSetupColumn("Enemies");
+    ImGui::TableSetupColumn("Walk x");
+    ImGui::TableSetupColumn("Maps (BG, FG)");
+    ImGui::TableSetupColumn("On the timeline", ImGuiTableColumnFlags_WidthStretch);
+    ImGui::TableHeadersRow();
+    for (size_t i = 0; i < scenes.size(); ++i) {
+        const SceneInfo &sc = scenes[i];
+        ImGui::TableNextRow();
+        ImGui::PushID(static_cast<int>(i));
+        ImGui::TableNextColumn();
+        char name[32];
+        std::snprintf(name, sizeof name, "%s%s", sc.name.c_str(), g.scene == static_cast<int>(i) ? " *" : "");
+        if (ImGui::Selectable(name, shown == static_cast<int>(i), ImGuiSelectableFlags_SpanAllColumns | ImGuiSelectableFlags_AllowOverlap))
+            scene_pick_ = scene_pick_ == static_cast<int>(i) ? -1 : static_cast<int>(i);
+        ImGui::SetItemTooltip("its entry in the scene table: %05x\nthe routine that sets it up: %05x\n%zu objects, %zu script steps%s",
+                              sc.entry, sc.setup, sc.objects.size(), sc.steps.size(),
+                              g.scene == static_cast<int>(i) ? "\n*: on screen" : "");
+        ImGui::TableNextColumn();
+        ImGui::Text("%d", sc.enemies);
+        ImGui::TableNextColumn();
+        ImGui::Text("%d-%d", sc.left, sc.right);
+        ImGui::TableNextColumn();
+        for (int layer = 0; layer < 2; ++layer) {
+            if (layer) ImGui::SameLine();
+            const auto m = std::find_if(sc.maps.begin(), sc.maps.end(), [&](const SceneMap &x) { return x.layer == layer; });
+            if (m != sc.maps.end()) ImGui::Text("%05x", m->address);
+            else ImGui::TextDisabled("kept ");
         }
-        ImGui::EndTable();
+        ImGui::TableNextColumn();
+        const auto at = std::find_if(sections.begin(), sections.end(),
+                                     [&](const Section &x) { return x.scene == static_cast<int>(i) && !x.name.starts_with("demo"); });
+        if (at != sections.end()) {
+            if (ImGui::SmallButton("go")) {
+                paused_ = true;
+                timeline_.seek(at->start + 1);
+                tl_show_now_ = true;
+            }
+            ImGui::SameLine();
+            ImGui::Text("frame %d", at->start);
+        } else {
+            ImGui::TextDisabled("not reached");
+        }
+        ImGui::PopID();
     }
-    ImGui::End();
+    ImGui::EndTable();
+}
+
+namespace {
+// An InputInt for a number in the ROM: false when there's none.
+bool rom_input(const char *id, const RomValue &v, int shown_dy, int *out) {
+    if (!v) return false;
+    int value = v.value + shown_dy;
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    if (!ImGui::InputInt(id, &value, 1, 8)) return false;
+    *out = value - shown_dy;
+    return true;
+}
+}  // namespace
+
+// A scene's enemy script, step by step: what comes, after how long, and
+// where. The numbers change the program ROM in place.
+void App::enemies_tab(const std::vector<SceneInfo> &scenes, const GameState &g, int scene) {
+    if (scene < 0) {
+        ImGui::TextDisabled("No scene on screen: pick one in the Scenes tab.");
+        return;
+    }
+    const SceneInfo &sc = scenes[static_cast<size_t>(scene)];
+    if (sc.steps.empty()) {
+        ImGui::TextDisabled("Its enemy script wasn't found.");
+        return;
+    }
+    ImGui::TextWrapped("The game runs these steps from %05x as the scene begins: an enemy, then the frames until the "
+                       "next step (fewer with two players or few enemies left). X and Y are where it comes in, on the "
+                       "picture. Edits change the program ROM in place (PCB-compatible).", sc.script);
+    const ImGuiTableFlags flags = ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_ScrollY |
+                                  ImGuiTableFlags_SizingFixedFit;
+    if (!ImGui::BeginTable("steps", 6, flags)) return;
+    ImGui::TableSetupScrollFreeze(0, 1);
+    ImGui::TableSetupColumn("At");
+    ImGui::TableSetupColumn("Step", ImGuiTableColumnFlags_WidthStretch);
+    ImGui::TableSetupColumn("Type", ImGuiTableColumnFlags_WidthFixed, 52 * scale_);
+    ImGui::TableSetupColumn("Wait", ImGuiTableColumnFlags_WidthFixed, 80 * scale_);
+    ImGui::TableSetupColumn("X", ImGuiTableColumnFlags_WidthFixed, 80 * scale_);
+    ImGui::TableSetupColumn("Y", ImGuiTableColumnFlags_WidthFixed, 80 * scale_);
+    ImGui::TableHeadersRow();
+    for (const SpawnStep &st : sc.steps) {
+        ImGui::TableNextRow();
+        ImGui::PushID(static_cast<int>(st.at));
+        const bool next = g.scene == scene && g.script == st.at;
+        if (next) ImGui::TableSetBgColor(ImGuiTableBgTarget_RowBg1, IM_COL32(60, 90, 40, 255));
+        ImGui::TableNextColumn();
+        char at[16];
+        std::snprintf(at, sizeof at, "%05x", st.at);
+        if (ImGui::Selectable(at, hot_step_ == st.at, ImGuiSelectableFlags_SpanAllColumns | ImGuiSelectableFlags_AllowOverlap))
+            hot_step_ = hot_step_ == st.at ? 0 : st.at;
+        if (next) ImGui::SetItemTooltip("the step the game runs next");
+        ImGui::TableNextColumn();
+        if (st.kind == SpawnStep::Kind::Spawn) {
+            ImGui::Text("enemy, its moves at %05x", st.moves);
+            if (st.shared > 1) {
+                ImGui::SameLine();
+                ImGui::TextDisabled("(x%d)", st.shared);
+                ImGui::SetItemTooltip("%d enemies of the scene start with these moves: they all come in where X and Y say.", st.shared);
+            }
+        } else {
+            ImGui::TextUnformatted(st.text.c_str());
+        }
+        ImGui::TableNextColumn();
+        if (st.type) {
+            char cur[8];
+            std::snprintf(cur, sizeof cur, "%02x", st.type.value);
+            ImGui::SetNextItemWidth(-FLT_MIN);
+            if (st.alike.size() > 1 && ImGui::BeginCombo("##type", cur)) {
+                for (int t : st.alike) {
+                    char name[8];
+                    std::snprintf(name, sizeof name, "%02x", t);
+                    if (ImGui::Selectable(name, t == st.type.value)) set_rom(st.type, t, scene);
+                }
+                ImGui::EndCombo();
+            } else if (st.alike.size() <= 1) {
+                ImGui::TextUnformatted(cur);
+            }
+            ImGui::SetItemTooltip("The enemy's type. It can become one the game moves with the same code.");
+        }
+        int v = 0;
+        ImGui::TableNextColumn();
+        if (rom_input("##wait", st.wait, 0, &v)) set_rom(st.wait, std::max(v, 1), scene);
+        ImGui::TableNextColumn();
+        if (rom_input("##x", st.x, 0, &v)) set_rom(st.x, v, scene);
+        ImGui::TableNextColumn();
+        if (rom_input("##y", st.y, st.screen_dy, &v)) set_rom(st.y, v, scene);
+        ImGui::PopID();
+    }
+    ImGui::EndTable();
+}
+
+// What a scene puts on screen as it begins: its box (centre and half size,
+// on the picture) and how many hits it takes.
+void App::objects_tab(const std::vector<SceneInfo> &scenes, int scene) {
+    if (scene < 0) {
+        ImGui::TextDisabled("No scene on screen: pick one in the Scenes tab.");
+        return;
+    }
+    const SceneInfo &sc = scenes[static_cast<size_t>(scene)];
+    if (sc.objects.empty()) {
+        ImGui::TextDisabled("Its setup routine lists no objects.");
+        return;
+    }
+    ImGui::TextWrapped("What the scene's setup routine (%05x) puts on screen: boxes on the picture (centre, half "
+                       "width and height) and the hits they take. Edits change the program ROM in place "
+                       "(PCB-compatible) and show when the scene begins again.", sc.setup);
+    const ImGuiTableFlags flags = ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_ScrollY |
+                                  ImGuiTableFlags_SizingFixedFit;
+    if (!ImGui::BeginTable("objects", 7, flags)) return;
+    ImGui::TableSetupScrollFreeze(0, 1);
+    ImGui::TableSetupColumn("Record");
+    ImGui::TableSetupColumn("Type");
+    for (const char *c : {"Hits", "X", "Y", "Half W", "Half H"})
+        ImGui::TableSetupColumn(c, ImGuiTableColumnFlags_WidthFixed, 72 * scale_);
+    ImGui::TableHeadersRow();
+    for (const SceneObject &o : sc.objects) {
+        ImGui::TableNextRow();
+        ImGui::PushID(static_cast<int>(o.record));
+        ImGui::TableNextColumn();
+        char rec[16];
+        std::snprintf(rec, sizeof rec, "%05x", o.record);
+        if (ImGui::Selectable(rec, hot_object_ == o.record, ImGuiSelectableFlags_SpanAllColumns | ImGuiSelectableFlags_AllowOverlap))
+            hot_object_ = hot_object_ == o.record ? 0 : o.record;
+        ImGui::SetItemTooltip("its record in the program ROM; the game keeps it at %05x", o.slot);
+        ImGui::TableNextColumn();
+        ImGui::Text("%02x", o.type);
+        int v = 0;
+        ImGui::TableNextColumn();
+        if (o.hp) {
+            if (rom_input("##hp", o.hp, 0, &v)) set_rom(o.hp, std::max(v, 1), scene);
+        } else {
+            ImGui::TextDisabled("-");
+        }
+        ImGui::TableNextColumn();
+        if (rom_input("##x", o.x, 0, &v)) set_rom(o.x, v, scene);
+        ImGui::TableNextColumn();
+        if (rom_input("##y", o.y, o.screen_dy, &v)) set_rom(o.y, v, scene);
+        ImGui::TableNextColumn();
+        if (rom_input("##w", o.half_w, 0, &v)) set_rom(o.half_w, std::max(v, 0), scene);
+        ImGui::TableNextColumn();
+        if (rom_input("##h", o.half_h, 0, &v)) set_rom(o.half_h, std::max(v, 0), scene);
+        ImGui::PopID();
+    }
+    ImGui::EndTable();
+}
+
+void App::set_rom(const RomValue &v, int value, int scene) {
+    const std::span<const u8> rom = doc_.region("maincpu");
+    if (!v || v.address + static_cast<u32>(v.size) > rom.size()) return;
+    u8 bytes[2];
+    if (v.size == 1) {
+        bytes[0] = static_cast<u8>(std::clamp(value, 0, 255));
+    } else {
+        const u16 w = static_cast<u16>(std::clamp(value, -32768, 32767));
+        bytes[0] = static_cast<u8>(w >> 8);
+        bytes[1] = static_cast<u8>(w);
+    }
+    doc_.write_bytes("maincpu", v.address, std::span<const u8>(bytes, static_cast<size_t>(v.size)));
+    if (doc_.take_bytes_changed()) timeline_.changed_from(first_frame_of(scene, scene));
 }
 
 void App::ask_path(PathAction action, const std::string &title, fs::path suggestion) {
@@ -1951,6 +2312,7 @@ int main(int argc, char **argv) {
     fs::path timeline;
     int at = 1;
     bool self_test = false;
+    int scenes_tab = -1;
     std::vector<char *> args{argv[0]};
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
@@ -1960,6 +2322,7 @@ int main(int argc, char **argv) {
         else if (a == "--timeline" && i + 1 < argc) timeline = argv[++i];
         else if (a == "--at" && i + 1 < argc) at = std::atoi(argv[++i]);
         else if (a == "--ui-test") self_test = true;
+        else if (a == "--ui-scenes-tab" && i + 1 < argc) scenes_tab = std::atoi(argv[++i]);
         else args.push_back(argv[i]);
     }
     Options o;
@@ -1975,7 +2338,8 @@ int main(int argc, char **argv) {
                     "  --timeline FILE      load a timeline (.tadtimeline) and stop at its start\n"
                     "  --at N               ... or at frame N of it\n"
                     "  --ui-frames N        run N frames and quit (tests)\n"
-                    "  --ui-screenshot FILE then write the window as PNG\n",
+                    "  --ui-screenshot FILE then write the window as PNG\n"
+                    "  --ui-scenes-tab N    open the Scenes window's tab N (1 Enemies, 2 Objects)\n",
                     usage(argv[0], false).c_str());
         return 0;
     }
@@ -2005,6 +2369,7 @@ int main(int argc, char **argv) {
     if (!open.empty() && !app.open_at_start(open)) std::fprintf(stderr, "--open %s: no such tiles\n", open.c_str());
     if (!timeline.empty() && !app.load_timeline(timeline, at)) return 1;
     if (self_test) app.self_test();
+    if (scenes_tab >= 0) app.open_scenes_tab(scenes_tab);
     app.run(frames, screenshot);
     return 0;
 }

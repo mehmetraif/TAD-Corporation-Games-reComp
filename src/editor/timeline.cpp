@@ -83,6 +83,7 @@ void Timeline::note_state(int f) {
         s.enemies_left = static_cast<u8>(std::clamp(g.enemies_left, 0, 254));
     }
     s.scene = static_cast<s8>(std::clamp(g.scene, -1, 127));
+    s.script = g.script;
     if (static_cast<size_t>(f) >= frame_states_.size()) frame_states_.resize(static_cast<size_t>(f) + 1);
     frame_states_[static_cast<size_t>(f)] = s;
     // The section's picture, a little way into it.
