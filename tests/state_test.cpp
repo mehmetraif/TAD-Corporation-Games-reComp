@@ -4,12 +4,14 @@
 // --roms. A state saved after some frames, loaded into the same game and
 // into a new one, must give the same frames, sound and state as the run it
 // was saved from; a state from another board, or cut short, must not load.
+// The editor's hidden layers change the pictures, never the game.
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <string>
 #include <vector>
 
+#include "boards/inspect.h"
 #include "frontend/options.h"
 #include "romset/crc32.h"
 
@@ -103,6 +105,22 @@ bool check(const std::filesystem::path &roms, int before, int after) {
         return false;
     }
     ok &= same("loaded into a new game", first, play(other, before, after));
+
+    // Every layer hidden: other pictures, the same game.
+    if (Inspect *inspect = other.inspect(); inspect && !inspect->layers().empty()) {
+        inspect->set_hidden_layers((1u << inspect->layers().size()) - 1);
+        other.load_state(saved);
+        const Run hidden = play(other, before, after);
+        inspect->set_hidden_layers(0);
+        if (hidden.end != first.end || hidden.sounds != first.sounds) {
+            std::printf("  hiding the layers changed the game\n");
+            ok = false;
+        }
+        if (hidden.frames == first.frames) {
+            std::printf("  hiding the layers didn't change the pictures\n");
+            ok = false;
+        }
+    }
 
     // A state cut short, or with a byte of its header changed, doesn't load
     // and leaves the game as it was.

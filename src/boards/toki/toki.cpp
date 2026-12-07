@@ -125,13 +125,14 @@ void Board::run_frame(const Inputs &in) {
     sound_.set_coins(((in.player[0] & kCoin) ? 1u : 0u) | ((in.player[1] & kCoin) ? 2u : 0u));
 
     const Video::State state = {text_vram_.data(), bg_vram_.data(), fg_vram_.data(), sprite_buffer_.data(),
-                                scroll_.data()};
+                                scroll_.data(), hidden_layers_};
     for (int line = 0; line < kLinesPerFrame; ++line) {
         if (line == kVblankLine) {
             sprite_buffer_ = spriteram_;
             std::array<u32, 1024> rgb;
             for (int i = 0; i < 1024; ++i) rgb[i] = gfx::xbgr444(palette_[i]);
-            for (size_t i = 0; i < pens_.size(); ++i) frame_[i] = rgb[pens_[i] & 1023];
+            for (size_t i = 0; i < pens_.size(); ++i)
+                frame_[i] = pens_[i] == Video::kBlack ? 0xff000000u : rgb[pens_[i] & 1023];
             main_.set_irq_level(1);
         }
         ++lines_;
@@ -283,6 +284,8 @@ void Board::set_cell(int layer, int col, int row, const Cell &c) {
     auto &vram = layer == 0 ? bg_vram_ : layer == 1 ? fg_vram_ : text_vram_;
     vram[static_cast<size_t>(at)] = static_cast<u16>(((c.colour & 15) << 12) | (c.code & 0xfff));
 }
+
+std::vector<std::string> Board::layers() const { return {"Background", "Foreground", "Sprites", "Text"}; }
 
 std::vector<SpriteInfo> Board::sprites() const {
     std::vector<SpriteInfo> out;

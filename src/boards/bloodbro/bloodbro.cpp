@@ -130,8 +130,11 @@ void Board::run_frame(const Inputs &in) {
     constexpr s64 kLineDen = 5939 * kLinesPerFrame;
     for (int line = 0; line < kLinesPerFrame; ++line) {
         if (line == kVblankLine) {
+            // The editor's hidden layers on top of the CRTC's own.
+            const u16 hidden = static_cast<u16>(((hidden_layers_ & 1) ? 0x01 : 0) | ((hidden_layers_ & 2) ? 0x02 : 0) |
+                                                ((hidden_layers_ & 4) ? 0x10 : 0) | ((hidden_layers_ & 8) ? 0x08 : 0));
             const Video::State state = {&ram_[kBgVram],    &ram_[kFgVram],  &ram_[kTextVram],
-                                        &ram_[kSpriteRam], &ram_[kPalette], crtc_[kCrtcLayerDisable],
+                                        &ram_[kSpriteRam], &ram_[kPalette], static_cast<u16>(crtc_[kCrtcLayerDisable] | hidden),
                                         &crtc_[kCrtcScroll]};
             video_.render(state, frame_.data());
             main_.set_irq_level(4);
@@ -275,6 +278,8 @@ void Board::set_cell(int layer, int col, int row, const Cell &c) {
     const int at = layer_word(layer, col, row);
     if (at >= 0) ram_[static_cast<size_t>(at)] = static_cast<u16>(((c.colour & 15) << 12) | (c.code & 0xfff));
 }
+
+std::vector<std::string> Board::layers() const { return {"Background", "Foreground", "Sprites", "Text"}; }
 
 std::vector<SpriteInfo> Board::sprites() const {
     std::vector<SpriteInfo> out;

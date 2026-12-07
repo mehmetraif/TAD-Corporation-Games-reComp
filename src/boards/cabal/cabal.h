@@ -46,6 +46,7 @@ public:
         const u16 *spriteram;  // 256 entries of 4 words
         const u16 *palette;    // 1024 entries, xBGR 4:4:4
         bool flip;
+        u32 hidden = 0;        // the editor's hidden layers: bit 0 background, 1 sprites, 2 text
     };
     // Draws the visible picture: kWidth x kHeight XRGB8888 pixels.
     void render(const State &state, u32 *out) const;
@@ -82,6 +83,8 @@ public:
     Cell cell(int layer, int col, int row) const override;
     void set_cell(int layer, int col, int row, const Cell &cell) override;
     std::vector<SpriteInfo> sprites() const override;
+    std::vector<std::string> layers() const override;
+    void set_hidden_layers(u32 mask) override { hidden_layers_ = mask; }
     bool uses_trackball() const override { return trackball_; }
 
     static constexpr u32 kMainClock = 10'000'000;   // 20 MHz / 2
@@ -163,6 +166,7 @@ private:
     u16 counter_x_[2] = {}, counter_y_[2] = {};
     bool counter_reset_[2] = {};
 
+    u32 hidden_layers_ = 0;  // the editor's: bit n hides layer n
     std::vector<u32> frame_;
     std::vector<s16> audio_;
 };

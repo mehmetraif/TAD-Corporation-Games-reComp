@@ -64,6 +64,12 @@ public:
     virtual void set_cell(int layer, int col, int row, const Cell &cell) = 0;
 
     virtual std::vector<SpriteInfo> sprites() const = 0;
+
+    // The layers the picture is drawn from, back to front, and the ones the
+    // editor hides (bit n: layer n). Only the picture changes: the game runs
+    // the same. Hidden layers show from the next frame drawn.
+    virtual std::vector<std::string> layers() const { return {}; }
+    virtual void set_hidden_layers(u32 mask) { (void)mask; }
 };
 
 }  // namespace tad

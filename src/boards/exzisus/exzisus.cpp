@@ -192,7 +192,7 @@ void Board::run_frame(const Inputs &in) {
     z80::Cpu *cpus[3] = {&cpu_a_, &cpu_b_, &cpu_c_};
     for (int line = 0; line < kLinesPerFrame; ++line) {
         if (line == kVblankLine) {
-            video_.render(vcu_, flip_, frame_.data());
+            video_.render(vcu_, flip_, hidden_layers_, frame_.data());
             for (z80::Cpu *c : cpus) c->set_irq_line(true);
         }
         ++lines_;
@@ -339,6 +339,8 @@ void Board::set_cell(int layer, int col, int row, const Cell &c) {
     vcu_[layer][static_cast<size_t>(at)] = static_cast<u8>(v);
     vcu_[layer][static_cast<size_t>(at) + 1] = static_cast<u8>(v >> 8);
 }
+
+std::vector<std::string> Board::layers() const { return {"VCU 0 tilemap", "VCU 0 sprites", "VCU 1 tilemap", "VCU 1 sprites"}; }
 
 std::vector<SpriteInfo> Board::sprites() const {
     std::vector<SpriteInfo> out;

@@ -309,7 +309,7 @@ void Board::run_frame(const Inputs &in) {
     constexpr s64 kLineDen = 5960 * kLinesPerFrame;
     for (int line = 0; line < kLinesPerFrame; ++line) {
         if (line == kVblankLine) {
-            video_.render({text_vram_.data(), bg_vram_.data(), ram_.data() + 0x1c00, palette_.data(), flip_},
+            video_.render({text_vram_.data(), bg_vram_.data(), ram_.data() + 0x1c00, palette_.data(), flip_, hidden_layers_},
                           frame_.data());
             irq1_ = true;
             main_.set_irq_level(1);
@@ -466,6 +466,8 @@ void Board::set_cell(int layer, int col, int row, const Cell &c) {
     else if (layer == kLayerText && col >= 0 && col < 32 && row >= 0 && row < 32)
         text_vram_[row * 32 + col] = static_cast<u16>(((c.colour & 63) << 10) | (c.code & 0x3ff));
 }
+
+std::vector<std::string> Board::layers() const { return {"Background", "Sprites", "Text"}; }
 
 std::vector<SpriteInfo> Board::sprites() const {
     std::vector<SpriteInfo> out;

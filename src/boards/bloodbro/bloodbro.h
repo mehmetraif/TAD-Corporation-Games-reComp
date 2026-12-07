@@ -77,6 +77,8 @@ public:
     Cell cell(int layer, int col, int row) const override;
     void set_cell(int layer, int col, int row, const Cell &cell) override;
     std::vector<SpriteInfo> sprites() const override;
+    std::vector<std::string> layers() const override;
+    void set_hidden_layers(u32 mask) override { hidden_layers_ = mask; }
 
     static constexpr u32 kMainClock = 10'000'000;   // 20 MHz / 2
     static constexpr u32 kSoundClock = 3'579'545;   // 7.15909 MHz / 2: Z80, YM3812
@@ -124,6 +126,7 @@ private:
     u32 dips_ = 0xffff;
     Inputs in_{};
 
+    u32 hidden_layers_ = 0;  // the editor's: bit n hides layer n
     std::vector<u32> frame_;
 };
 

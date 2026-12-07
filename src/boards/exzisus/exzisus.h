@@ -36,7 +36,9 @@ public:
     void decode(std::span<const u8> gfx0, std::span<const u8> gfx1, std::span<const u8> proms);
     const std::array<u32, 1024> &palette() const { return palette_; }
     // Draws both chips' objects (chip 0 first) over pen 1023.
-    void render(const std::array<u8, 0x2000> *vcu, bool flip, u32 *out) const;
+    // hidden: the editor's hidden layers, bit 2j VCU j's tilemap columns,
+    // bit 2j+1 its sprites.
+    void render(const std::array<u8, 0x2000> *vcu, bool flip, u32 hidden, u32 *out) const;
 
     // The tile banks this video decodes, for the editors.
     std::vector<GfxBank> banks() const;
@@ -72,6 +74,8 @@ public:
     Cell cell(int layer, int col, int row) const override;
     void set_cell(int layer, int col, int row, const Cell &cell) override;
     std::vector<SpriteInfo> sprites() const override;
+    std::vector<std::string> layers() const override;
+    void set_hidden_layers(u32 mask) override { hidden_layers_ = mask; }
 
     static constexpr u32 kCpuClock = 6'000'000;    // A, B, C (unconfirmed)
     static constexpr u32 kSoundClock = 4'000'000;  // sound Z80 and YM2151 (unconfirmed)
@@ -134,6 +138,7 @@ private:
     u32 dips_ = 0xfffe;  // DSW A low byte, DSW B high byte
     Inputs in_{};
 
+    u32 hidden_layers_ = 0;  // the editor's: bit n hides layer n
     std::vector<u32> frame_;
     std::vector<s16> audio_;
 };
