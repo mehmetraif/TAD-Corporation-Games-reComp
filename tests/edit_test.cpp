@@ -7,13 +7,17 @@
 // (inverted ones too, and in a zip), PNG pictures in and out, and pictures
 // of blocks, sheets, sprites and the palette written back (the palette into
 // the ROMs: a table the demo set's program copies, an instruction, PROMs).
+#include <chrono>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <thread>
 
+#include "editor/catalog.h"
 #include "editor/document.h"
 #include "editor/picture.h"
+#include "frontend/agent.h"
 #include "frontend/png.h"
 #include "romset/crc32.h"
 #include "romset/patch.h"
@@ -465,6 +469,72 @@ void png(const fs::path &tmp) {
 
 }  // namespace
 
+// The database: how what's seen sorts into kinds, the levels scenes group
+// into, Blood Bros.' tables, and a scan of sets it can't play.
+void catalog(const fs::path &sets) {
+    std::printf("catalog\n");
+    using K = editor::CatalogEntry::Kind;
+    using H = CatalogTable::Holds;
+    auto kind = [](H holds, int hits, int points, int half_w, int half_h) {
+        CatalogTable t;
+        t.holds = holds;
+        editor::CatalogEntry e;
+        e.hits = hits;
+        e.points = points;
+        e.half_w = half_w;
+        e.half_h = half_h;
+        return editor::kind_of(t, e);
+    };
+    check(kind(H::Enemies, 1, 100, 10, 24) == K::Enemy, "hits and points: an enemy");
+    check(kind(H::Enemies, 99, 100, 24, 24) == K::Npc && kind(H::Enemies, 0, 0, 12, 22) == K::Npc &&
+              kind(H::Enemies, 16, 0, 16, 16) == K::Npc,
+          "99 hits and more, none, or no points: a person or an animal");
+    check(kind(H::Enemies, 0, 0, 0, 0) == K::Effect, "no box: an effect");
+    check(kind(H::Shots, -1, 0, 0, 0) == K::Weapon && kind(H::Thrown, -1, 200, 0, 0) == K::Weapon,
+          "shots, and what is fired and thrown: weapons");
+    check(kind(H::Falling, -1, 0, 0, 0) == K::Item, "what falls: an item");
+    check(editor::stage_of("2-3") == "2" && editor::stage_of("ending") == "ending", "scenes group by their stage");
+
+    frontend::Session s;
+    if (!open(sets / "bloodbro", s)) return check(false, "set opens");
+    const std::vector<CatalogTable> tables = s.game->inspect()->catalog_tables();
+    bool apart = tables.size() == 5 && tables[0].holds == H::Enemies;
+    for (size_t a = 0; a < tables.size(); ++a)
+        for (size_t b = a + 1; b < tables.size(); ++b) {
+            const u32 a_end = tables[a].base + tables[a].stride * static_cast<u32>(tables[a].count);
+            const u32 b_end = tables[b].base + tables[b].stride * static_cast<u32>(tables[b].count);
+            apart = apart && (a_end <= tables[b].base || b_end <= tables[a].base);
+        }
+    check(apart, "Blood Bros.: five tables, the enemies first, none over another");
+
+    auto scan_error = [](const romset::LoadedSet &set) {
+        editor::CatalogScan scan(set);
+        while (!scan.finished()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        return scan.error();
+    };
+    check(scan_error(s.set) == "no scenes found in the program", "a Blood Bros. program with no scenes: none to play");
+    frontend::Session c;
+    if (!open(sets / "cabal", c)) return check(false, "set opens");
+    check(scan_error(c.set) == "the database knows only Blood Bros. for now", "Cabal: no tables to watch");
+}
+
+// Blood Bros.' aids for the agent, and pokes into its work RAM.
+void aids(const fs::path &sets) {
+    std::printf("aids\n");
+    frontend::Session s;
+    if (!open(sets / "bloodbro", s)) return check(false, "set opens");
+    Inspect &ins = *s.game->inspect();
+    check(frontend::Agent(*s.game).usable(), "Blood Bros.: the agent can play");
+    const PlayAids aids = ins.play_aids();
+    check(aids.lives == 0x8086c && aids.aim_x == 0x80898 && aids.aim_y == 0x8089c && aids.bomb == kButton3 &&
+              aids.no_kill == 99,
+          "Blood Bros.: player 1's lives and crosshair, dynamite, what can't be killed");
+    const RamView r = ins.work_ram();
+    check(ins.poke(0x8086c, 7) && ins.poke(0x8086d, 9) && r.byte(0x8086c) == 7 && r.byte(0x8086d) == 9,
+          "poke: a byte of a word, either half");
+    check(!ins.poke(0x7ffff, 1) && !ins.poke(0x80000 + 2 * static_cast<u32>(r.words.size()), 1), "poke: only work RAM");
+}
+
 int main(int argc, char **argv) {
     if (argc != 2) {
         std::printf("usage: %s <folder of synthetic sets>\n", argv[0]);
@@ -480,6 +550,8 @@ int main(int argc, char **argv) {
     png(tmp);
     pictures(sets);
     palettes(sets, tmp);
+    catalog(sets);
+    aids(sets);
     std::printf("%s\n", failures ? "FAILED" : "all passed");
     return failures ? 1 : 0;
 }

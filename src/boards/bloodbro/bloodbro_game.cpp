@@ -331,6 +331,7 @@ GameState game_state(const RamView &ram, const std::vector<SceneInfo> &scenes) {
                    (u32{ram.byte(ram::kScript + 2)} << 8) | ram.byte(ram::kScript + 3);
     }
     if (flags & 0x80) {  // a game
+        g.playing = true;
         g.section = id == 0x55 ? "ending" : in_scene ? scene_name(id) : "game";
     } else if ((flags & 0x07) && ram.byte(ram::kAttractScreen) == 1) {
         g.section = in_scene ? "demo " + scene_name(id) : "demo";

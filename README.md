@@ -108,6 +108,14 @@ These are the sections OSD/OS writes.
     --screenshot cabal.png --wav cabal.wav
 ```
 
+On Blood Bros., `--agent` lets a player of its own play player 1 through
+to the ending (enemies die of one hit, its lives are kept), and `--scene`
+begins games at a scene:
+
+```sh
+./tadrecomp-headless --roms bloodbro.zip --agent --scene 5-4 --frames 30000 --screenshot end.png
+```
+
 ### Recompiling your dump's 68000 program
 
 ```sh
@@ -137,6 +145,7 @@ The programs then say `68000: native code generated from …` at start; `--inter
 | Tilemaps | the tilemaps in video RAM, to pick tiles from or paint (not saved yet) |
 | Sprites | the sprite list; a character's sprites as one PNG, out and in |
 | Palette | the palette as the game has it; out as PNG or GIMP palette, and back into the ROMs |
+| Database | Blood Bros.: the enemies, people and animals, items, weapons and objects of each level, moving as in the game |
 
 Stage layouts can't be saved yet: they come from level data in the program ROMs, and finding it is the next step. The pictures show a demo set drawn for this project (`tests/editor_demo_set.cpp`) running on the Blood Bros. board, not the games' own graphics. More in [docs/editor.md](docs/editor.md).
 

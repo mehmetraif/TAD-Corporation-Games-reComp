@@ -38,6 +38,10 @@ public:
     const Inspect &inspect() const { return *inspect_; }
     const std::vector<GfxBank> &banks() const { return banks_; }
     const romset::SetDef &set() const { return *session_.set.def; }
+    // The ROMs as they are now, with the edits.
+    const romset::LoadedSet &loaded_set() const { return session_.set; }
+    // Counts every change to the ROMs (edits, undo, redo).
+    u64 revision() const { return revision_; }
     // The tile size of a bank.
     int tile_w(int bank) const { return banks_[bank].layout.width; }
     int tile_h(int bank) const { return banks_[bank].layout.height; }
@@ -131,6 +135,7 @@ private:
     bool bytes_changed_ = false;
     std::string mod_name_, mod_version_;
     bool mod_changed_ = false;  // since the last save
+    u64 revision_ = 0;
 };
 
 }  // namespace tad::editor

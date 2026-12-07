@@ -74,13 +74,14 @@ target_include_directories(tadcore PUBLIC src)
 target_link_libraries(tadcore PUBLIC ymfm)
 
 # --- frontend pieces shared by the programs: options, settings, PNG --------
-add_library(tadfrontend STATIC src/frontend/options.cpp src/frontend/png.cpp)
+add_library(tadfrontend STATIC src/frontend/agent.cpp src/frontend/options.cpp src/frontend/png.cpp)
 target_link_libraries(tadfrontend PUBLIC tadcore)
 target_compile_definitions(tadfrontend PUBLIC TADRECOMP_VERSION="${PROJECT_VERSION}")
 
 # --- editor model (no UI): tile edits, undo, patches ------------------------
-add_library(tadeditcore STATIC src/editor/document.cpp src/editor/picture.cpp src/editor/scene_trace.cpp src/editor/timeline.cpp)
-target_link_libraries(tadeditcore PUBLIC tadfrontend)
+add_library(tadeditcore STATIC src/editor/catalog.cpp src/editor/document.cpp src/editor/picture.cpp src/editor/scene_trace.cpp src/editor/timeline.cpp)
+find_package(Threads REQUIRED)  # the database plays its scenes on a thread
+target_link_libraries(tadeditcore PUBLIC tadfrontend Threads::Threads)
 
 # --- the 68000 recompiler: C++ from the program in a dump -------------------
 add_library(tadrecompgen STATIC src/recomp/m68k_gen.cpp)
@@ -310,6 +311,12 @@ if(TADRECOMP_TESTS)
   target_link_libraries(state_test PRIVATE tadfrontend)
   add_test(NAME save_states COMMAND state_test ${CMAKE_CURRENT_BINARY_DIR}/synthetic)
   set_tests_properties(save_states PROPERTIES FIXTURES_REQUIRED "cabal_set;toki_set;bloodbro_set;exzisus_set")
+
+  # The agent that plays (--agent, the editor's database) and its aids.
+  add_executable(agent_test tests/agent_test.cpp)
+  target_link_libraries(agent_test PRIVATE tadfrontend)
+  target_include_directories(agent_test PRIVATE tests)
+  add_test(NAME agent COMMAND agent_test)
 
   # The editor's timeline: going to frames by snapshots, edited inputs.
   add_executable(timeline_test tests/timeline_test.cpp)

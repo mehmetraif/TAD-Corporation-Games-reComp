@@ -6,6 +6,7 @@
 #include <string>
 
 #include "boards/games.h"
+#include "frontend/agent.h"
 #include "frontend/controls.h"
 #include "frontend/options.h"
 #include "frontend/png.h"
@@ -59,9 +60,30 @@ int main(int argc, char **argv) {
     Ini ini;
     if (!o.settings.empty() && ini.load(o.settings)) apply_dips(game, ini);
 
+    Inspect *ins = game.inspect();
+    if (!o.scene.empty()) {
+        static const std::vector<SceneInfo> none;
+        const std::vector<SceneInfo> &scenes = ins ? ins->scenes() : none;
+        int found = -1;
+        for (size_t i = 0; i < scenes.size(); ++i)
+            if (scenes[i].name == o.scene) found = static_cast<int>(i);
+        if (found < 0) {
+            std::fprintf(stderr, "--scene: %s has no scene %s\n", session.set.def->name, o.scene.c_str());
+            return 2;
+        }
+        ins->set_start_scene(found);
+        game.reset();
+    }
+    Agent agent(game);
+    if (o.agent && !agent.usable()) {
+        std::fprintf(stderr, "--agent: it can't play %s\n", session.set.def->name);
+        return 2;
+    }
+    int ending = -1;
+
     std::vector<s16> sound;
     for (int f = 0; f < o.frames; ++f) {
-        Inputs in;
+        Inputs in = o.agent ? agent.inputs() : Inputs{};
         for (const auto &[frame, controls] : o.presses) {
             if (f < frame || f >= frame + 6) continue;
             size_t start = 0;
@@ -73,6 +95,10 @@ int main(int argc, char **argv) {
             }
         }
         game.run_frame(in);
+        if (o.agent) {
+            agent.after_frame();
+            if (agent.ended() && ending < 0) ending = f;
+        }
         const auto &a = game.audio();
         if (!o.wav.empty()) sound.insert(sound.end(), a.begin(), a.end());
     }
@@ -83,6 +109,10 @@ int main(int argc, char **argv) {
         romset::crc32({reinterpret_cast<const u8 *>(px), static_cast<size_t>(v.width) * v.height * sizeof(u32)});
     std::printf("frames %d, last frame crc32 %08x, %zu sound samples in the last frame at %d Hz\n", o.frames,
                 frame_crc, game.audio().size(), game.audio_rate());
+    if (o.agent) {
+        if (ending >= 0) std::printf("agent: the ending came at frame %d\n", ending);
+        else std::printf("agent: no ending yet\n");
+    }
     if (!o.screenshot.empty()) {
         if (!write_png(o.screenshot, v.width, v.height, px)) {
             std::fprintf(stderr, "couldn't write %s\n", o.screenshot.string().c_str());

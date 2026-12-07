@@ -38,6 +38,8 @@ struct Options {
     std::filesystem::path screenshot;
     std::filesystem::path wav;
     std::vector<std::pair<int, std::string>> presses;  // --press FRAME:CONTROL[,CONTROL]
+    bool agent = false;   // --agent: a player of its own plays player 1 (frontend/agent.h)
+    std::string scene;    // --scene: games begin at this scene ("5-4"), where the board knows them
 
     std::string feature(const std::string &name, const std::string &fallback = "") const;
 };

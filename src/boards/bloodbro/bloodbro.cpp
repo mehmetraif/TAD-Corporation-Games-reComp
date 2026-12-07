@@ -385,6 +385,14 @@ void Board::set_cell(int layer, int col, int row, const Cell &c) {
 
 RamView Board::work_ram() const { return {0x80000, std::span<const u16>(ram_.data(), kSpriteRam)}; }
 
+bool Board::poke(u32 address, u8 value) {
+    const u32 i = (address - 0x80000) >> 1;
+    if (address < 0x80000 || i >= kSpriteRam) return false;
+    u16 &w = ram_[i];
+    w = address & 1 ? static_cast<u16>((w & 0xff00) | value) : static_cast<u16>((w & 0x00ff) | value << 8);
+    return true;
+}
+
 std::vector<std::string> Board::layers() const { return {"Background", "Foreground", "Sprites", "Text"}; }
 
 std::vector<SpriteInfo> Board::sprites() const {
@@ -418,6 +426,49 @@ std::vector<SlotTable> Board::slot_tables() const {
     // +30: the move, the first read from its moves.
     return {{"Enemies", ram::kEnemySlots, ram::kSlotSize, ram::kEnemyCount, 0x30}};
 }
+
+// The tables of things that move, all of 0x60-byte slots laid out alike
+// (the draw routine reads them all the same way). Enemies: 818a0. What
+// enemies fire or throw: 800a0, run by the handler table at 18814 (an
+// enemy's shot comes in at 18880, as type 4); a type 4 that reaches the
+// players' line hits them (17204). The players' shots: 808e0 and 80fa0,
+// whose +4c the hit routines (5f2e, 5fbe) take off what they hit. What
+// falls (815a0, run at 15022): it drops until its y passes +38.
+std::vector<CatalogTable> Board::catalog_tables() const {
+    using H = CatalogTable::Holds;
+    auto table = [](const char *name, H holds, u32 base, int count) {
+        CatalogTable t;
+        t.name = name;
+        t.holds = holds;
+        t.base = base;
+        t.stride = ram::kSlotSize;
+        t.count = count;
+        t.frame = 0x08;
+        t.attr = 0x06;
+        t.x = 0x18;
+        t.y = 0x1c;
+        return t;
+    };
+    CatalogTable enemies = table("Enemies", H::Enemies, ram::kEnemySlots, ram::kEnemyCount);
+    enemies.hits = 0x4c;
+    enemies.points = 0x40;
+    enemies.half_w = 0x48;
+    enemies.half_h = 0x4a;
+    enemies.box_dy = 0x46;
+    enemies.origin = 0x34;
+    CatalogTable thrown = table("Fired and thrown", H::Thrown, 0x800a0, 20);
+    thrown.points = 0x40;
+    CatalogTable p1 = table("Player 1's shots", H::Shots, 0x808e0, 16), p2 = table("Player 2's shots", H::Shots, 0x80fa0, 16);
+    p1.damage = p2.damage = 0x4c;
+    p2.player = 1;
+    return {enemies, thrown, p1, p2, table("Falling", H::Falling, 0x815a0, 8)};
+}
+
+// Player 1 (at 80820): its lives at +4c, its crosshair at +78 and +7c, as
+// the enemies' positions are (the picture's y is 16 less). Dynamite is the
+// third button. What can't be killed has 99 hits (the hit code at 5f36
+// takes a shot's damage off, and at 0 or less the thing is hit for good).
+PlayAids Board::play_aids() const { return {0x8086c, 0x80898, 0x8089c, kScreenDy, kButton3, 99}; }
 
 SlotField Board::slot_field(int table, int offset) const { return table == 0 ? enemy_field(offset) : SlotField{}; }
 
