@@ -1,18 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "romset/patch.h"
 
+#include <algorithm>
 #include <cstring>
 #include <fstream>
 #include <iterator>
 
 #include "romset/crc32.h"
+#include "romset/zip.h"
 
 namespace tad::romset {
 
 namespace {
 
 constexpr char kMagic[8] = {'T', 'A', 'D', 'P', 'A', 'T', 'C', 'H'};
-constexpr u32 kVersion = 1;
+constexpr u32 kVersion = 2;  // reads 1 too
 constexpr u32 kMaxName = 255;
 
 void put32(std::vector<u8> &out, u32 v) {
@@ -87,6 +89,8 @@ bool save_patch(const Patch &patch, const std::filesystem::path &path, std::stri
     std::vector<u8> out(std::begin(kMagic), std::end(kMagic));
     put32(out, kVersion);
     put_string(out, patch.set);
+    put_string(out, patch.name);
+    put_string(out, patch.version);
     put32(out, static_cast<u32>(patch.regions.size()));
     for (const RegionPatch &rp : patch.regions) {
         put_string(out, rp.region);
@@ -140,12 +144,17 @@ bool load_patch(const std::filesystem::path &path, Patch &patch, std::string &er
     }
     const std::vector<u8> content(data.begin(), data.begin() + static_cast<std::ptrdiff_t>(body));
     Reader r{content, sizeof kMagic};
-    if (r.u32le() != kVersion) {
+    const u32 version = r.u32le();
+    if (version < 1 || version > kVersion) {
         error = path.string() + " is from a newer version of TAD reComp";
         return false;
     }
     Patch p;
     p.set = r.string();
+    if (version >= 2) {
+        p.name = r.string();
+        p.version = r.string();
+    }
     const u32 regions = r.u32le();
     for (u32 i = 0; r.ok && i < regions; ++i) {
         RegionPatch rp;
@@ -196,6 +205,17 @@ bool apply_patch(LoadedSet &set, const Patch &patch, std::string &error) {
     return true;
 }
 
+std::vector<u8> rom_file(const LoadedSet &set, const Rom &rom) {
+    const std::span<const u8> region = set.region(rom.region);
+    const u32 step = rom.load == Load::Interleave16 ? 2 : 1;
+    std::vector<u8> data(rom.size, 0xff);
+    for (u32 i = 0; i < rom.size; ++i) {
+        const u64 at = rom.offset + static_cast<u64>(i) * step;
+        if (at < region.size()) data[i] = region[at];
+    }
+    return data;
+}
+
 bool write_rom_files(const LoadedSet &set, const std::filesystem::path &dir, std::string &error) {
     if (!set.def) {
         error = "no set loaded";
@@ -204,13 +224,7 @@ bool write_rom_files(const LoadedSet &set, const std::filesystem::path &dir, std
     std::error_code ec;
     std::filesystem::create_directories(dir, ec);
     for (const Rom &rom : set.def->roms) {
-        const std::span<const u8> region = set.region(rom.region);
-        const u32 step = rom.load == Load::Interleave16 ? 2 : 1;
-        std::vector<u8> data(rom.size, 0xff);
-        for (u32 i = 0; i < rom.size; ++i) {
-            const u64 at = rom.offset + static_cast<u64>(i) * step;
-            if (at < region.size()) data[i] = region[at];
-        }
+        const std::vector<u8> data = rom_file(set, rom);
         const std::filesystem::path p = dir / rom.name;
         std::ofstream f(p, std::ios::binary | std::ios::trunc);
         f.write(reinterpret_cast<const char *>(data.data()), static_cast<std::streamsize>(data.size()));
@@ -220,6 +234,22 @@ bool write_rom_files(const LoadedSet &set, const std::filesystem::path &dir, std
         }
     }
     return true;
+}
+
+bool write_rom_zip(const LoadedSet &set, const std::filesystem::path &path, const std::string &comment,
+                   std::string &error) {
+    if (!set.def) {
+        error = "no set loaded";
+        return false;
+    }
+    std::vector<ZipFile> files;
+    for (const Rom &rom : set.def->roms) {
+        std::vector<u8> data = rom_file(set, rom);
+        // An optional file the dump didn't have reads as zeros: left out.
+        if (rom.optional && std::all_of(data.begin(), data.end(), [](u8 b) { return b == 0; })) continue;
+        files.push_back({rom.name, std::move(data)});
+    }
+    return write_zip(path, files, comment, error);
 }
 
 }  // namespace tad::romset

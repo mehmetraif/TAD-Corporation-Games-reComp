@@ -16,6 +16,12 @@ thirdparty/ymfm: ymfm, Copyright (c) 2021 Aaron Giles, BSD-3-Clause
 Dear ImGui, Copyright (c) 2014-2026 Omar Cornut, MIT license: the editor's
   user interface (tadedit). Fetched when building; not in this repository.
 
+Droid Sans, Digitized data copyright (c) 2007 Google Corporation, Apache
+  License 2.0 (http://www.apache.org/licenses/LICENSE-2.0): the letters
+  tadedit's default font lacks (Turkish and the rest of Latin Extended-A).
+  Built into tadedit from Dear ImGui's misc/fonts/DroidSans.ttf; not in this
+  repository.
+
 Hardware documentation
 ----------------------
 

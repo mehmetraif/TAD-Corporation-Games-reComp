@@ -2,6 +2,7 @@
 #include "boards/games.h"
 
 #include <algorithm>
+#include <string>
 #include <unordered_set>
 
 #include "boards/bloodbro/bloodbro.h"
@@ -65,7 +66,10 @@ const romset::SetDef *identify_set(const std::filesystem::path &roms, std::strin
     const romset::SetDef *named = nullptr;
     std::filesystem::path p = roms;
     if (!p.has_filename()) p = p.parent_path();
-    named = find_set(p.stem().string());
+    const std::string stem = p.stem().string();
+    named = find_set(stem);
+    // tadedit's Save as ROM names a zip <set>-<mod>-<version>.zip.
+    if (!named && stem.find('-') != std::string::npos) named = find_set(stem.substr(0, stem.find('-')));
     std::error_code ec;
     if (!named && std::filesystem::is_directory(roms, ec)) {
         for (const romset::SetDef *s : kSets) {

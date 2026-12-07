@@ -12,6 +12,14 @@ namespace tad::romset {
 namespace {
 u16 le16(const u8 *p) { return static_cast<u16>(p[0] | (p[1] << 8)); }
 u32 le32(const u8 *p) { return p[0] | (p[1] << 8) | (p[2] << 16) | (static_cast<u32>(p[3]) << 24); }
+void put16(std::vector<u8> &out, u32 v) {
+    out.push_back(static_cast<u8>(v));
+    out.push_back(static_cast<u8>(v >> 8));
+}
+void put32(std::vector<u8> &out, u32 v) {
+    put16(out, v & 0xffff);
+    put16(out, v >> 16);
+}
 }  // namespace
 
 bool ZipArchive::open(const std::filesystem::path &path, std::string &error) {
@@ -101,6 +109,87 @@ std::optional<std::vector<u8>> ZipArchive::read(const Entry &e, std::string &err
         return std::nullopt;
     }
     return out;
+}
+
+bool write_zip(const std::filesystem::path &path, const std::vector<ZipFile> &files, const std::string &comment,
+               std::string &error) {
+    if (files.size() >= 0xffff || comment.size() > 0xffff) {
+        error = "too many files or too long a comment for a zip";
+        return false;
+    }
+    constexpr u32 kDate = (0 << 9) | (1 << 5) | 1;  // 1980-01-01, 00:00
+    std::vector<u8> out, dir;
+    for (const ZipFile &f : files) {
+        if (f.name.empty() || f.name.size() > 0xffff || out.size() + f.data.size() + 30 + f.name.size() >= 0xffffffffu) {
+            error = f.name + ": can't be put in a zip";
+            return false;
+        }
+        const u32 crc = crc32(f.data), size = static_cast<u32>(f.data.size()), at = static_cast<u32>(out.size());
+        // Local header: version 1.0, no flags, stored.
+        put32(out, 0x04034b50);
+        put16(out, 10);
+        put16(out, 0);
+        put16(out, 0);
+        put16(out, 0);
+        put16(out, kDate);
+        put32(out, crc);
+        put32(out, size);
+        put32(out, size);
+        put16(out, static_cast<u32>(f.name.size()));
+        put16(out, 0);
+        out.insert(out.end(), f.name.begin(), f.name.end());
+        out.insert(out.end(), f.data.begin(), f.data.end());
+        // Its central directory entry, made by version 2.0.
+        put32(dir, 0x02014b50);
+        put16(dir, 20);
+        put16(dir, 10);
+        put16(dir, 0);
+        put16(dir, 0);
+        put16(dir, 0);
+        put16(dir, kDate);
+        put32(dir, crc);
+        put32(dir, size);
+        put32(dir, size);
+        put16(dir, static_cast<u32>(f.name.size()));
+        put16(dir, 0);  // extra
+        put16(dir, 0);  // comment
+        put16(dir, 0);  // disk
+        put16(dir, 0);  // internal attributes
+        put32(dir, 0);  // external attributes
+        put32(dir, at);
+        dir.insert(dir.end(), f.name.begin(), f.name.end());
+    }
+    const u32 dir_at = static_cast<u32>(out.size());
+    out.insert(out.end(), dir.begin(), dir.end());
+    put32(out, 0x06054b50);
+    put16(out, 0);
+    put16(out, 0);
+    put16(out, static_cast<u32>(files.size()));
+    put16(out, static_cast<u32>(files.size()));
+    put32(out, static_cast<u32>(dir.size()));
+    put32(out, dir_at);
+    put16(out, static_cast<u32>(comment.size()));
+    out.insert(out.end(), comment.begin(), comment.end());
+
+    // Written beside it first, so a failed write leaves the old file whole.
+    std::filesystem::path tmp = path;
+    tmp += ".tmp";
+    {
+        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+        f.write(reinterpret_cast<const char *>(out.data()), static_cast<std::streamsize>(out.size()));
+        if (!f) {
+            error = "couldn't write " + tmp.string();
+            return false;
+        }
+    }
+    std::error_code ec;
+    std::filesystem::rename(tmp, path, ec);
+    if (ec) {
+        error = "couldn't write " + path.string() + ": " + ec.message();
+        std::filesystem::remove(tmp, ec);
+        return false;
+    }
+    return true;
 }
 
 }  // namespace tad::romset

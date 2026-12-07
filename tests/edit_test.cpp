@@ -3,8 +3,8 @@
 // (argument: the folder holding cabal/, toki/, bloodbro/ and exzisus/):
 // every board's tile banks, tilemaps and sprites as the editor sees them,
 // tile edits with undo, program ROM bytes, patches saved, loaded and applied
-// at start, ROM files written back out (inverted ones too), and PNG pictures
-// in and out.
+// at start (with the mod's name and version), ROM files written back out
+// (inverted ones too, and in a zip), and PNG pictures in and out.
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -181,6 +181,55 @@ void bloodbro(const fs::path &roms, const fs::path &tmp) {
         check(pixel(*files.game, 35, 18) != 0x0000ff, "and play with the edit");
     } else {
         check(false, "the written files load");
+    }
+
+    // The mod's name and version: in the patch, the file names and the zip.
+    check(doc.mod_file_stem() == "bloodbro", "no name: the set's file names");
+    doc.set_mod("Test Mod", "1.0");
+    check(doc.modified(), "naming the mod is an edit to save");
+    check(doc.mod_file_stem() == "bloodbro-Test_Mod-1.0", "the file names end with the name and version");
+    check(doc.mod_file_stem("Kanl\xc4\xb1 Karde\xc5\x9fler", "2/\xc3\xa9") == "bloodbro-Kanli_Kardesler-2__",
+          "letters a file name can't hold everywhere are made plain or '_'");
+    check(doc.save_patch(file, error) && !doc.modified(), "saved with the patch");
+    romset::Patch named;
+    check(romset::load_patch(file, named, error) && named.name == "Test Mod" && named.version == "1.0",
+          "the patch keeps the name and version");
+    {
+        frontend::Session again;
+        if (open(roms, again, {file})) {
+            Document reopened(again);
+            check(reopened.mod_name() == "Test Mod" && reopened.mod_version() == "1.0" && !reopened.modified(),
+                  "and gives them back when loaded with the game");
+        }
+    }
+    {
+        // A patch of the first version (no name) still loads.
+        std::vector<u8> v1 = {'T', 'A', 'D', 'P', 'A', 'T', 'C', 'H', 1, 0, 0, 0, 8, 0};
+        for (char c : std::string("bloodbro")) v1.push_back(static_cast<u8>(c));
+        v1.insert(v1.end(), {0, 0, 0, 0});
+        const u32 crc = romset::crc32(v1);
+        for (int i = 0; i < 4; ++i) v1.push_back(static_cast<u8>(crc >> (8 * i)));
+        const fs::path old = tmp / "v1.tadpatch";
+        std::ofstream(old, std::ios::binary).write(reinterpret_cast<const char *>(v1.data()), static_cast<std::streamsize>(v1.size()));
+        romset::Patch q;
+        check(romset::load_patch(old, q, error) && q.set == "bloodbro" && q.name.empty() && q.regions.empty(),
+              "a patch of version 1 loads, without a name");
+    }
+    const fs::path zip = tmp / (doc.mod_file_stem() + ".zip");
+    check(doc.save_rom_zip(zip, error), "Save as ROM writes the zip");
+    {
+        // Found by the set name it starts with, and played with the edit.
+        frontend::Session zipped;
+        if (open(zip, zipped)) {
+            check(std::string(zipped.set.def->name) == "bloodbro", "the zip is taken for the set it's named after");
+            check(std::equal(zipped.dumped.region("txtiles").begin(), zipped.dumped.region("txtiles").end(),
+                             doc.rom_files().region("txtiles").begin()),
+                  "its files are the edited ROMs");
+            run(*zipped.game, 16);
+            check(pixel(*zipped.game, 35, 18) != 0x0000ff, "and play with the edit");
+        } else {
+            check(false, "the zip loads");
+        }
     }
 }
 

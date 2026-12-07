@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Checks CRC-32, inflate, the zip reader and set loading (with made-up data).
+// Checks CRC-32, inflate, the zip reader and writer, and set loading (with
+// made-up data).
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <string>
 
 #include "romset/crc32.h"
 #include "romset/inflate.h"
+#include "romset/patch.h"
 #include "romset/romset.h"
 #include "romset/zip.h"
 #include "romset_vectors.h"
@@ -93,6 +96,43 @@ int main() {
     fs::remove(loose / "renamed1");
     report = romset::load(set, romset::sources_for(set, loose), loaded);
     CHECK(!report.ok && report.missing.size() == 1 && report.missing[0] == "big.bin");
+
+    // A zip written, then read: its files and its comment.
+    const fs::path written = dir / "written.zip";
+    CHECK(romset::write_zip(written, {{"a.bin", pattern(300)}, {"b.bin", {}}}, "a comment", error));
+    {
+        romset::ZipArchive w;
+        CHECK(w.open(written, error) && w.entries().size() == 2);
+        if (w.entries().size() == 2) {
+            CHECK(w.entries()[0].name == "a.bin" && w.read(w.entries()[0], error) == pattern(300));
+            CHECK(w.entries()[1].name == "b.bin" && w.read(w.entries()[1], error)->empty());
+        }
+        std::ifstream f(written, std::ios::binary);
+        const std::string bytes((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+        CHECK(bytes.size() > 9 && bytes.substr(bytes.size() - 9) == "a comment");
+    }
+    // The same files make the same archive.
+    {
+        const fs::path again = dir / "again.zip";
+        CHECK(romset::write_zip(again, {{"a.bin", pattern(300)}, {"b.bin", {}}}, "a comment", error));
+        std::ifstream f1(written, std::ios::binary), f2(again, std::ios::binary);
+        CHECK(std::string((std::istreambuf_iterator<char>(f1)), std::istreambuf_iterator<char>()) ==
+              std::string((std::istreambuf_iterator<char>(f2)), std::istreambuf_iterator<char>()));
+    }
+
+    // A clone's ROMs, edited, in a zip of their own beside its parent's
+    // dump (testset.zip): its files are taken, not the parent's.
+    static const romset::SetDef clone = {"testclone", "testset", "Test", "2026", "nobody", "none", 0, regions, roms};
+    report = romset::load(set, romset::sources_for(set, zip_path), loaded);
+    loaded.def = &clone;
+    loaded.mutable_region("other")[10] ^= 0xff;
+    const fs::path mod = dir / "testclone-mod-1.0.zip";
+    CHECK(romset::write_rom_zip(loaded, mod, "", error));
+    romset::LoadedSet edited;
+    report = romset::load(clone, romset::sources_for(clone, mod), edited);
+    CHECK(report.ok && report.wrong_crc.size() == 1 && report.wrong_crc[0] == "big.bin");
+    CHECK(edited.region("other").size() == 5000 && edited.region("other")[10] == (pattern(5000)[10] ^ 0xff));
+    CHECK(edited.region("main").size() == 600 && edited.region("main")[598] == p300[299]);
 
     fs::remove_all(dir);
     std::printf(failures ? "romset_test: %d failure(s)\n" : "romset_test: all passed\n", failures);

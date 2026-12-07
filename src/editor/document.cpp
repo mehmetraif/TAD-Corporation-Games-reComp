@@ -2,6 +2,7 @@
 #include "editor/document.h"
 
 #include <algorithm>
+#include <cctype>
 #include <stdexcept>
 
 #include "romset/patch.h"
@@ -18,6 +19,68 @@ Block Block::run(int bank, u32 first, int w, int h, bool columns, u32 colour) {
 Document::Document(frontend::Session &session) : session_(session), inspect_(session.game->inspect()) {
     if (!inspect_) throw std::runtime_error("this board has no editor support");
     banks_ = inspect_->gfx_banks();
+    for (const romset::Patch &p : session_.patches) {
+        if (p.name.empty() && p.version.empty()) continue;
+        mod_name_ = p.name;
+        mod_version_ = p.version;
+    }
+}
+
+void Document::set_mod(const std::string &name, const std::string &version) {
+    if (name == mod_name_ && version == mod_version_) return;
+    mod_name_ = name;
+    mod_version_ = version;
+    mod_changed_ = true;
+}
+
+namespace {
+
+// What of `text` a file name can hold everywhere: letters, digits, '.', '-'
+// and '_' (Turkish letters as their plain ones); the rest is '_'.
+std::string file_name_part(const std::string &text) {
+    static const std::pair<const char *, char> kLetters[] = {
+        {"\xc4\xb1", 'i'}, {"\xc4\xb0", 'I'}, {"\xc5\x9f", 's'}, {"\xc5\x9e", 'S'}, {"\xc4\x9f", 'g'}, {"\xc4\x9e", 'G'},
+        {"\xc3\xbc", 'u'}, {"\xc3\x9c", 'U'}, {"\xc3\xb6", 'o'}, {"\xc3\x96", 'O'}, {"\xc3\xa7", 'c'}, {"\xc3\x87", 'C'}};
+    std::string out;
+    for (size_t i = 0; i < text.size();) {
+        const unsigned char c = static_cast<unsigned char>(text[i]);
+        if (std::isalnum(c) && c < 0x80) {
+            out += static_cast<char>(c);
+            ++i;
+            continue;
+        }
+        if (c == '.' || c == '-' || c == '_') {
+            out += static_cast<char>(c);
+            ++i;
+            continue;
+        }
+        bool letter = false;
+        for (const auto &[utf8, plain] : kLetters)
+            if (text.compare(i, 2, utf8) == 0) {
+                out += plain;
+                i += 2;
+                letter = true;
+                break;
+            }
+        if (letter) continue;
+        // Any other character, as a whole (all its UTF-8 bytes).
+        out += '_';
+        ++i;
+        while (i < text.size() && (static_cast<unsigned char>(text[i]) & 0xc0) == 0x80) ++i;
+    }
+    // No name that starts or ends with dots ("..", "name.").
+    while (!out.empty() && out.front() == '.') out.erase(out.begin());
+    while (!out.empty() && out.back() == '.') out.pop_back();
+    return out;
+}
+
+}  // namespace
+
+std::string Document::mod_file_stem(const std::string &name, const std::string &version) const {
+    std::string stem = set().name;
+    for (const std::string *part : {&name, &version})
+        if (const std::string p = file_name_part(*part); !p.empty()) stem += "-" + p;
+    return stem;
 }
 
 void Document::read_tile(int bank, u32 code, u8 *pens) const {
@@ -189,17 +252,31 @@ romset::LoadedSet Document::rom_files() const {
     return files;
 }
 
-romset::Patch Document::patch() const { return romset::make_patch(session_.dumped, rom_files()); }
+romset::Patch Document::patch() const {
+    romset::Patch p = romset::make_patch(session_.dumped, rom_files());
+    p.name = mod_name_;
+    p.version = mod_version_;
+    return p;
+}
 
 bool Document::save_patch(const std::filesystem::path &path, std::string &error) {
     end_edit();
     if (!romset::save_patch(patch(), path, error)) return false;
     saved_ = static_cast<long>(undo_.size());
+    mod_changed_ = false;
     return true;
 }
 
 bool Document::export_rom_files(const std::filesystem::path &dir, std::string &error) const {
     return romset::write_rom_files(rom_files(), dir, error);
+}
+
+bool Document::save_rom_zip(const std::filesystem::path &path, std::string &error) const {
+    std::string comment = mod_name_.empty() ? std::string("Edits") : mod_name_;
+    if (!mod_version_.empty()) comment += " " + mod_version_;
+    comment += " for " + std::string(set().name) + " (" + set().title +
+               "), written by tadedit. The files hold the edits, so their CRCs aren't the dump's.";
+    return romset::write_rom_zip(rom_files(), path, comment, error);
 }
 
 }  // namespace tad::editor

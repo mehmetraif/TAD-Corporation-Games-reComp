@@ -7,8 +7,8 @@ from reset, so you can go back to any frame, see each layer of the picture
 there, and change the inputs (a coin, a button held longer) to see how the
 game goes from then on. Your edits are saved as a
 **patch**, kept apart from your dumps, which the game programs apply when
-they start. You can also write out the edited ROM files themselves, to burn
-EPROMs for your board.
+they start. You can also write out the edited ROM files themselves, in a
+zip named after your mod or to burn EPROMs for your board.
 
 ```sh
 ./tadedit --roms ~/roms/toki.zip
@@ -236,11 +236,21 @@ palette entry you exported with, or the colours will be rounded.
   only to the same ROMs: a patch made on `toki` applies to its clones that
   share the graphics ROMs, and never to a different dump. Its format is
   described in `src/romset/patch.h`.
+- **Mod name and version** names your mod. The patch keeps the name and
+  version (and gives them back when it's opened again), and the files you
+  save end with them: *Save patch as* suggests `<set>-<name>-<version>.tadpatch`.
+  Letters a file name can't hold everywhere are made plain (`ı` → `i`, `ş` → `s`)
+  or `_`.
+- **Save as ROM** asks for the mod's name and version, then writes every
+  file of the set, with the edits, into `<set>-<name>-<version>.zip`: a zip
+  that plays on its own (`./bloodbro --roms bloodbro-MyMod-1.0.zip`), its
+  parent's files included for a clone. The programs take it for the set it's
+  named after. It won't write over the ROMs the game was loaded from.
 - **Export ROM files** writes every file of the set, with the edits, into a
   folder: the same names, sizes and layout as the dumps (Exzisus' inverted
   tile ROMs are written inverted again). Their CRC32s no longer match the
-  original dumps, so the programs warn when they load them. That is
-  expected.
+  original dumps, so the programs warn when they load them (the zip's too).
+  That is expected.
 
 ## What it can't do yet
 

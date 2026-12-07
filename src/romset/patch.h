@@ -8,7 +8,8 @@
 // those ROMs, and never to a different dump.
 //
 // File (.tadpatch), little endian:
-//   "TADPATCH" u32 version (1)  u16 length + set name
+//   "TADPATCH" u32 version (2)  u16 length + set name
+//   u16 length + the mod's name  u16 length + its version   (not in version 1)
 //   u32 regions, each: u16 length + name  u32 size  u32 crc32  u32 runs,
 //                      each run: u32 offset  u32 length  bytes
 //   u32 CRC32 of everything before it
@@ -36,6 +37,8 @@ struct RegionPatch {
 
 struct Patch {
     std::string set;  // the set it was made on (for information)
+    // The mod's name and version, as its maker gave them (may be empty).
+    std::string name, version;
     std::vector<RegionPatch> regions;
     bool empty() const { return regions.empty(); }
 };
@@ -51,8 +54,16 @@ bool load_patch(const std::filesystem::path &path, Patch &patch, std::string &er
 // recorded size and CRC.
 bool apply_patch(LoadedSet &set, const Patch &patch, std::string &error);
 
+// A ROM file of the set, as the board's chip would hold it.
+std::vector<u8> rom_file(const LoadedSet &set, const Rom &rom);
+
 // Writes the set's ROM files, as the board's chips would hold them, into
 // `dir`: for burning EPROMs with the edits, or loading the files elsewhere.
 bool write_rom_files(const LoadedSet &set, const std::filesystem::path &dir, std::string &error);
+// The same, into a zip (with `comment` as the archive's): every file of the
+// set, its parent's too, so the zip plays on its own (an optional file the
+// dump didn't have is left out).
+bool write_rom_zip(const LoadedSet &set, const std::filesystem::path &path, const std::string &comment,
+                   std::string &error);
 
 }  // namespace tad::romset
