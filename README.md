@@ -41,6 +41,7 @@ ctest --test-dir build
 |--------|-------|
 | Linux x86_64 / arm64 (Raspberry Pi OS 64-bit, SteamOS) | for SDL3 from source: the X11/Wayland, ALSA/PulseAudio and DRM/GBM development packages |
 | Windows 11 x64 | Visual Studio 2022: `cmake -S . -B build -A x64`, then `cmake --build build --config Release` |
+| Windows 11 x64, from Linux | MinGW-w64 (`mingw-w64`, `g++-mingw-w64-x86-64-posix`): `cmake -S . -B build-win -DCMAKE_TOOLCHAIN_FILE=cmake/mingw-w64-x86_64.cmake -DCMAKE_BUILD_TYPE=Release -DTADRECOMP_TESTS=OFF`; the programs need no DLLs beside them |
 | macOS (Apple silicon) | Xcode command-line tools |
 | FreeBSD 15 | `pkg install cmake-core ninja pkgconf sdl3` |
 | OpenBSD 8.0 | `pkg_add cmake ninja sdl3` |
