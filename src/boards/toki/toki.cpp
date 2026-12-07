@@ -305,4 +305,21 @@ std::vector<SpriteInfo> Board::sprites() const {
     return out;
 }
 
+void Board::state(State &s) {
+    s.tag(state_tag("TOKI"));
+    main_.state(s);
+    sound_.state(s);
+    s(ram_);
+    s(spriteram_);
+    s(sprite_buffer_);
+    s(palette_);
+    s(bg_vram_);
+    s(fg_vram_);
+    s(text_vram_);
+    s(scroll_);
+    s(main_base_);
+    s(lines_);
+    s(in_);
+}
+
 }  // namespace tad::toki

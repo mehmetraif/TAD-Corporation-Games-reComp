@@ -2,6 +2,7 @@
 // Zilog Z80 interpreter.
 #pragma once
 
+#include "common/state.h"
 #include "common/types.h"
 
 namespace tad::z80 {
@@ -59,6 +60,15 @@ public:
 
     Registers &regs() { return r_; }
     const Registers &regs() const { return r_; }
+
+    // Its state (common/state.h).
+    void state(State &s) {
+        s.tag(state_tag("Z80 "));
+        s(r_);
+        s(irq_line_);
+        s(nmi_pending_);
+        s(ld_a_ir_);
+    }
 
 private:
     Bus &bus_;

@@ -6,6 +6,7 @@
 
 #include <span>
 
+#include "common/state.h"
 #include "common/types.h"
 
 namespace tad::sound {
@@ -26,6 +27,12 @@ public:
 
     u32 clock() const { return clock_; }
     u32 divisor() const { return divisor_; }
+
+    void state(State &s) {
+        s.tag(state_tag("6295"));
+        s(command_);
+        s(voices_);
+    }
 
 private:
     struct Voice {

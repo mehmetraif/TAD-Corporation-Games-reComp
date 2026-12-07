@@ -368,4 +368,31 @@ std::vector<SpriteInfo> Board::sprites() const {
     return out;
 }
 
+void Board::state(State &s) {
+    s.tag(state_tag("EXZI"));
+    cpu_a_.state(s);
+    cpu_b_.state(s);
+    cpu_c_.state(s);
+    sound_.state(s);
+    ciu_.state(s);
+    ym_.state(s);
+    s(vcu_);
+    s(shared_ac_);
+    s(shared_ab_);
+    s(ram_b_);
+    s(ram_c_);
+    s(ram_sound_);
+    s(bank_a_);
+    s(bank_b_);
+    s(flip_);
+    s(cycles_);
+    s(sound_cycles_);
+    s(lines_);
+    s(ym_phase_);
+    s(ym_irq_);
+    s(nmi_line_);
+    s(sound_held_);
+    s(in_);
+}
+
 }  // namespace tad::exzisus

@@ -487,4 +487,32 @@ std::vector<SpriteInfo> Board::sprites() const {
     return out;
 }
 
+void Board::state(State &s) {
+    s.tag(state_tag("CABL"));
+    main_.state(s);
+    sound_.state(s);
+    link_.state(s);
+    adpcm_[0].state(s);
+    adpcm_[1].state(s);
+    ym_.state(s);
+    s(ram_);
+    s(text_vram_);
+    s(bg_vram_);
+    s(palette_);
+    s(sound_ram_);
+    s(flip_);
+    s(irq1_);
+    s(main_base_);
+    s(sound_cycles_);
+    s(lines_);
+    s(ym_phase_);
+    s(msm_phase_);
+    s(in_);
+    s(prev_coin_);
+    s(coin_timer_);
+    s(counter_x_);
+    s(counter_y_);
+    s(counter_reset_);
+}
+
 }  // namespace tad::cabal

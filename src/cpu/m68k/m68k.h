@@ -5,6 +5,7 @@
 
 #include <vector>
 
+#include "common/state.h"
 #include "common/types.h"
 
 namespace tad::m68k {
@@ -94,6 +95,16 @@ public:
     // Cycles the bus takes beyond the instruction's own (wait states), from
     // a bus handler; run() counts them.
     void add_cycles(s64 cycles) { total_cycles_ += static_cast<u64>(cycles); }
+
+    // Its state (common/state.h): registers, IPL pins, cycles.
+    void state(State &s) {
+        s.tag(state_tag("M68K"));
+        s(r_);
+        s(irq_level_);
+        s(last_irq_level_);
+        s(total_cycles_);
+        s(address_errors_);
+    }
 
     // Code generated from the ROM this CPU runs (nullptr: interpret all).
     void attach(const Program *program);

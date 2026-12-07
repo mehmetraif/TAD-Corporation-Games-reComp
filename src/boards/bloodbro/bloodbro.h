@@ -85,6 +85,11 @@ public:
     static constexpr int kLinesPerFrame = 256;
     static constexpr int kVblankLine = 240;
 
+
+protected:
+    bool has_state() const override { return true; }
+    void state(State &s) override;
+
 private:
     const romset::LoadedSet *set_;  // the ROMs, for decoding edited graphics again
     struct MainBus final : m68k::Bus {

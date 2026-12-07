@@ -58,4 +58,20 @@ s32 Ym3812::generate() {
     return out.data[0];
 }
 
+void Ym3812::state(State &s) {
+    s.tag(state_tag("3812"));
+    std::vector<u8> chip;
+    if (s.saving()) {
+        ymfm::ymfm_saved_state saved(chip, true);
+        impl_->chip.save_restore(saved);
+    }
+    s.blob(chip);
+    if (s.loading() && s.ok()) {
+        ymfm::ymfm_saved_state saved(chip, false);
+        impl_->chip.save_restore(saved);
+    }
+    s(impl_->timer_left);
+    s(impl_->busy_left);
+}
+
 }  // namespace tad::sound

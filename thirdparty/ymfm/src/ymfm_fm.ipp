@@ -1266,8 +1266,16 @@ void fm_engine_base<RegisterType>::save_restore(ymfm_saved_state &state)
 	for (uint32_t opnum = 0; opnum < OPERATORS; opnum++)
 		m_operator[opnum]->save_restore(state);
 
-	// invalidate any caches
-	invalidate_caches();
+	// TAD reComp: keep the channel bookkeeping too, and rebuild the caches
+	// from the registers, so that a restored chip goes on exactly as the
+	// saved one would have (instead of invalidating the caches, which
+	// prepares every channel at once and can drop quiet ones)
+	state.save_restore(m_active_channels);
+	state.save_restore(m_modified_channels);
+	state.save_restore(m_prepare_count);
+	if (!state.saving())
+		for (uint32_t opnum = 0; opnum < OPERATORS; opnum++)
+			m_operator[opnum]->refresh_cache();
 }
 
 

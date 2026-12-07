@@ -303,4 +303,15 @@ std::vector<SpriteInfo> Board::sprites() const {
     return out;
 }
 
+void Board::state(State &s) {
+    s.tag(state_tag("BBRO"));
+    main_.state(s);
+    sound_.state(s);
+    s(ram_);
+    s(crtc_);
+    s(main_base_);
+    s(lines_);
+    s(in_);
+}
+
 }  // namespace tad::bloodbro

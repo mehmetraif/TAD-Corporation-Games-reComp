@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "common/state.h"
 #include "common/types.h"
 #include "romset/romset.h"
 
@@ -83,6 +84,43 @@ public:
 
     // The board's graphics, video RAM and sprites, for the editors.
     virtual Inspect *inspect() { return nullptr; }
+
+    // The machine's state between frames: CPUs, RAM, chips, timing. Not the
+    // last frame's picture and sound (the next frame makes them again), nor
+    // the DIP switches. load_state() takes a state this game saved; it
+    // fails, changing nothing, on any other. For the editor's timeline and
+    // save states; false on a board that has none.
+    bool save_state(std::vector<u8> &out) {
+        if (!has_state()) return false;
+        out.clear();
+        State s(out);
+        s.tag(state_tag("TADS"));
+        s.tag(kStateVersion);
+        state(s);
+        return true;
+    }
+    bool load_state(std::span<const u8> in) {
+        std::vector<u8> now;
+        if (!save_state(now) || now.size() != in.size()) return false;
+        if (restore(in)) return true;
+        restore(now);
+        return false;
+    }
+
+protected:
+    static constexpr u32 kStateVersion = 1;
+    virtual bool has_state() const { return false; }
+    // Lists the board's state, for saving and restoring (common/state.h).
+    virtual void state(State &s) { (void)s; }
+
+private:
+    bool restore(std::span<const u8> in) {
+        State s(in);
+        s.tag(state_tag("TADS"));
+        s.tag(kStateVersion);
+        state(s);
+        return s.ok() && s.left() == 0;
+    }
 };
 
 }  // namespace tad

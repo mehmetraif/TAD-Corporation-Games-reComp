@@ -276,6 +276,12 @@ if(TADRECOMP_TESTS)
   set_tests_properties(editor_demo_headless PROPERTIES FIXTURES_REQUIRED demo_set
                        PASS_REGULAR_EXPRESSION "last frame crc32 [0-9a-f]+")
 
+  # Save states on every board: saved, loaded into the same and a new game.
+  add_executable(state_test tests/state_test.cpp)
+  target_link_libraries(state_test PRIVATE tadfrontend)
+  add_test(NAME save_states COMMAND state_test ${CMAKE_CURRENT_BINARY_DIR}/synthetic)
+  set_tests_properties(save_states PROPERTIES FIXTURES_REQUIRED "cabal_set;toki_set;bloodbro_set;exzisus_set")
+
   # The editor's model on those sets: tile edits, undo, patches, ROM files.
   add_executable(edit_test tests/edit_test.cpp)
   target_link_libraries(edit_test PRIVATE tadeditcore)
