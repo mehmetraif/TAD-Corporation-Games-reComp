@@ -6,6 +6,7 @@
 // edits the ROM there.
 #pragma once
 
+#include <atomic>
 #include <map>
 #include <vector>
 
@@ -42,6 +43,10 @@ struct SlotLife {
 // (Timeline::step(): with the shield, the writes to RAM), interpreted,
 // tracing the slot tables, then puts it back where the timeline has it.
 // `from` must have been run (it has a snapshot or is reached by seeking).
-std::vector<SlotLife> trace_slots(Game &game, Timeline &timeline, int from, int to);
+// `stop`, set (from another thread), ends it early with what it has. A
+// copy of the timeline (Timeline::copy(), on another thread) needn't be put
+// back: `put_back` false leaves it at `to`.
+std::vector<SlotLife> trace_slots(Game &game, Timeline &timeline, int from, int to,
+                                  const std::atomic<bool> *stop = nullptr, bool put_back = true);
 
 }  // namespace tad::editor

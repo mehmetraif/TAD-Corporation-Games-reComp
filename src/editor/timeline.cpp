@@ -195,9 +195,47 @@ void Timeline::advance(const Inputs &live) {
     run(inputs_[static_cast<size_t>(current_)]);
 }
 
-void Timeline::seek(int f) {
+Timeline::Timeline(Game &game, Copy copy)
+    : game_(game), inputs_(std::move(copy.inputs)), shield_(copy.shield), default_dips_(copy.default_dips),
+      pokes_(std::move(copy.pokes)) {
+    game_.set_dips(copy.dips);
+    game_.reset();
+    std::vector<u8> state;
+    states_ = game_.save_state(state);
+    if (states_ && !copy.state.empty() && game_.load_state(copy.state)) {
+        snapshots_[copy.at] = std::move(copy.state);
+        current_ = copy.at;
+    } else if (states_) {
+        snapshots_[0] = std::move(state);
+    }
+}
+
+Timeline::Copy Timeline::copy(int at) const {
+    Copy c;
+    c.inputs = inputs_;
+    c.pokes = pokes_;
+    c.shield = shield_;
+    c.dips = game_.dips();
+    c.default_dips = default_dips_;
+    if (auto it = snapshots_.upper_bound(std::max(at, 0)); it != snapshots_.begin()) {
+        --it;
+        c.at = it->first;
+        c.state = it->second;
+    }
+    return c;
+}
+
+int Timeline::frames_to(int f) const {
     f = std::clamp(f, 0, std::max(length(), 0));
-    if (f == current_ && !stale_) return;
+    if (f == current_ && !stale_) return 0;
+    const auto it = snapshots_.upper_bound(f == 0 ? 0 : f - 1);
+    const int from = it == snapshots_.begin() ? 0 : std::prev(it)->first;
+    return stale_ || current_ > f || current_ < from ? f - from : f - current_;
+}
+
+bool Timeline::seek_toward(int f, int frames) {
+    f = std::clamp(f, 0, std::max(length(), 0));
+    if (f == current_ && !stale_) return true;
     // The latest snapshot before f (at f itself only for f = 0: a frame has
     // to run for its picture), unless running on from here is shorter.
     auto it = snapshots_.upper_bound(f == 0 ? 0 : f - 1);
@@ -211,7 +249,8 @@ void Timeline::seek(int f) {
         }
         stale_ = false;
     }
-    while (current_ < f) run(inputs(current_));
+    for (; current_ < f && frames > 0; --frames) run(inputs(current_));
+    return current_ == f;
 }
 
 void Timeline::invalidate_from(int f) {
@@ -240,7 +279,7 @@ void Timeline::cut(int f) {
     if (f >= length()) return;
     inputs_.resize(static_cast<size_t>(f));
     invalidate_from(f);
-    seek(std::min(current_, f));
+    rerun(std::min(current_, f));
 }
 
 void Timeline::set(int lane, int from, int to, bool on) {
@@ -251,7 +290,7 @@ void Timeline::set(int lane, int from, int to, bool on) {
     if (from >= to) return;
     for (int f = from; f < to; ++f) hold(inputs_[static_cast<size_t>(f)], kLanes[static_cast<size_t>(lane)], on);
     invalidate_from(from);
-    seek(current_);
+    rerun(current_);
 }
 
 std::vector<Press> Timeline::presses(int lane) const {
@@ -281,7 +320,7 @@ void Timeline::move(const Press &press, int start) {
     for (int f = start; f < start + press.length; ++f)
         hold(inputs_[static_cast<size_t>(f)], kLanes[static_cast<size_t>(press.lane)], true);
     invalidate_from(at);
-    seek(current_);
+    rerun(current_);
 }
 
 std::vector<int> Timeline::keyframes() const {
@@ -428,7 +467,7 @@ bool Timeline::load(const std::filesystem::path &path, std::string &error) {
     game_.set_dips(dips);
     pokes_ = std::move(pokes);
     invalidate_from(0);
-    seek(std::min(current_, length()));
+    rerun(std::min(current_, length()));
     return true;
 }
 

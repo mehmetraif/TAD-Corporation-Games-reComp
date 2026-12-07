@@ -81,7 +81,11 @@ the dump has, and a right-click puts that back. An edit shows on screen at
 once, paused or running: the timeline runs again from the first frame that
 reads the number (for an enemy's type or wait, where the script gets to
 that step; for its X and Y, where it gets to any step with the same
-moves), and while you drag, it does so a few times a second.
+moves). A long run (from reset, after a DIP switch or *Can't be hit*, or
+from a scene thousands of frames back) goes on a part each frame, so the
+editor never stops: until the game is back at the frame, Game keeps the
+last picture with a bar over it, *Running the game again: frame N of M*,
+and a new edit (or a click on the timeline) starts it again from there.
 
 ![tadedit with the foreground tiles: a 6x2 block, a stone platform, open in the editor](images/tadedit-tiles.png)
 
@@ -280,7 +284,10 @@ once more (after a change, say). The scene has to be on the timeline. The
 trace runs the frames as the timeline plays them, *Can't be hit* and
 writes to RAM too, so the enemies it sees are those the timeline sent in;
 one whose moves the trace can't tell the source of is found by the step
-that sent it in (the timeline notes each enemy's step as it comes).
+that sent it in (the timeline notes each enemy's step as it comes). The
+trace runs on a thread of its own, on a copy of the game (its ROMs as
+edited, the timeline's frames from the snapshot before the scene), so the
+editor goes on while it does; the window says *Tracing...* until then.
 
 All of these are **PCB-compatible**: the numbers change in place in the
 program ROM, so the patch and *Export ROM files* carry them, and the

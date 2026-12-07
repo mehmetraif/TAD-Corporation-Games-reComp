@@ -9,6 +9,7 @@
 #include <SDL3/SDL_main.h>
 
 #include <algorithm>
+#include <atomic>
 #include <functional>
 #include <cctype>
 #include <cmath>
@@ -24,6 +25,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -215,7 +217,9 @@ const RamName *ram_name_of(const std::vector<RamName> &names, u32 address);
 
 class App {
 public:
-    App(const Options &o, Session &session) : o_(o), session_(session), doc_(session), timeline_(doc_.game()) {}
+    App(const Options &o, Session &session) : o_(o), session_(session), doc_(session), timeline_(doc_.game()) {
+        timeline_.run_edits_later(true);
+    }
     ~App();
     bool init(std::string &error);
     // Runs until the window closes, or for `frames` frames if not 0 (then
@@ -295,7 +299,12 @@ private:
     void database_objects(const std::vector<const CatalogObject *> &objects);
     void database_look(const CatalogEntry &e);
     bool scene_frames(int scene, int *from, int *to) const;
+    // Traces a scene's frames on a thread of its own, on a copy of the game
+    // (Timeline::copy()), while the editor goes on; traced_ gets the lives
+    // when it's done (take_trace()).
     void trace_scene(int scene);
+    void take_trace();
+    void stop_traces();
     void frame_preview(u32 frame, u32 attr, float zoom);
     // PNG out and in of sprites put together: `sprites` are kept for the
     // path asked for; `name` suggests the file.
@@ -350,7 +359,16 @@ private:
     // `from`: the first frame that reads it (-1: the scene's first).
     void set_rom(const RomValue &v, int value, int scene, int from = -1);
     int spawn_read_at(int scene, const SpawnStep &st, bool moves) const;
-    u64 rerun_after_ = 0;  // SDL_GetTicks() when an edit's frames may run again
+    // The frame the game runs to (after an edit, again from the one it
+    // changed): a slice of the run each editor frame, so that the editor
+    // goes on drawing while a long one goes on (Timeline::seek_toward()).
+    // The picture stays as it was until the game gets there. -1: there.
+    // Then catch_then_, if not -1.
+    void go_to(int f);
+    void catch_up();
+    bool catching_up() const { return catch_up_ >= 0; }
+    int catch_up_ = -1, catch_then_ = -1;
+    int catch_start_ = -1;  // the frame the run began at, for its progress
     // A number of the program ROM in a table: drag it, or click it and type;
     // one undo step for each. Changed from the dump, it's tinted, and a
     // right-click puts the dump's back. True: *out is the new value.
@@ -573,9 +591,18 @@ private:
         int scene = -1;
         int from = 0, to = 0;  // the frames traced
         bool stale = false;    // the program ROM changed since
+        bool tracing = false;  // still on its way
         std::vector<SlotLife> lives;
     };
     Traced traced_;
+    struct TraceJob {
+        int from = 0, to = 0;
+        std::atomic<bool> stop{false}, done{false};
+        std::vector<SlotLife> lives;
+        std::thread thread;
+    };
+    std::unique_ptr<TraceJob> trace_job_;
+    std::vector<std::unique_ptr<TraceJob>> old_traces_;  // stopped, ending
     bool rom_fields_only_ = true;
     Texture preview_tex_;
     std::vector<u32> preview_px_;
@@ -646,6 +673,7 @@ private:
 };
 
 App::~App() {
+    stop_traces();
     ImGui_ImplSDLRenderer3_Shutdown();
     ImGui_ImplSDL3_Shutdown();
     if (ImGui::GetCurrentContext()) ImGui::DestroyContext();
@@ -731,8 +759,8 @@ bool App::load_timeline(const fs::path &path, int at) {
     timeline_path_ = path;
     paused_ = true;
     // Through it once, for the pictures at its keyframes; then frame `at`.
-    timeline_.seek(timeline_.length());
-    timeline_.seek(std::clamp(at, std::min(1, timeline_.length()), timeline_.length()));
+    go_to(timeline_.length());
+    catch_then_ = std::clamp(at, std::min(1, timeline_.length()), timeline_.length());
     tl_show_now_ = true;
     return true;
 }
@@ -740,7 +768,6 @@ bool App::load_timeline(const fs::path &path, int at) {
 void App::set_dips(u32 value) {
     if (value == timeline_.dips()) return;
     timeline_.set_dips(value);
-    timeline_.seek(timeline_.current());
 }
 
 // The choice a setting has in `dips` (nullptr: none of them).
@@ -987,6 +1014,34 @@ void App::run_game() {
     }
 }
 
+void App::go_to(int f) {
+    catch_up_ = std::max(f, 0);
+    catch_then_ = catch_start_ = -1;
+    catch_up();
+}
+
+// A run short enough (as from a snapshot) is done at once; a longer one a
+// slice of kCatchUpSlice each editor frame.
+void App::catch_up() {
+    constexpr int kAtOnce = Timeline::kInterval;
+    constexpr u64 kCatchUpSlice = 25'000'000;  // ns
+    if (timeline_.stale()) {
+        if (!catching_up()) catch_up_ = timeline_.current();
+        catch_start_ = -1;  // again from where the edit is
+    }
+    const u64 until = SDL_GetTicksNS() + kCatchUpSlice;
+    while (catching_up()) {
+        catch_up_ = std::min(catch_up_, timeline_.length());
+        if (catch_start_ < 0) catch_start_ = catch_up_ - timeline_.frames_to(catch_up_);
+        const bool at_once = timeline_.frames_to(catch_up_) <= kAtOnce;
+        while (!timeline_.seek_toward(catch_up_, at_once ? kAtOnce : 4))
+            if (!at_once && SDL_GetTicksNS() >= until) return;
+        catch_up_ = catch_then_;
+        catch_then_ = -1;
+        catch_start_ = -1;
+    }
+}
+
 void App::push_audio() {
     if (!audio_) return;
     const std::vector<s16> &a = doc_.game().audio();
@@ -1034,27 +1089,22 @@ void App::run(int frames, const fs::path &screenshot) {
         if (doc_.sync() && paused_) timeline_.picture_changed();
         // Program bytes undone or redone: the game runs again from its start.
         if (doc_.take_bytes_changed()) timeline_.changed_from(0);
-        if (!reach_scene()) run_game();
-        feed_sound();
         // An edit: the frames from the first that reads what changed run
-        // again up to the one on screen, so it shows at once; while a drag
-        // or typing goes on, as often as leaves the editor time to draw.
-        if (timeline_.stale()) {
-            const bool editing = ImGui::IsMouseDown(ImGuiMouseButton_Left) || ImGui::IsAnyItemActive();
-            const u64 now = SDL_GetTicks();
-            if (!editing || now >= rerun_after_) {
-                timeline_.seek(timeline_.current());
-                rerun_after_ = SDL_GetTicks() + std::max<u64>(100, 2 * (SDL_GetTicks() - now));
-            }
+        // again up to the one on screen; a long run a slice each frame.
+        catch_up();
+        if (!catching_up() && !reach_scene()) run_game();
+        feed_sound();
+        take_trace();
+        if (!catching_up()) {
+            palette_ = doc_.inspect().palette();
+            // The sprites on screen (boards list unused entries too, off it).
+            sprites_ = doc_.inspect().sprites();
+            const VideoInfo v = doc_.game().video();
+            std::erase_if(sprites_, [&](const SpriteInfo &s) {
+                return s.x >= v.width || s.y >= v.height || s.x + s.w * doc_.tile_w(s.bank) <= 0 ||
+                       s.y + s.h * doc_.tile_h(s.bank) <= 0;
+            });
         }
-        palette_ = doc_.inspect().palette();
-        // The sprites on screen (boards list unused entries too, off it).
-        sprites_ = doc_.inspect().sprites();
-        const VideoInfo v = doc_.game().video();
-        std::erase_if(sprites_, [&](const SpriteInfo &s) {
-            return s.x >= v.width || s.y >= v.height || s.x + s.w * doc_.tile_w(s.bank) <= 0 ||
-                   s.y + s.h * doc_.tile_h(s.bank) <= 0;
-        });
 
         ImGui_ImplSDLRenderer3_NewFrame();
         ImGui_ImplSDL3_NewFrame();
@@ -1459,7 +1509,7 @@ void App::shortcuts() {
             doc_.redo();
     }
     if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_S)) do_path(PathAction::SavePatch, patch_path_);
-    if (ImGui::IsKeyPressed(ImGuiKey_F3)) timeline_.seek(0);
+    if (ImGui::IsKeyPressed(ImGuiKey_F3)) go_to(0);
     // P as in tadrecomp, for keyboards whose F keys need Fn.
     if (ImGui::IsKeyPressed(ImGuiKey_F5) || (game_focus_ && ImGui::IsKeyPressed(ImGuiKey_P, false))) paused_ = !paused_;
     if (ImGui::IsKeyPressed(ImGuiKey_F6)) {
@@ -1513,7 +1563,7 @@ void App::menu_bar() {
             paused_ = true;
             step_ = true;
         }
-        if (ImGui::MenuItem("Reset", "F3")) timeline_.seek(0);
+        if (ImGui::MenuItem("Reset", "F3")) go_to(0);
         ImGui::Separator();
         if (ImGui::MenuItem("Save timeline..."))
             ask_path(PathAction::SaveTimeline, "Save the timeline's inputs (.tadtimeline)", timeline_path_);
@@ -1593,7 +1643,7 @@ void App::game_window() {
         step_ = true;
     }
     ImGui::SameLine();
-    if (ImGui::Button("Reset")) timeline_.seek(0);
+    if (ImGui::Button("Reset")) go_to(0);
     ImGui::SameLine();
     ImGui::Checkbox("Sprite boxes", &sprite_boxes_);
     ImGui::SameLine();
@@ -1602,7 +1652,6 @@ void App::game_window() {
         bool shield = timeline_.shield();
         if (ImGui::Checkbox("Can't be hit", &shield)) {
             timeline_.set_shield(shield);
-            timeline_.seek(timeline_.current());
         }
         ImGui::SetItemTooltip("Players 1 and 2 blink as just after they come back, and nothing hits them: play a\n"
                               "scene through. The timeline keeps it (and saves it), and runs again with it.");
@@ -1663,7 +1712,9 @@ void App::game_window() {
         else ImGui::TextUnformatted(g.section.c_str());
     }
 
-    game_tex_.update(renderer_, v.width, v.height, game.frame());
+    // While the game runs again to the frame (catch_up()), the picture
+    // stays the last one.
+    if (!catching_up() || !game_tex_) game_tex_.update(renderer_, v.width, v.height, game.frame());
     const ImVec2 avail = ImGui::GetContentRegionAvail();
     // The cabinet's shape, as large as fits with the margin round it (where
     // what is outside the picture shows), the picture framed.
@@ -1811,6 +1862,22 @@ void App::game_window() {
             ImGui::PopID();
         }
         ImGui::EndPopup();
+    }
+    // How far the run to the frame has got.
+    if (catching_up()) {
+        const int to = catch_up_, start = std::max(catch_start_, 0), at = timeline_.current();
+        const float done =
+            to > start ? std::clamp(static_cast<float>(at - start) / static_cast<float>(to - start), 0.0f, 1.0f) : 1.0f;
+        dl->AddRectFilled(origin, ImVec2(origin.x + w, origin.y + h), IM_COL32(0, 0, 0, 110));
+        char text[96];
+        std::snprintf(text, sizeof text, "Running the game again: frame %d of %d", at, to);
+        const ImVec2 ts = ImGui::CalcTextSize(text);
+        const float bw = std::min(w - 8, ts.x + 24), bh = ts.y + 8;
+        const ImVec2 a(origin.x + (w - bw) / 2, origin.y + (h - bh) / 2), b(a.x + bw, a.y + bh);
+        dl->AddRectFilled(a, b, IM_COL32(20, 20, 28, 230), 3);
+        dl->AddRectFilled(a, ImVec2(a.x + bw * done, b.y), IM_COL32(50, 110, 190, 240), 3);
+        dl->AddRect(a, b, IM_COL32(255, 255, 255, 120), 3);
+        dl->AddText(ImVec2(a.x + (bw - ts.x) / 2, a.y + 4), IM_COL32_WHITE, text);
     }
     ImGui::End();
 }
@@ -2641,10 +2708,11 @@ void App::timeline_window() {
     std::vector<int> main_keys;
     for (const Section &sec : sections) main_keys.push_back(sec.start);
     if (sections.empty()) main_keys = keys;
-    const int shown = t.current() - 1;  // the frame on screen
+    // The frame on screen (or that will be, once the game runs to it).
+    const int shown = (catching_up() ? catch_up_ : t.current()) - 1;
     auto go = [&](int f) {
         paused_ = true;
-        t.seek(f);
+        go_to(f);
         tl_show_now_ = !tl_scrub_;
     };
     auto prev_key = [&] {
@@ -3197,7 +3265,6 @@ void App::scenes_window() {
             if (ImGui::Selectable(scenes[i].name.c_str(), static_cast<int>(i) == start)) {
                 doc_.inspect().set_start_scene(static_cast<int>(i));
                 timeline_.invalidate();
-                timeline_.seek(timeline_.current());
             }
         ImGui::EndCombo();
     }
@@ -3299,7 +3366,7 @@ void App::go_to_scene(int scene) {
             scene_goal_ = -1;
             paused_ = true;
             const int at = scene_shown_at(x);
-            timeline_.seek(at >= 0 ? at : x.end);
+            go_to(at >= 0 ? at : x.end);
             tl_show_now_ = true;
             return;
         }
@@ -3326,7 +3393,7 @@ void App::new_game_at(int scene) {
     doc_.inspect().set_start_scene(scene);
     timeline_.cut(0);
     timeline_.invalidate();
-    timeline_.seek(0);
+    go_to(0);
     const auto lane = [](const char *name) {
         for (size_t i = 0; i < kLanes.size(); ++i)
             if (std::string_view(kLanes[i].name) == name) return static_cast<int>(i);
@@ -3343,7 +3410,7 @@ void App::new_game_at(int scene) {
 bool App::reach_scene() {
     if (scene_goal_ < 0) return false;
     const auto stop = [&](int at) {
-        if (at >= 0) timeline_.seek(at);
+        if (at >= 0) go_to(at);
         scene_goal_ = -1;
         paused_ = true;
         tl_show_now_ = true;
@@ -3423,7 +3490,7 @@ void App::scene_list(const std::vector<SceneInfo> &scenes, const GameState &g, i
         if (at != sections.end()) {
             if (ImGui::SmallButton("go")) {
                 paused_ = true;
-                timeline_.seek(at->start + 1);
+                go_to(at->start + 1);
                 tl_show_now_ = true;
             }
             ImGui::SameLine();
@@ -4256,10 +4323,51 @@ bool App::scene_frames(int scene, int *from, int *to) const {
 }
 
 void App::trace_scene(int scene) {
+    if (trace_job_) {
+        trace_job_->stop = true;
+        old_traces_.push_back(std::move(trace_job_));
+    }
     traced_ = {};
     traced_.scene = scene;
+    // While the game runs again, the scene's frames aren't all there: the
+    // trace begins once it's done (take_trace()).
+    if (catching_up()) {
+        traced_.tracing = true;
+        return;
+    }
     if (!scene_frames(scene, &traced_.from, &traced_.to)) return;
-    traced_.lives = trace_slots(doc_.game(), timeline_, traced_.from, traced_.to);
+    auto job = std::make_unique<TraceJob>();
+    job->from = traced_.from;
+    job->to = traced_.to;
+    // The game again, from its ROMs as edited, where new games begin, and
+    // the timeline's frames from the snapshot before the scene.
+    job->thread = std::thread([j = job.get(), set = doc_.loaded_set(), start = doc_.inspect().start_scene(),
+                               copy = timeline_.copy(traced_.from)]() mutable {
+        std::string error;
+        if (std::unique_ptr<Game> game = create_game(set, error)) {
+            if (Inspect *ins = game->inspect()) ins->set_start_scene(start);
+            Timeline t(*game, std::move(copy));
+            j->lives = trace_slots(*game, t, j->from, j->to, &j->stop, false);
+        }
+        j->done = true;
+    });
+    trace_job_ = std::move(job);
+    traced_.tracing = true;
+}
+
+// A trace done: its lives in traced_. Traces stopped end on their own.
+void App::take_trace() {
+    std::erase_if(old_traces_, [](std::unique_ptr<TraceJob> &j) {
+        if (!j->done) return false;
+        j->thread.join();
+        return true;
+    });
+    if (traced_.tracing && !trace_job_ && !catching_up()) trace_scene(traced_.scene);
+    if (!trace_job_ || !trace_job_->done) return;
+    trace_job_->thread.join();
+    traced_.lives = std::move(trace_job_->lives);
+    traced_.tracing = false;
+    trace_job_.reset();
     // A long written in halves: a zero high half can match the wrong word of
     // the long the game read (the newest read of 0). Where the ROM, as it is
     // now, holds it just before the low half, it came from there.
@@ -4273,6 +4381,15 @@ void App::trace_scene(int scene) {
                 continue;
             if ((rom[lo->rom - 2] << 8 | rom[lo->rom - 1]) == static_cast<int>(hi.value)) hi.rom = lo->rom - 2;
         }
+}
+
+void App::stop_traces() {
+    if (trace_job_) old_traces_.push_back(std::move(trace_job_));
+    for (std::unique_ptr<TraceJob> &j : old_traces_) {
+        j->stop = true;
+        j->thread.join();
+    }
+    old_traces_.clear();
 }
 
 // A frame of the game's animations, as it draws it, `zoom` times.
@@ -4769,6 +4886,14 @@ void App::enemy_window() {
     ImGui::SameLine();
     if (ImGui::SmallButton(traced_.stale ? "Trace again (the ROM changed)" : "Trace again")) trace_scene(scene);
     ImGui::SetItemTooltip("Runs the scene's frames of the timeline again, watching what the game puts in its enemies.");
+    if (traced_.tracing) {
+        if (trace_job_)
+            ImGui::TextDisabled("Tracing the scene's frames (%d to %d) on a copy of the game...", traced_.from, traced_.to - 1);
+        else
+            ImGui::TextDisabled("Tracing the scene's frames once the game has run again to the frame...");
+        ImGui::End();
+        return;
+    }
     if (traced_.lives.empty() && traced_.from == traced_.to) {
         ImGui::TextWrapped("%s isn't on the timeline yet: play to it (or set New games begin at), then trace again.", sc.name.c_str());
         ImGui::End();
@@ -4821,7 +4946,7 @@ void App::enemy_window() {
     ImGui::Text("Slot %d, came in at frame %d", life->slot, life->first);
     ImGui::SameLine();
     if (ImGui::SmallButton("go")) {
-        timeline_.seek(life->first + 1);
+        go_to(life->first + 1);
         tl_show_now_ = true;
     }
     if (life->last >= 0) ImGui::Text("gone at frame %d (%d frames later)", life->last, life->last - life->first);
@@ -5110,7 +5235,7 @@ void App::memory_window() {
                 char label[96];
                 std::snprintf(label, sizeof label, "frame %d", frame);
                 if (ImGui::TextLink(label)) {
-                    timeline_.seek(frame);
+                    go_to(frame);
                     memory_go_ = memory_pick_ = a;
                 }
                 ImGui::SetItemTooltip("Go there");

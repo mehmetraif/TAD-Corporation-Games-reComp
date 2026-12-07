@@ -89,7 +89,19 @@ public:
     // Whether a control is held on any frame from `f` to the end.
     bool played_from(int f) const;
     // Goes to `f` frames since reset.
-    void seek(int f);
+    void seek(int f) { seek_toward(f, std::numeric_limits<int>::max()); }
+    // The same a part at a time: runs no more than `frames` frames toward f
+    // (from the snapshot before it, or on from here), so that a long run
+    // can be spread over the editor's frames. True once at f, and the frame
+    // there up to date (stale() false).
+    bool seek_toward(int f, int frames);
+    // How many frames seek(f) runs from here.
+    int frames_to(int f) const;
+    // Edits (set(), move(), cut(), redraw()) run the frames they change
+    // again at once, unless the caller runs them later: then they leave
+    // stale() set (and current() where it was, though past length() after a
+    // cut) for seek_toward() to run them, a part at a time.
+    void run_edits_later(bool on) { later_ = on; }
     // Runs the next frame on the timeline, as seek() would (with the shield
     // and the writes to RAM): what a trace of its frames sees is what it
     // plays (trace_slots()).
@@ -114,7 +126,7 @@ public:
     void redraw() {
         if (current_ == 0) return;
         stale_ = true;
-        seek(current_);
+        rerun(current_);
     }
     // The same, later: the picture is out of date (the graphics were
     // edited), and seek(current()) runs the frame again.
@@ -191,12 +203,31 @@ public:
     bool save(const std::filesystem::path &path, std::string &error) const;
     bool load(const std::filesystem::path &path, std::string &error);
 
+    // What another game of the same set (its ROMs edited the same, the same
+    // start scene) needs to run this timeline's frames from `at` on: its
+    // inputs, writes to RAM, shield, DIP switches and the snapshot before
+    // `at`. Timeline(game, copy) is the timeline again on that game: for a
+    // run on another thread (trace_slots()) while this one goes on.
+    struct Copy {
+        std::vector<Inputs> inputs;
+        std::map<int, std::map<u32, u8>> pokes;
+        bool shield = false;
+        u32 dips = 0, default_dips = 0;
+        int at = 0;  // the snapshot's frame
+        std::vector<u8> state;
+    };
+    Copy copy(int at) const;
+    Timeline(Game &game, Copy copy);
+
     // Snapshots held, and their bytes (for the status line).
     size_t snapshot_count() const { return snapshots_.size(); }
     size_t snapshot_bytes() const;
 
 private:
     void run(const Inputs &in);
+    void rerun(int f) {
+        if (!later_) seek(f);
+    }
     void invalidate_from(int f);  // the inputs of frame f changed
     bool is_keyframe(int f) const;
     void note_state(int f);       // what the board says of frame f, just run
@@ -212,6 +243,7 @@ private:
     bool states_ = false;  // the game has save states
     bool stale_ = false;   // the inputs of a frame already run changed
     bool shield_ = false;  // set_shield()
+    bool later_ = false;   // run_edits_later()
     u32 default_dips_ = 0;
     std::map<int, std::map<u32, u8>> pokes_;
     std::map<int, std::vector<Birth>> births_;  // frame -> the enemies that came in during it

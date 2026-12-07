@@ -11,7 +11,9 @@ const TracedField *SlotLife::field(int offset) const {
     return nullptr;
 }
 
-std::vector<SlotLife> trace_slots(Game &game, Timeline &timeline, int from, int to) {
+std::vector<SlotLife> trace_slots(Game &game, Timeline &timeline, int from, int to, const std::atomic<bool> *stop,
+                                  bool put_back) {
+    const auto stopped = [&] { return stop && stop->load(std::memory_order_relaxed); };
     std::vector<SlotLife> lives;
     Inspect *ins = game.inspect();
     if (!ins || from >= to) return lives;
@@ -24,7 +26,8 @@ std::vector<SlotLife> trace_slots(Game &game, Timeline &timeline, int from, int 
     }
 
     const int back = timeline.current();
-    timeline.seek(from);
+    while (!timeline.seek_toward(from, Timeline::kInterval))
+        if (stopped()) return lives;
     if (timeline.current() != from) return lives;
 
     std::map<std::pair<int, int>, size_t> open;  // (table, slot) -> its life
@@ -85,12 +88,12 @@ std::vector<SlotLife> trace_slots(Game &game, Timeline &timeline, int from, int 
     });
     // As the timeline plays them: the game as it runs there (with the
     // players' shield, the writes to RAM), not as the inputs alone would.
-    for (; frame < to; ++frame) timeline.step();
+    for (; frame < to && !stopped(); ++frame) timeline.step();
     ins->trace_writes(0, 0, {});
     for (SlotLife &l : lives)
         std::sort(l.fields.begin(), l.fields.end(), [](const TracedField &a, const TracedField &b) { return a.offset < b.offset; });
 
-    timeline.seek(back);
+    if (put_back) timeline.seek(back);
     return lives;
 }
 
