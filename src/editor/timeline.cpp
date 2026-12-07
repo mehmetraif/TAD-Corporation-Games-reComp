@@ -33,6 +33,16 @@ bool same_controls(const Inputs &a, const Inputs &b) {
 
 bool any(const Inputs &in) { return in.player[0] || in.player[1] || in.service; }
 
+void picture(const Game &game, std::vector<u32> &t) {
+    const VideoInfo v = game.video();
+    t.resize(static_cast<size_t>(Timeline::kThumbW) * Timeline::kThumbH);
+    const u32 *src = game.frame();
+    for (int y = 0; y < Timeline::kThumbH; ++y)
+        for (int x = 0; x < Timeline::kThumbW; ++x)
+            t[static_cast<size_t>(y) * Timeline::kThumbW + x] =
+                src[(y * v.height / Timeline::kThumbH) * v.width + x * v.width / Timeline::kThumbW];
+}
+
 }  // namespace
 
 Timeline::Timeline(Game &game) : game_(game) {
@@ -55,15 +65,51 @@ void Timeline::run(const Inputs &in) {
     game_.run_frame(in);
     const int f = current_++;
     if (states_ && current_ % kInterval == 0 && !snapshots_.count(current_)) game_.save_state(snapshots_[current_]);
-    if (is_keyframe(f) && !thumbnails_.count(f)) {
-        const VideoInfo v = game_.video();
-        std::vector<u32> &t = thumbnails_[f];
-        t.resize(static_cast<size_t>(kThumbW) * kThumbH);
-        const u32 *src = game_.frame();
-        for (int y = 0; y < kThumbH; ++y)
-            for (int x = 0; x < kThumbW; ++x)
-                t[static_cast<size_t>(y) * kThumbW + x] = src[(y * v.height / kThumbH) * v.width + x * v.width / kThumbW];
+    if (is_keyframe(f) && !thumbnails_.count(f)) picture(game_, thumbnails_[f]);
+    note_state(f);
+}
+
+void Timeline::note_state(int f) {
+    Inspect *inspect = game_.inspect();
+    if (!inspect) return;
+    const GameState g = inspect->game_state();
+    if (g.section.empty()) return;
+    FrameState s;
+    const auto name = std::find(section_names_.begin(), section_names_.end(), g.section);
+    s.section = static_cast<u16>(name - section_names_.begin());
+    if (name == section_names_.end()) section_names_.push_back(g.section);
+    if (g.enemies >= 0) {
+        s.enemies = static_cast<u8>(std::min(g.enemies, 254));
+        s.enemies_left = static_cast<u8>(std::clamp(g.enemies_left, 0, 254));
     }
+    s.scene = static_cast<s8>(std::clamp(g.scene, -1, 127));
+    if (static_cast<size_t>(f) >= frame_states_.size()) frame_states_.resize(static_cast<size_t>(f) + 1);
+    frame_states_[static_cast<size_t>(f)] = s;
+    // The section's picture, a little way into it.
+    int start = f;
+    while (start > 0 && frame_states_[static_cast<size_t>(start - 1)].section == s.section && f - start <= kSectionPicture)
+        --start;
+    if (f - start == kSectionPicture && !section_pictures_.count(start)) picture(game_, section_pictures_[start]);
+}
+
+std::vector<Section> Timeline::sections() const {
+    std::vector<Section> out;
+    for (int f = 0; f < static_cast<int>(frame_states_.size()); ++f) {
+        const FrameState &s = frame_states_[static_cast<size_t>(f)];
+        if (s.section == 0xffff) continue;
+        if (!out.empty() && out.back().end == f && out.back().name == section_names_[s.section] &&
+            out.back().scene == s.scene) {
+            ++out.back().end;
+            continue;
+        }
+        out.push_back({f, f + 1, section_names_[s.section], s.scene});
+    }
+    return out;
+}
+
+const std::vector<u32> *Timeline::section_picture(int start) const {
+    const auto it = section_pictures_.find(start);
+    return it == section_pictures_.end() ? nullptr : &it->second;
 }
 
 void Timeline::advance(const Inputs &live) {
@@ -98,6 +144,17 @@ void Timeline::invalidate_from(int f) {
     snapshots_.erase(snapshots_.upper_bound(std::max(f, 0)), snapshots_.end());
     // A keyframe at f - 1 or f can come or go, so their pictures go too.
     thumbnails_.erase(thumbnails_.lower_bound(std::max(f - 1, 0)), thumbnails_.end());
+    // What the game did from f on comes again when it runs.
+    if (frame_states_.size() > static_cast<size_t>(std::max(f, 0))) frame_states_.resize(static_cast<size_t>(std::max(f, 0)));
+    section_pictures_.erase(section_pictures_.lower_bound(std::max(f - kSectionPicture, 0)), section_pictures_.end());
+    if (current_ > f) stale_ = true;
+}
+
+void Timeline::changed_from(int f) {
+    f = std::max(f, 0);
+    snapshots_.erase(snapshots_.upper_bound(f), snapshots_.end());
+    thumbnails_.erase(thumbnails_.lower_bound(std::max(f - 1, 0)), thumbnails_.end());
+    section_pictures_.erase(section_pictures_.lower_bound(std::max(f - kSectionPicture, 0)), section_pictures_.end());
     if (current_ > f) stale_ = true;
 }
 
@@ -189,6 +246,8 @@ bool Timeline::save(const std::filesystem::path &path, std::string &error) const
     }
     out << "# tadedit timeline: the controls held, from reset\n";
     out << "length " << length() << "\n";
+    if (const Inspect *inspect = game_.inspect(); inspect && inspect->start_scene() > 0)
+        out << "start-scene " << inspect->start_scene() << "\n";
     for (int lane = 0; lane < static_cast<int>(kLanes.size()); ++lane)
         for (const Press &p : presses(lane))
             out << "press " << kLanes[static_cast<size_t>(lane)].name << " " << p.start << " " << p.length << "\n";
@@ -207,13 +266,20 @@ bool Timeline::load(const std::filesystem::path &path, std::string &error) {
     }
     std::vector<Inputs> inputs;
     std::string line;
-    int number = 0;
+    int number = 0, start_scene = 0;
     while (std::getline(in, line)) {
         ++number;
         line = line.substr(0, line.find('#'));
         std::istringstream words(line);
         std::string word;
         if (!(words >> word)) continue;
+        if (word == "start-scene") {
+            if (!(words >> start_scene) || start_scene < 0) {
+                error = path.string() + ":" + std::to_string(number) + ": not a scene";
+                return false;
+            }
+            continue;
+        }
         if (word == "length") {
             int n = -1;
             if (!(words >> n) || n < 0) break;
@@ -235,6 +301,7 @@ bool Timeline::load(const std::filesystem::path &path, std::string &error) {
         for (int f = start; f < start + count; ++f) hold(inputs[static_cast<size_t>(f)], *lane, true);
     }
     inputs_ = std::move(inputs);
+    if (Inspect *inspect = game_.inspect()) inspect->set_start_scene(start_scene);
     invalidate_from(0);
     seek(std::min(current_, length()));
     return true;

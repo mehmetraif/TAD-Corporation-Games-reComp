@@ -62,6 +62,7 @@ add_library(tadcore STATIC
   src/boards/toki/toki_video.cpp
   src/boards/toki/toki_sets.cpp
   src/boards/bloodbro/bloodbro.cpp
+  src/boards/bloodbro/bloodbro_game.cpp
   src/boards/bloodbro/bloodbro_video.cpp
   src/boards/bloodbro/bloodbro_sets.cpp
   src/boards/exzisus/exzisus.cpp
@@ -247,6 +248,13 @@ if(TADRECOMP_TESTS)
   target_link_libraries(romset_test PRIVATE tadcore)
   target_include_directories(romset_test PRIVATE tests)
   add_test(NAME romset COMMAND romset_test)
+
+  # What the editor reads of Blood Bros.' program and RAM (its scenes), on a
+  # program put together by the test.
+  add_executable(bloodbro_game_test tests/bloodbro_game_test.cpp)
+  target_link_libraries(bloodbro_game_test PRIVATE tadcore)
+  target_include_directories(bloodbro_game_test PRIVATE tests)
+  add_test(NAME bloodbro_game COMMAND bloodbro_game_test)
 
   # Each board's synthetic test, then the headless program on the synthetic
   # set's files (loading by name, the CLI, PNG and WAV output).

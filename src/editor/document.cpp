@@ -86,6 +86,43 @@ void Document::write_block(const Block &block, const std::vector<u8> &pens) {
     if (single) end_edit();
 }
 
+void Document::write_bytes(const std::string &region, u32 offset, std::span<const u8> bytes) {
+    std::span<const u8> now = session_.set.region(region);
+    if (offset + bytes.size() > now.size()) return;
+    std::vector<u8> before(now.begin() + offset, now.begin() + offset + bytes.size());
+    std::vector<u8> after(bytes.begin(), bytes.end());
+    if (before == after) return;
+    auto at = std::find(regions_.begin(), regions_.end(), region);
+    if (at == regions_.end()) at = regions_.insert(regions_.end(), region);
+    const int bank = -1 - static_cast<int>(at - regions_.begin());
+
+    const bool single = pending_ == nullptr;
+    if (single) begin_edit();
+    // The same bytes again in this step: the step keeps their first before.
+    auto [it, fresh] = pending_index_.try_emplace({bank, offset}, pending_->size());
+    TileEdit *e = fresh ? nullptr : &(*pending_)[it->second];
+    if (e && e->after.size() == after.size()) {
+        e->after = after;
+    } else {
+        pending_->push_back({bank, offset, before, after});
+        e = &pending_->back();
+    }
+    put(*e, true);
+    if (single) end_edit();
+}
+
+void Document::put(const TileEdit &e, bool forward) {
+    const std::vector<u8> &v = forward ? e.after : e.before;
+    if (e.bank >= 0) {
+        put_tile(e.bank, e.code, v.data());
+        return;
+    }
+    std::span<u8> r = session_.set.mutable_region(regions_[static_cast<size_t>(-1 - e.bank)]);
+    std::copy(v.begin(), v.end(), r.begin() + e.code);
+    bytes_changed_ = true;
+    decode_ = true;  // the board looks at its ROMs again (where its scenes are...)
+}
+
 void Document::begin_edit() {
     if (pending_) return;
     pending_step_.clear();
@@ -105,7 +142,11 @@ void Document::end_edit() {
 }
 
 void Document::apply(const Step &step, bool forward) {
-    for (const TileEdit &e : step) put_tile(e.bank, e.code, forward ? e.after.data() : e.before.data());
+    if (forward) {
+        for (const TileEdit &e : step) put(e, true);
+    } else {
+        for (auto e = step.rbegin(); e != step.rend(); ++e) put(*e, false);
+    }
 }
 
 bool Document::undo() {
@@ -136,7 +177,9 @@ romset::LoadedSet Document::rom_files() const {
     romset::LoadedSet files = session_.dumped;
     std::string error;
     for (const romset::Patch &p : session_.patches) romset::apply_patch(files, p, error);
-    // The graphics regions as edited, as their files hold them.
+    // The regions edited as bytes, and the graphics regions as edited, as
+    // their files hold them.
+    for (const std::string &r : regions_) files.regions[r].assign(session_.set.region(r).begin(), session_.set.region(r).end());
     for (const GfxBank &b : banks_) {
         std::vector<u8> region(session_.set.region(b.region).begin(), session_.set.region(b.region).end());
         if (b.inverted)

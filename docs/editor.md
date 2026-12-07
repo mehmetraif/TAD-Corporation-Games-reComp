@@ -36,9 +36,10 @@ games' own graphics. `scripts/editor-screenshots.sh` takes them again.
 | Tiles | Every tile of a bank (text, background, foreground, sprites; each board has its own), in the colour you choose. Click a tile to open it. *W* and *H* open a block of several tiles as one picture. *Down columns* numbers the block's tiles down each column, as Blood Bros.' sprites do. |
 | Editor | The open tiles as one picture. Pencil, fill and picker tools: the left button uses one pen and the right button the other; X swaps them. It also has flip, copy/paste and clear, and PNG out and in. |
 | Palette | The palette as the game has it at this moment. Click a colour of the bank you're on to draw in it. |
-| Tilemaps | A tilemap in video RAM, drawn whole. *Pick* opens a cell's tile; *Paint* puts the open tile into cells. |
+| Tilemaps | A tilemap in video RAM, drawn whole. *Pick* opens a cell's tile; *Paint* puts the open tile into cells. On Blood Bros., paint goes into the scene's map in the program ROM too (see below). |
 | Sprites | The sprites on screen, as the board's sprite list has them. |
 | Timeline | The game since reset, frame by frame, with a lane for each control. See below. |
+| Scenes | Blood Bros. only: the game's scenes, their enemies and maps, and where new games begin. See below. |
 
 Ctrl+Z / Ctrl+Y undo and redo; Ctrl+S saves the patch.
 
@@ -50,21 +51,26 @@ Ctrl+Z / Ctrl+Y undo and redo; Ctrl+S saves the patch.
 
 The game always runs on the timeline. At its end, what you play is
 recorded; before its end, the game plays the timeline back, and the keys
-do nothing. Every 60 frames the timeline keeps a save state, so going to
-any frame takes a moment: it loads the state before it and runs the frames
-in between with their inputs. The game comes out the same every time.
+do nothing. Going to a frame loads a save state from before it and runs
+the frames in between with their inputs, so the game comes out the same
+every time. The timeline keeps those states every 60 frames; they are
+only there to go back quickly, not keyframes, and the timeline doesn't
+show them (hover over the frame number to see how many there are).
 
 - **Ruler.** Click or drag on it to go to a frame. The red line is *now*:
   the frames left of it have run, and the picture is the last of them.
   `,` and `.` step a frame back and on, Page Up and Page Down go to the
   keyframe before and after, and Home and End go to the start and the end.
-- **Phase.** What the controls say of the game: the *attract mode* with
-  its demo until the first coin, then a *credit*, and *playing* from the
-  first start after it.
-- **Keys.** A keyframe is a frame where a control changes: a coin drops, a
-  button goes down or up. Each one has a picture of the game there, taken
-  when the game ran through it. Hover over a picture to see what changed;
-  click it to go there.
+- **Phase.** On Blood Bros., the parts of the game as its RAM tells them:
+  *TAD logo*, *title*, *high scores*, each *demo* scene, then each scene
+  played (*1-1*, *1-2*, ...) and the *ending*. A thin red strip along a
+  scene shows the enemies left of its gauge. On the other games, what the
+  controls say: the *attract mode* with its demo until the first coin,
+  then a *credit*, and *playing* from the first start after it.
+- **Keys.** A keyframe is where a part of the game begins (Blood Bros.) or
+  where a control changes: a coin drops, a button goes down or up. Each one
+  has a picture of the game there, taken when the game ran through it.
+  Hover over a picture to see what changed; click it to go there.
 - **Lanes.** One for each control (player 2's when *Player 2* is ticked or
   they're used). Click an empty spot to hold that control for *New press*
   frames. Drag a press to move it, or drag its right end to make it longer
@@ -76,8 +82,35 @@ in between with their inputs. The game comes out the same every time.
   file: `length N`, then lines like `press p1_b1 120 6` (a lane, the first
   frame, and how many frames it's held).
 
-Ctrl and the mouse wheel zoom the timeline. The snapshots take about 70 KB
-each, so an hour of play holds about 250 MB.
+Ctrl and the mouse wheel zoom the timeline. The save states take about
+70 KB each, so an hour of play holds about 250 MB.
+
+## Blood Bros.' scenes
+
+Blood Bros. is played on fixed screens. The player walks left and right
+along the bottom, things on the screen can be shot to pieces, and enemies
+come in until the gauge at the bottom is empty; then the next scene comes,
+with its own maps. There are 20 scenes, *1-1* to *5-4*. The editor finds
+the game's scene table and each scene's setup routine in the program ROM
+(by their code, so every version of the program works), and reads the game's
+RAM to tell which scene is on screen and how many enemies are left.
+
+The **Scenes** window lists them: the enemy gauge, where the players can
+walk, the ROM addresses of the background and foreground maps (*kept*: the
+scene keeps the one before it), and the first frame each is played on the
+timeline (*go* goes there). *New games begin at* makes the game start at
+any scene, so you can get to *4-4* without playing there. It changes only
+where a game starts, not the ROMs, and the timeline saves it
+(`start-scene N`).
+
+The game copies a scene's maps, 16 by 16 cells, from the program ROM into
+video RAM when the scene begins. With *Paint into the scene's map* ticked,
+cells painted in the Tilemaps window go into that map too: the frame shows
+the part it covers. The scene keeps them each time it comes, in the demo
+too, and the timeline runs again from where it first shows the map. This
+is **PCB-compatible**: the map's words change in place, so the patch and
+*Export ROM files* carry the edit in the program ROM files, ready for
+EPROMs. A stroke is one undo step.
 
 ## Layers
 
@@ -125,18 +158,19 @@ palette entry you exported with, or the colours will be rounded.
 
 ## What it can't do yet
 
-Stage and enemy editing are next. They will come in two modes:
-**PCB-compatible**, where every edit fits in the original ROMs and the
-exported files can be burnt to EPROMs for the board, and **native**, where
-stages and enemy lists can grow past the ROMs' sizes and only these
-programs can run them.
+Stage and enemy editing come in two modes: **PCB-compatible**, where every
+edit fits in the original ROMs and the exported files can be burnt to
+EPROMs for the board (Blood Bros.' map painting is the first), and
+**native**, where stages and enemy lists can grow past the ROMs' sizes and
+only these programs can run them (not yet).
 
-- **Stages (maps).** The tilemaps live in video RAM, which the game program
-  fills from level data in its program ROM. Painting cells in the Tilemaps
-  window changes video RAM only, and the game redraws over it. Saving stage
-  edits needs each game's level format, found in the program ROMs. A tracer
-  that records which ROM bytes end up in which tilemap cells is the next step.
-- **Enemies.** When and where enemies come is in the program ROMs too.
-  Editing them as boxes on the timeline needs each game's enemy tables.
+- **Stages (maps).** Blood Bros.' scene maps can be painted (above). On
+  the other games, painting changes video RAM only, and the game redraws
+  over it: saving their stage edits needs each game's level format. A
+  tracer that records which ROM bytes end up in which tilemap cells is
+  the step for them.
+- **Enemies and objects.** When and where enemies come, and the things on
+  the screen that can be shot, are in each scene's setup in the program
+  ROM. Editing them as boxes is next, on Blood Bros. first.
 - **Palettes**, except Exzisus' PROMs, are written by the game program too,
   so they can't be saved yet either.

@@ -94,6 +94,27 @@ private:
     int w_ = 0, h_ = 0;
 };
 
+// The map of a tilemap layer that a scene puts on screen, in the program
+// ROM: its own, or, when it has none, the one an earlier scene left there.
+// `owner` is the scene the map is from, `last` the last scene that keeps it
+// on screen; null: no scene map for the layer.
+const SceneMap *scene_map(const std::vector<SceneInfo> &scenes, int scene, int layer, int *owner, int *last) {
+    const auto own = [&](int i) -> const SceneMap * {
+        for (const SceneMap &m : scenes[static_cast<size_t>(i)].maps)
+            if (m.layer == layer) return &m;
+        return nullptr;
+    };
+    if (scene < 0 || scene >= static_cast<int>(scenes.size())) return nullptr;
+    int o = scene;
+    while (o >= 0 && !own(o)) --o;
+    if (o < 0) return nullptr;
+    int l = scene;
+    while (l + 1 < static_cast<int>(scenes.size()) && !own(l + 1)) ++l;
+    *owner = o;
+    *last = l;
+    return own(o);
+}
+
 enum class PathAction { None, SavePatch, ExportRoms, ExportPng, ImportPng, SaveTimeline, LoadTimeline };
 
 // What changes at frame f of a timeline: "coin1 down, p1_b1 up".
@@ -158,6 +179,7 @@ private:
     void tilemap_window();
     void sprites_window();
     void timeline_window();
+    void scenes_window();
     void path_popup();
     void status_bar();
 
@@ -175,6 +197,7 @@ private:
     void save_screenshot(const fs::path &path);
     void self_test_step(int frame);
     void set_hidden_layers(u32 mask);
+    int first_frame_of(int first_scene, int last_scene) const;
 
     const Options &o_;
     Session &session_;
@@ -204,7 +227,7 @@ private:
 
     // Windows.
     bool show_game_ = true, show_tiles_ = true, show_editor_ = true, show_palette_ = true, show_tilemap_ = true,
-         show_sprites_ = true, show_timeline_ = true;
+         show_sprites_ = true, show_timeline_ = true, show_scenes_ = true;
 
     // Timeline window.
     float tl_zoom_ = 3.0f;    // pixels a frame (before the display's scale)
@@ -255,6 +278,8 @@ private:
     int map_zoom_ = 1;
     bool map_grid_ = false;
     int map_mode_ = 0;  // 0 pick, 1 paint
+    bool map_rom_ = true;       // paint into the scene's map in the program ROM too
+    bool map_stroke_ = false;   // painting cells: one undo step
     Texture map_tex_;
     std::vector<u32> map_px_;
 
@@ -490,6 +515,8 @@ void App::run(int frames, const fs::path &screenshot) {
         }
 
         doc_.sync();
+        // Program bytes undone or redone: the game runs again from its start.
+        if (doc_.take_bytes_changed()) timeline_.changed_from(0);
         run_game();
         palette_ = doc_.inspect().palette();
         // The sprites on screen (boards list unused entries too, off it).
@@ -603,6 +630,7 @@ void App::draw_ui() {
     if (show_tilemap_) tilemap_window();
     if (show_sprites_) sprites_window();
     if (show_timeline_) timeline_window();
+    if (show_scenes_) scenes_window();
     path_popup();
     status_bar();
 }
@@ -669,6 +697,7 @@ void App::menu_bar() {
         ImGui::MenuItem("Tilemaps", nullptr, &show_tilemap_);
         ImGui::MenuItem("Sprites", nullptr, &show_sprites_);
         ImGui::MenuItem("Timeline", nullptr, &show_timeline_);
+        ImGui::MenuItem("Scenes", nullptr, &show_scenes_, !doc_.inspect().scenes().empty());
         ImGui::EndMenu();
     }
     ImGui::Separator();
@@ -728,6 +757,13 @@ void App::game_window() {
             ImGui::PopID();
         }
         if (mask != hidden_layers_) set_hidden_layers(mask);
+    }
+    // What the game is doing, on boards that know their game.
+    if (const GameState g = doc_.inspect().game_state(); !g.section.empty()) {
+        ImGui::TextDisabled("Now");
+        ImGui::SameLine();
+        if (g.enemies >= 0) ImGui::Text("%s, %d of %d enemies left", g.section.c_str(), g.enemies_left, g.enemies);
+        else ImGui::TextUnformatted(g.section.c_str());
     }
 
     game_tex_.update(renderer_, v.width, v.height, game.frame());
@@ -1129,7 +1165,8 @@ void App::palette_window() {
 }
 
 // A tilemap in video RAM, drawn whole. Pick a cell's tile to edit it, or
-// paint the open tile into cells (video RAM only: the game redraws it).
+// paint the open tile into cells: video RAM, which the game redraws, and on
+// boards that know their scenes the scene's map in the program ROM too.
 void App::tilemap_window() {
     ImGui::SetNextWindowPos(ImVec2(556 * scale_, 338 * scale_), ImGuiCond_FirstUseEver);
     ImGui::SetNextWindowSize(ImVec2(420 * scale_, 244 * scale_), ImGuiCond_FirstUseEver);
@@ -1161,11 +1198,33 @@ void App::tilemap_window() {
     ImGui::SameLine();
     ImGui::RadioButton("Paint", &map_mode_, 1);
     const bool can_paint = !block_.tiles.empty() && block_.bank == layer.bank;
+    // The scene on screen and its map of this layer in the program ROM:
+    // painted cells go there too, so the scene has them each time it comes
+    // and the edited ROMs (patch, Export ROMs) carry them to the PCB.
+    const std::vector<SceneInfo> scenes = doc_.inspect().scenes();
+    int owner = -1, last = -1;
+    const SceneMap *rom_map = scene_map(scenes, doc_.inspect().game_state().scene, layer_, &owner, &last);
     if (map_mode_ == 1) {
         ImGui::SameLine();
-        if (can_paint) ImGui::TextDisabled("tile %05X, colour %u (video RAM only)", block_.tiles.front(), block_.colour);
+        if (can_paint) ImGui::TextDisabled("tile %05X, colour %u", block_.tiles.front(), block_.colour);
         else ImGui::TextDisabled("open a tile of %s first", bank.name.c_str());
     }
+    if (!scenes.empty()) {
+        ImGui::Checkbox("Paint into the scene's map", &map_rom_);
+        ImGui::SetItemTooltip("Cells painted in the framed part go into the map the game copies to video RAM\n"
+                              "when the scene begins, so the scene keeps them. The edit fits the PCB's EPROMs:\n"
+                              "the patch and Export ROMs carry it.\n"
+                              "Off, or outside the frame, paint only changes video RAM until the game redraws it.");
+        ImGui::SameLine();
+        if (!rom_map) {
+            ImGui::TextDisabled("no scene map on screen: video RAM only");
+        } else {
+            std::string of = scenes[static_cast<size_t>(owner)].name;
+            if (last > owner) of += " (kept to " + scenes[static_cast<size_t>(last)].name + ")";
+            ImGui::TextDisabled("map of %s, %dx%d at %05x in the program ROM", of.c_str(), rom_map->w, rom_map->h, rom_map->address);
+        }
+    }
+    const bool into_rom = map_mode_ == 1 && map_rom_ && rom_map;
 
     const int pw = layer.cols * tw, ph = layer.rows * th;
     map_px_.assign(static_cast<size_t>(pw) * ph, kBackdrop);
@@ -1183,6 +1242,11 @@ void App::tilemap_window() {
     ImGui::InvisibleButton("cells", ImVec2(pw * z, ph * z));
     ImDrawList *dl = ImGui::GetWindowDrawList();
     add_pixels(dl, map_tex_.id(), origin, ImVec2(origin.x + pw * z, origin.y + ph * z));
+    if (map_rom_ && rom_map) {  // the part of the layer the scene's map covers
+        const ImVec2 b(origin.x + rom_map->w * tw * z, origin.y + rom_map->h * th * z);
+        dl->AddRect(origin, b, IM_COL32(0, 0, 0, 200), 0.0f, 0, 3.0f);
+        dl->AddRect(origin, b, IM_COL32(255, 255, 255, 230));
+    }
     if (map_grid_) {
         for (int c = 1; c < layer.cols; ++c)
             dl->AddLine(ImVec2(origin.x + c * tw * z, origin.y), ImVec2(origin.x + c * tw * z, origin.y + ph * z),
@@ -1201,9 +1265,25 @@ void App::tilemap_window() {
             dl->AddRect(a, ImVec2(a.x + tw * z, a.y + th * z), IM_COL32(255, 220, 0, 255));
             if (map_mode_ == 0 && ImGui::IsItemClicked())
                 select_tile(layer.bank, cell.code, cell.colour % std::max(1u, bank.colours));
-            else if (map_mode_ == 1 && can_paint && ImGui::IsMouseDown(ImGuiMouseButton_Left))
-                doc_.inspect().set_cell(layer_, c, r, {block_.tiles.front(), block_.colour % layer.colours});
+            else if (map_mode_ == 1 && can_paint && ImGui::IsItemActive()) {
+                const Cell to{block_.tiles.front(), block_.colour % layer.colours};
+                doc_.inspect().set_cell(layer_, c, r, to);
+                if (into_rom && c < rom_map->w && r < rom_map->h) {
+                    // One undo step a stroke.
+                    if (!map_stroke_) doc_.begin_edit();
+                    map_stroke_ = true;
+                    const u16 w = doc_.inspect().map_word(layer_, to);
+                    const u8 bytes[2] = {static_cast<u8>(w >> 8), static_cast<u8>(w)};
+                    doc_.write_bytes("maincpu", rom_map->address + static_cast<u32>(r * rom_map->w + c) * 2, bytes);
+                    // The game runs again from where it first shows the map.
+                    if (doc_.take_bytes_changed()) timeline_.changed_from(first_frame_of(owner, last));
+                }
+            }
         }
+    }
+    if (map_stroke_ && !ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+        doc_.end_edit();
+        map_stroke_ = false;
     }
     ImGui::EndChild();
     ImGui::End();
@@ -1276,6 +1356,12 @@ void App::timeline_window() {
     Timeline &t = timeline_;
     const double hz = doc_.game().video().refresh_hz;
     const std::vector<int> keys = t.keyframes();
+    // The main keyframes: where a section of the game begins (a scene, the
+    // title...), or where the controls change on boards that can't tell.
+    const std::vector<Section> sections = t.sections();
+    std::vector<int> main_keys;
+    for (const Section &sec : sections) main_keys.push_back(sec.start);
+    if (sections.empty()) main_keys = keys;
     const int shown = t.current() - 1;  // the frame on screen
     auto go = [&](int f) {
         paused_ = true;
@@ -1284,12 +1370,12 @@ void App::timeline_window() {
     };
     auto prev_key = [&] {
         int k = 0;
-        for (int key : keys)
+        for (int key : main_keys)
             if (key < shown) k = key;
         return k;
     };
     auto next_key = [&] {
-        for (int key : keys)
+        for (int key : main_keys)
             if (key > shown) return key;
         return t.length() - 1;
     };
@@ -1324,6 +1410,8 @@ void App::timeline_window() {
     ImGui::EndDisabled();
     ImGui::SameLine();
     ImGui::Text("frame %d of %d  %s", std::max(shown, 0), t.length(), frame_time(std::max(shown, 0), hz).c_str());
+    ImGui::SetItemTooltip("Going to a frame loads the save state the timeline keeps\nevery %d frames before it (%zu now, %zu KiB) and runs on from there.",
+                          Timeline::kInterval, t.snapshot_count(), t.snapshot_bytes() / 1024);
     ImGui::SameLine();
     if (t.current() < t.length()) ImGui::TextDisabled("playing the timeline back");
     else ImGui::TextColored(ImVec4(1.0f, 0.35f, 0.3f, 1.0f), paused_ ? "at the end: playing records" : "recording");
@@ -1343,8 +1431,6 @@ void App::timeline_window() {
     ImGui::SliderInt("New press", &tl_new_length_, 1, 60, "%d frames");
     ImGui::SameLine();
     ImGui::Checkbox("Player 2", &tl_p2_);
-    ImGui::SameLine();
-    ImGui::TextDisabled("%zu snapshots, %zu KiB", t.snapshot_count(), t.snapshot_bytes() / 1024);
 
     // The lanes shown: player 2's when asked for or used.
     std::vector<int> lanes;
@@ -1402,7 +1488,8 @@ void App::timeline_window() {
             dl->AddLine(ImVec2(x, o.y + ruler_h * 0.8f), ImVec2(x, o.y + ruler_h), dim);
         }
 
-    // Phases, from the controls.
+    // The game's sections, as the board tells them (with the enemies left
+    // in a scene drawn along its bottom), or the phases the controls give.
     const Phases ph = t.phases();
     const int end = t.length();
     auto band = [&](int a, int b, ImU32 colour, const char *name) {
@@ -1414,9 +1501,31 @@ void App::timeline_window() {
         dl->AddText(ImVec2(x0 + 4 * s, y_phase + 1 * s), IM_COL32(255, 255, 255, 230), name);
         dl->PopClipRect();
     };
-    band(0, ph.credit >= 0 ? ph.credit : end, IM_COL32(70, 80, 150, 255), "attract mode, demo");
-    if (ph.credit >= 0) band(ph.credit, ph.playing >= 0 ? ph.playing : end, IM_COL32(160, 115, 30, 255), "credit");
-    if (ph.playing >= 0) band(ph.playing, end, IM_COL32(40, 125, 65, 255), "playing");
+    auto section_colour = [](const std::string &n) {
+        if (n.starts_with("demo")) return IM_COL32(110, 70, 150, 255);
+        if (n == "ending") return IM_COL32(170, 130, 30, 255);
+        if (!n.empty() && n[0] >= '1' && n[0] <= '9')  // a scene: a colour a stage
+            return (n[0] - '0') % 2 ? IM_COL32(40, 125, 65, 255) : IM_COL32(30, 105, 120, 255);
+        return IM_COL32(70, 80, 110, 255);
+    };
+    if (!sections.empty()) {
+        for (const Section &sec : sections) {
+            band(sec.start, sec.end, section_colour(sec.name), sec.name.c_str());
+            const float x0 = std::max(fx(sec.start), left), x1 = std::min(fx(sec.end), clip_max.x);
+            for (float x = x0; x < x1; x += 2 * s) {
+                const FrameState *st = t.state_at(frame_at(x));
+                if (!st || st->enemies == 0xff || st->enemies == 0) continue;
+                // A strip under the name, as tall as the share of enemies left.
+                const float h = 3 * s * st->enemies_left / st->enemies;
+                dl->AddRectFilled(ImVec2(x, y_phase + phase_h - 1 * s - h), ImVec2(x + 2 * s, y_phase + phase_h - 1 * s),
+                                  IM_COL32(255, 110, 90, 200));
+            }
+        }
+    } else {
+        band(0, ph.credit >= 0 ? ph.credit : end, IM_COL32(70, 80, 150, 255), "attract mode, demo");
+        if (ph.credit >= 0) band(ph.credit, ph.playing >= 0 ? ph.playing : end, IM_COL32(160, 115, 30, 255), "credit");
+        if (ph.playing >= 0) band(ph.playing, end, IM_COL32(40, 125, 65, 255), "playing");
+    }
 
     // Keyframes: a mark across the lanes, and its picture where there's room.
     struct Thumb {
@@ -1426,15 +1535,20 @@ void App::timeline_window() {
     };
     std::vector<Thumb> thumbs;
     float room = -1e9f;
-    for (int k : keys) {
+    for (int k : main_keys) {
         const float x = fx(k);
         if (x < left - thumb_w || x > clip_max.x) continue;
-        dl->AddLine(ImVec2(x, y_thumb), ImVec2(x, bottom), IM_COL32(255, 255, 255, 40));
+        dl->AddLine(ImVec2(x, y_thumb), ImVec2(x, bottom), IM_COL32(255, 255, 255, sections.empty() ? 40 : 90));
         if (x >= room) {
-            thumbs.push_back({k, x, t.thumbnail(k)});
+            thumbs.push_back({k, x, sections.empty() ? t.thumbnail(k) : t.section_picture(k)});
             room = x + thumb_w + 3 * s;
         }
     }
+    if (!sections.empty())  // where the controls change: across the lanes
+        for (int k : keys) {
+            const float x = fx(k);
+            if (x >= left && x <= clip_max.x) dl->AddLine(ImVec2(x, y_lanes), ImVec2(x, bottom), IM_COL32(255, 255, 255, 30));
+        }
     if (!thumbs.empty()) {
         constexpr int tw = Timeline::kThumbW, th = Timeline::kThumbH;
         const int n = static_cast<int>(thumbs.size());
@@ -1501,19 +1615,32 @@ void App::timeline_window() {
     if (hovered && m.x >= left && mf >= 0) {
         if (m.y < y_lanes) {
             // Ruler, phases, pictures: go there.
-            const char *phase = ph.playing >= 0 && mf >= ph.playing ? "playing"
+            std::string phase = ph.playing >= 0 && mf >= ph.playing ? "playing"
                                 : ph.credit >= 0 && mf >= ph.credit ? "credit"
                                                                     : "attract mode";
+            if (const FrameState *st = t.state_at(mf)) {
+                phase = t.section_names()[st->section];
+                if (st->enemies != 0xff)
+                    phase += ", " + std::to_string(st->enemies_left) + " of " + std::to_string(st->enemies) + " enemies left";
+            } else if (!sections.empty()) {
+                phase = "not run since it changed";
+            }
             const Thumb *thumb = nullptr;
             for (const Thumb &th_ : thumbs)
                 if (m.y >= y_thumb && m.x >= th_.x && m.x < th_.x + thumb_w) thumb = &th_;
-            if (thumb) {
+            if (thumb && !sections.empty()) {
+                const auto sec = std::find_if(sections.begin(), sections.end(),
+                                              [&](const Section &x) { return x.start == thumb->frame; });
+                ImGui::SetTooltip("%s: frames %d to %d (%s)\nclick to go to its start", sec->name.c_str(), sec->start,
+                                  sec->end - 1, frame_time(sec->end - sec->start, hz).c_str());
+                if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) go(thumb->frame + 1);
+            } else if (thumb) {
                 const std::string what = changes_at(t, thumb->frame);
                 ImGui::SetTooltip("keyframe %d (%s): %s\nclick to go there", thumb->frame,
                                   frame_time(thumb->frame, hz).c_str(), what.c_str());
                 if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) go(thumb->frame + 1);
             } else {
-                ImGui::SetTooltip("frame %d (%s), %s", mf, frame_time(mf, hz).c_str(), phase);
+                ImGui::SetTooltip("frame %d (%s), %s", mf, frame_time(mf, hz).c_str(), phase.c_str());
                 if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) tl_scrub_ = true;
             }
         } else if (!tl_drag_) {
@@ -1570,6 +1697,100 @@ void App::timeline_window() {
     }
     tl_show_now_ = false;
     ImGui::EndChild();
+    ImGui::End();
+}
+
+// The first frame on the timeline that shows one of the scenes from
+// first_scene to last_scene (in a game or a demo), or the frame on screen.
+int App::first_frame_of(int first_scene, int last_scene) const {
+    const int now = std::max(timeline_.current() - 1, 0);
+    for (int f = 0; f < now; ++f)
+        if (const FrameState *s = timeline_.state_at(f); s && s->scene >= first_scene && s->scene <= last_scene) return f;
+    return now;
+}
+
+// The game's scenes, on boards that know their game: each with its enemy
+// gauge, where the players walk and its tile maps in the program ROM. New
+// games can begin at any of them, to get to it without playing there.
+void App::scenes_window() {
+    const std::vector<SceneInfo> scenes = doc_.inspect().scenes();
+    if (scenes.empty()) return;
+    ImGui::SetNextWindowPos(ImVec2(1000 * scale_, 60 * scale_), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(440 * scale_, 470 * scale_), ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin("Scenes", &show_scenes_)) {
+        ImGui::End();
+        return;
+    }
+    const GameState g = doc_.inspect().game_state();
+    ImGui::TextDisabled("Now");
+    ImGui::SameLine();
+    if (g.enemies >= 0) ImGui::Text("%s, %d of %d enemies left", g.section.c_str(), g.enemies_left, g.enemies);
+    else ImGui::TextUnformatted(g.section.empty() ? "-" : g.section.c_str());
+
+    // Where new games begin: changing it changes the game, so the timeline
+    // runs again from its start.
+    const int start = doc_.inspect().start_scene();
+    ImGui::SetNextItemWidth(90 * scale_);
+    if (ImGui::BeginCombo("New games begin at", scenes[static_cast<size_t>(std::clamp(start, 0, static_cast<int>(scenes.size()) - 1))].name.c_str())) {
+        for (size_t i = 0; i < scenes.size(); ++i)
+            if (ImGui::Selectable(scenes[i].name.c_str(), static_cast<int>(i) == start)) {
+                doc_.inspect().set_start_scene(static_cast<int>(i));
+                timeline_.invalidate();
+                timeline_.seek(timeline_.current());
+            }
+        ImGui::EndCombo();
+    }
+    ImGui::SetItemTooltip("Insert a coin and start: the game begins there.\nSaved with the timeline.");
+
+    // Where each scene is on the timeline (the first time it comes).
+    const std::vector<Section> sections = timeline_.sections();
+    const ImGuiTableFlags flags = ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_ScrollY |
+                                  ImGuiTableFlags_SizingFixedFit;
+    if (ImGui::BeginTable("scenes", 5, flags)) {
+        ImGui::TableSetupScrollFreeze(0, 1);
+        ImGui::TableSetupColumn("Scene");
+        ImGui::TableSetupColumn("Enemies");
+        ImGui::TableSetupColumn("Walk x");
+        ImGui::TableSetupColumn("Maps (BG, FG)");
+        ImGui::TableSetupColumn("On the timeline", ImGuiTableColumnFlags_WidthStretch);
+        ImGui::TableHeadersRow();
+        for (size_t i = 0; i < scenes.size(); ++i) {
+            const SceneInfo &sc = scenes[i];
+            ImGui::TableNextRow();
+            ImGui::PushID(static_cast<int>(i));
+            ImGui::TableNextColumn();
+            const bool now = g.scene == static_cast<int>(i);
+            ImGui::Selectable(sc.name.c_str(), now, ImGuiSelectableFlags_SpanAllColumns | ImGuiSelectableFlags_AllowOverlap);
+            ImGui::SetItemTooltip("its entry in the scene table: %05x\nthe routine that sets it up: %05x", sc.entry, sc.setup);
+            ImGui::TableNextColumn();
+            ImGui::Text("%d", sc.enemies);
+            ImGui::TableNextColumn();
+            ImGui::Text("%d-%d", sc.left, sc.right);
+            ImGui::TableNextColumn();
+            for (int layer = 0; layer < 2; ++layer) {
+                if (layer) ImGui::SameLine();
+                const auto m = std::find_if(sc.maps.begin(), sc.maps.end(), [&](const SceneMap &x) { return x.layer == layer; });
+                if (m != sc.maps.end()) ImGui::Text("%05x", m->address);
+                else ImGui::TextDisabled("kept ");
+            }
+            ImGui::TableNextColumn();
+            const auto at = std::find_if(sections.begin(), sections.end(),
+                                         [&](const Section &x) { return x.scene == static_cast<int>(i) && !x.name.starts_with("demo"); });
+            if (at != sections.end()) {
+                if (ImGui::SmallButton("go")) {
+                    paused_ = true;
+                    timeline_.seek(at->start + 1);
+                    tl_show_now_ = true;
+                }
+                ImGui::SameLine();
+                ImGui::Text("frame %d", at->start);
+            } else {
+                ImGui::TextDisabled("not reached");
+            }
+            ImGui::PopID();
+        }
+        ImGui::EndTable();
+    }
     ImGui::End();
 }
 

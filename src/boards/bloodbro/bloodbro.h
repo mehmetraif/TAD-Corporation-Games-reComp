@@ -79,6 +79,12 @@ public:
     std::vector<SpriteInfo> sprites() const override;
     std::vector<std::string> layers() const override;
     void set_hidden_layers(u32 mask) override { hidden_layers_ = mask; }
+    RamView work_ram() const override;
+    GameState game_state() const override;
+    std::vector<SceneInfo> scenes() const override { return scenes_; }
+    void set_start_scene(int scene) override { start_scene_ = scene; }
+    int start_scene() const override { return start_scene_; }
+    u16 map_word(int, const Cell &c) const override { return static_cast<u16>(((c.colour & 15) << 12) | (c.code & 0xfff)); }
 
     static constexpr u32 kMainClock = 10'000'000;   // 20 MHz / 2
     static constexpr u32 kSoundClock = 3'579'545;   // 7.15909 MHz / 2: Z80, YM3812
@@ -127,6 +133,8 @@ private:
     Inputs in_{};
 
     u32 hidden_layers_ = 0;  // the editor's: bit n hides layer n
+    std::vector<SceneInfo> scenes_;  // found in the program ROM
+    int start_scene_ = 0;            // the editor's: where new games begin
     std::vector<u32> frame_;
 };
 

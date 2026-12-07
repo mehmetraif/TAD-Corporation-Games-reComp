@@ -6,6 +6,7 @@
 
 #include <filesystem>
 #include <map>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -50,6 +51,17 @@ public:
     std::vector<u8> read_block(const Block &block) const;
     void write_block(const Block &block, const std::vector<u8> &pens);
 
+    // Bytes of a ROM region other than the graphics (the program's: a
+    // scene's map, say), edited with undo like the tiles.
+    std::span<const u8> region(const std::string &name) const { return session_.set.region(name); }
+    void write_bytes(const std::string &region, u32 offset, std::span<const u8> bytes);
+    // Whether such bytes changed (written, undone, redone) since the last call.
+    bool take_bytes_changed() {
+        const bool changed = bytes_changed_;
+        bytes_changed_ = false;
+        return changed;
+    }
+
     // Edits between begin_edit() and end_edit() undo as one step; an edit
     // outside them is a step of its own.
     void begin_edit();
@@ -73,6 +85,8 @@ public:
     bool export_rom_files(const std::filesystem::path &dir, std::string &error) const;
 
 private:
+    // A tile's pens, or (bank < 0) bytes of the region regions_[-1 - bank]
+    // from offset `code`.
     struct TileEdit {
         int bank;
         u32 code;
@@ -81,6 +95,7 @@ private:
     using Step = std::vector<TileEdit>;
 
     void put_tile(int bank, u32 code, const u8 *pens);
+    void put(const TileEdit &e, bool forward);
     void apply(const Step &step, bool forward);
 
     frontend::Session &session_;
@@ -92,6 +107,8 @@ private:
     std::map<std::pair<int, u32>, size_t> pending_index_;
     long saved_ = 0;  // undo_.size() when saved; -1 when that state can't come back
     bool decode_ = false;
+    std::vector<std::string> regions_;  // regions edited as bytes
+    bool bytes_changed_ = false;
 };
 
 }  // namespace tad::editor
