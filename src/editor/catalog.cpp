@@ -12,8 +12,15 @@ namespace tad::editor {
 
 namespace {
 
-constexpr int kCoinAt = 60, kStartAt = 120, kFireFrom = 200;
-constexpr int kObjectsAt = kFireFrom - 10;  // the scene on, nothing shot yet
+constexpr int kCoinAt = 60, kStartAt = 120;
+// The scene is on once its enemy script runs: a stage's first scene shows
+// the stage's card before that (Blood Bros.: until about frame 530). Its
+// objects are cropped from the picture this many frames later, once it has
+// faded in and its name has gone, before any firing; then the firing starts,
+// for `frames` frames. If the scene never comes on, firing starts at
+// kNeverOn.
+constexpr int kObjectsAfter = 200, kNeverOn = 900;
+constexpr int kMaxBox = 256;  // a half box over this is something else in the field
 constexpr int kMaxSteps = 48, kMaxAnimFrames = 600;
 
 u32 bcd(u32 v) {
@@ -39,6 +46,18 @@ int total_frames(const std::vector<AnimStep> &a) {
 }
 
 }  // namespace
+
+CatalogEntry::Kind kind_of(const CatalogTable &table, const CatalogEntry &e) {
+    using K = CatalogEntry::Kind;
+    switch (table.holds) {
+    case CatalogTable::Holds::Shots:
+    case CatalogTable::Holds::Thrown: return K::Weapon;
+    case CatalogTable::Holds::Falling: return K::Item;
+    case CatalogTable::Holds::Enemies: break;
+    }
+    if (!e.half_w && !e.half_h) return K::Effect;
+    return e.hits >= 99 || e.hits == 0 || e.points == 0 ? K::Npc : K::Enemy;
+}
 
 std::string stage_of(const std::string &scene_name) {
     const size_t dash = scene_name.find('-');
@@ -81,8 +100,12 @@ void CatalogScan::run() {
     }
     cat.tables = ins->catalog_tables();
     const std::vector<SceneInfo> scenes = ins->scenes();
-    if (cat.tables.empty() || scenes.empty()) {
+    if (cat.tables.empty()) {
         error = "the database knows only Blood Bros. for now";
+        return finish();
+    }
+    if (scenes.empty()) {
+        error = "no scenes found in the program";
         return finish();
     }
     scenes_ = static_cast<int>(scenes.size());
@@ -95,9 +118,10 @@ void CatalogScan::run() {
         CatalogEntry &e = found[{table, l.type}];
         e.table = table;
         e.type = l.type;
-        ++e.lives;
-        e.scripted += l.scripted;
-        ++e.scenes[l.scene];
+        for (CatalogEntry::Came *c : {&e.came, &e.scenes[l.scene]}) {
+            ++c->lives;
+            c->scripted += l.scripted;
+        }
         e.hits = std::max(e.hits, l.hits);
         e.points = std::max(e.points, l.points);
         e.half_w = std::max(e.half_w, l.half_w);
@@ -120,16 +144,18 @@ void CatalogScan::run() {
         std::vector<std::vector<std::unique_ptr<Life>>> open(cat.tables.size());
         for (size_t t = 0; t < cat.tables.size(); ++t) open[t].resize(static_cast<size_t>(cat.tables[t].count));
         std::srand(static_cast<unsigned>(sc) * 77u + 1u);
-        int dir = 0;
-        for (int f = 0; f < frames_ && !stop_; ++f) {
+        int dir = 0, on = -1, fire_from = kNeverOn;
+        bool fire = false;
+        for (int f = 0; f < fire_from + frames_ && !stop_; ++f) {
             Inputs in;
             if (f >= kCoinAt && f < kCoinAt + 6) in.player[0] |= kCoin;
             if (f >= kStartAt && f < kStartAt + 6) in.player[0] |= kStart;
-            if (f > kFireFrom) {
+            if (fire || f >= kNeverOn) {
                 if ((f / 4) % 2) in.player[0] |= kButton1;
                 if (f % 97 == 0) in.player[0] |= kButton2;
                 if (f % 40 == 0) dir = std::rand() % 5;
-                in.player[0] |= dir == 0 ? kLeft : dir == 1 ? kRight : dir == 2 ? kUp : dir == 3 ? kDown : 0;
+                static const u32 dirs[] = {kLeft, kRight, kUp, kDown, 0};
+                in.player[0] |= dirs[dir];
             }
             game->run_frame(in);
             const RamView r = ins->work_ram();
@@ -137,7 +163,10 @@ void CatalogScan::run() {
             auto word = [&](u32 a) { return static_cast<u16>(r.byte(a) << 8 | r.byte(a + 1)); };
             auto at = [&](u32 slot, int field) -> u32 { return slot + static_cast<u32>(field); };
 
-            if (f == kObjectsAt && g.scene == sc) {
+            if (on < 0 && g.scene == sc && g.script) on = f;
+            if (!fire && on >= 0 && f == on + kObjectsAfter) {
+                fire = true;
+                fire_from = f;
                 const VideoInfo v = game->video();
                 const u32 *px = game->frame();
                 for (const SceneObject &o : scenes[static_cast<size_t>(sc)].objects) {
@@ -150,7 +179,12 @@ void CatalogScan::run() {
                     for (int y = y0; y < y1; ++y)
                         for (int x = x0; x < x1; ++x)
                             c.picture[static_cast<size_t>(y - y0) * c.w + x - x0] = 0xff000000u | px[y * v.width + x];
-                    cat.objects.push_back(std::move(c));
+                    auto same = std::find_if(cat.objects.begin(), cat.objects.end(), [&](const CatalogObject &k) {
+                        return k.scene == c.scene && k.object.type == c.object.type && k.w == c.w && k.h == c.h &&
+                               k.picture == c.picture;
+                    });
+                    if (same != cat.objects.end()) ++same->count;
+                    else cat.objects.push_back(std::move(c));
                 }
             }
 
@@ -165,20 +199,26 @@ void CatalogScan::run() {
                         l.reset();
                     }
                     if (!type) continue;
+                    // Where its moves started: the field moves on as it does,
+                    // so it's read on its first two frames.
+                    auto scripted = [&] {
+                        if (tab.origin < 0) return false;
+                        const u32 origin = static_cast<u32>(word(at(slot, tab.origin))) << 16 | word(at(slot, tab.origin + 2));
+                        return moves.count(origin - 1) > 0;
+                    };
                     if (!l) {
                         l = std::make_unique<Life>();
                         l->type = type;
                         l->scene = g.scene >= 0 ? g.scene : sc;
+                        l->scripted = scripted();
                         continue;  // its other fields can still be the slot's last thing's
                     }
                     Life &life = *l;
                     if (++life.age == 1) {
-                        if (tab.origin >= 0) {
-                            const u32 origin = static_cast<u32>(word(at(slot, tab.origin))) << 16 | word(at(slot, tab.origin + 2));
-                            life.scripted = moves.count(origin - 1) > 0;
-                        }
+                        life.scripted = life.scripted || scripted();
                         // Who sent it: the nearest enemy.
-                        if (enemies >= 0 && static_cast<int>(t) != enemies && tab.x >= 0 && tab.y >= 0) {
+                        if (enemies >= 0 && static_cast<int>(t) != enemies && tab.holds != CatalogTable::Holds::Shots &&
+                            tab.x >= 0 && tab.y >= 0) {
                             const CatalogTable &e = cat.tables[static_cast<size_t>(enemies)];
                             long best = -1;
                             for (int k = 0; k < e.count; ++k) {
@@ -199,8 +239,12 @@ void CatalogScan::run() {
                         const u32 p = static_cast<u32>(word(at(slot, tab.points))) << 16 | word(at(slot, tab.points + 2));
                         life.points = std::max(life.points, static_cast<int>(bcd(p)));
                     }
-                    if (tab.half_w >= 0) life.half_w = std::max<int>(life.half_w, static_cast<s16>(word(at(slot, tab.half_w))));
-                    if (tab.half_h >= 0) life.half_h = std::max<int>(life.half_h, static_cast<s16>(word(at(slot, tab.half_h))));
+                    auto box = [&](int field, int &half) {
+                        const int v = field >= 0 ? static_cast<s16>(word(at(slot, field))) : 0;
+                        if (v > 0 && v <= kMaxBox) half = std::max(half, v);
+                    };
+                    box(tab.half_w, life.half_w);
+                    box(tab.half_h, life.half_h);
                     if (tab.damage >= 0) life.damage.insert(r.byte(at(slot, tab.damage)));
                     if (tab.frame < 0 || life.hit || life.anim_frames >= kMaxAnimFrames) continue;
                     const u32 frame = word(at(slot, tab.frame)), attr = tab.attr >= 0 ? word(at(slot, tab.attr)) : 0;
@@ -223,18 +267,9 @@ void CatalogScan::run() {
         done_ = sc + 1;
     }
 
-    using K = CatalogEntry::Kind;
-    using H = CatalogTable::Holds;
     for (auto &[key, e] : found) {
         if (e.animation.empty()) continue;  // never on screen
-        switch (cat.tables[static_cast<size_t>(e.table)].holds) {
-        case H::Shots:
-        case H::Thrown: e.kind = K::Weapon; break;
-        case H::Falling: e.kind = K::Item; break;
-        case H::Enemies:
-            e.kind = !e.half_w && !e.half_h ? K::Effect : e.hits >= 99 || e.hits == 0 || e.points == 0 ? K::Npc : K::Enemy;
-            break;
-        }
+        e.kind = kind_of(cat.tables[static_cast<size_t>(e.table)], e);
         cat.entries.push_back(std::move(e));
     }
     if (stop_) error = "stopped";

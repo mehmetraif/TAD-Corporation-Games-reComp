@@ -66,6 +66,7 @@ games' own graphics. `scripts/editor-screenshots.sh` takes them again.
 | Sprites | The sprites on screen, as the board's sprite list has them. Ctrl+click groups several (a character), *Add touching* groups those around them, and *PNG out* and *in* take the group as one picture. |
 | Timeline | The game since reset, frame by frame, with a lane for each control. See below. |
 | Scenes | Blood Bros. only: the game's scenes, where new games begin, and each scene's enemy script and objects. See below. |
+| Database | Blood Bros. only: what each level brings, found by playing it, with each thing moving as it does in the game. See below. |
 
 Ctrl+Z / Ctrl+Y undo and redo; Ctrl+S saves the patch. Quitting with edits
 not saved asks first.
@@ -197,6 +198,40 @@ too, and the timeline runs again from where it first shows the map. This
 is **PCB-compatible**: the map's words change in place, so the patch and
 *Export ROM files* carry the edit in the program ROM files, ready for
 EPROMs. A stroke is one undo step.
+
+## The database
+
+The Database window (a tab beside the Editor and the Scenes) lists what
+the game's levels bring, found by playing them. *Scan* plays every scene
+from its start, in a game of its own on another thread, with the ROMs as
+edited so far: a coin, start, then moving about, firing and throwing
+dynamite. It watches the RAM tables the game keeps its things in and
+writes down each type that comes. It takes about half a minute
+(longer where the program runs interpreted); *Stop* ends it.
+
+*By level* puts each level under a header of its own; *All* lists
+everything once. Each level has a table for each kind:
+
+| Kind | What it is |
+|------|-----------|
+| Enemies | In the enemy table, with hits to take and points to give. |
+| NPCs | In the enemy table, but shots don't take them down (no hits, or 99 and more) or they give no points: people and animals (the horses, the carts...). |
+| Items | What falls, from the falling things' table, with the enemies nearest where it came in. |
+| Weapons | The players' shots, with the damage they do, and what enemies fire and throw, with which enemies sent it. |
+| Objects | What each scene puts on screen as it begins (the buildings, the barrels...), cropped from the picture once the scene is on. Ones of a scene that look the same are one row. |
+| Effects | With *Effects* ticked: what the enemy table holds that has no box to hit (smoke, blasts). |
+
+*Look* is the thing as the game draws it: its animation, as it moved the
+longest time it came before it was first hit, plays round and round, in
+the colours it had. Edit its tiles and it shows the edit. *Came* is how
+many times it came in the level, in which scenes, and how many of those
+the scene's enemy script sent; *Hits*, *Points* and *Box* are as its
+slot had them. *PNG out* and *in* take its first frame as one picture,
+as the Sprites window's do.
+
+The kinds are worked out from what was seen, so the scan names them, not
+the game: a thing the scan never met (one only a boss sends, say) isn't
+there, and a scan that played differently may count differently.
 
 ## Layers
 

@@ -19,6 +19,7 @@
 #include <fstream>
 #include <iterator>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -26,6 +27,7 @@
 #include <vector>
 
 #include "boards/games.h"
+#include "editor/catalog.h"
 #include "editor/document.h"
 #include "editor/picture.h"
 #include "editor/scene_trace.h"
@@ -221,6 +223,11 @@ private:
     void objects_tab(const std::vector<SceneInfo> &scenes, int scene);
     void scene_layout(const std::vector<SceneInfo> &scenes, int scene, ImVec2 origin, float sx, float sy, bool *took_click);
     void enemy_window();
+    void database_window();
+    void database_table(CatalogEntry::Kind kind, const std::vector<const CatalogEntry *> &entries,
+                        const std::function<bool(int)> &in_level);
+    void database_objects(const std::vector<const CatalogObject *> &objects);
+    void database_look(const CatalogEntry &e);
     bool scene_frames(int scene, int *from, int *to) const;
     void trace_scene(int scene);
     void frame_preview(u32 frame, u32 attr, float zoom);
@@ -308,7 +315,7 @@ private:
 
     // Windows.
     bool show_game_ = true, show_tiles_ = true, show_editor_ = true, show_palette_ = true, show_tilemap_ = true,
-         show_sprites_ = true, show_timeline_ = true, show_scenes_ = true, show_enemy_ = true;
+         show_sprites_ = true, show_timeline_ = true, show_scenes_ = true, show_enemy_ = true, show_database_ = true;
     bool reset_layout_ = false;
 
     // Timeline window.
@@ -401,6 +408,25 @@ private:
     bool rom_fields_only_ = true;
     Texture preview_tex_;
     std::vector<u32> preview_px_;
+
+    // Database window.
+    std::unique_ptr<CatalogScan> scan_;
+    Catalog catalog_;
+    int db_group_ = 0;  // 0: by level, 1: all as one
+    bool db_effects_ = false;
+    bool focus_database_ = false;  // asked for from the menu
+    // An entry's animation, a picture a step, all the same size, from the
+    // tiles as they were at `revision`.
+    struct DbLook {
+        u64 revision = ~0ull;
+        bool grey = false;
+        int w = 0, h = 0;
+        std::vector<std::vector<u32>> steps;
+        int shown = -1;
+        Texture tex;
+    };
+    std::map<std::pair<int, int>, DbLook> db_looks_;  // by (table, type)
+    std::map<size_t, Texture> db_object_tex_;        // by catalog_.objects index
     Texture map_tex_;
     std::vector<u32> map_px_;
 
@@ -1091,6 +1117,7 @@ void App::draw_ui() {
     if (show_timeline_) timeline_window();
     if (show_scenes_) scenes_window();
     if (show_enemy_) enemy_window();
+    if (show_database_) database_window();
     path_popup();
     mod_popup();
     quit_popup();
@@ -1134,7 +1161,7 @@ void App::dock_space() {
         ImGui::DockBuilderSplitNode(mid, ImGuiDir_Up, 0.55f, &tiles, &maps);
         ImGui::DockBuilderSplitNode(bottom, ImGuiDir_Left, 0.615f, &timeline, &side);
         const std::pair<const char *, ImGuiID> places[] = {
-            {"Game", game},         {"Tiles", tiles},  {"Tilemaps", maps},   {"Editor", right},  {"Scenes", right},
+            {"Game", game},         {"Tiles", tiles},  {"Tilemaps", maps},   {"Editor", right},  {"Scenes", right}, {"Database", right},
             {"Timeline", timeline}, {"Enemy", side},   {"Sprites", side},    {"Palette", side},
         };
         for (const auto &[name, node] : places) ImGui::DockBuilderDockWindow(name, node);
@@ -1223,6 +1250,8 @@ void App::menu_bar() {
         ImGui::MenuItem("Timeline", nullptr, &show_timeline_);
         ImGui::MenuItem("Scenes", nullptr, &show_scenes_, !doc_.inspect().scenes().empty());
         ImGui::MenuItem("Enemy", nullptr, &show_enemy_, !doc_.inspect().slot_tables().empty());
+        if (ImGui::MenuItem("Database", nullptr, &show_database_, !doc_.inspect().catalog_tables().empty()) && show_database_)
+            focus_database_ = true;
         ImGui::Separator();
         if (ImGui::MenuItem("Reset layout")) reset_layout_ = true;
         ImGui::EndMenu();
@@ -2988,6 +3017,290 @@ void App::frame_preview(u32 frame, u32 attr, float zoom) {
     ImDrawList *dl = ImGui::GetWindowDrawList();
     dl->AddRectFilled(o, e, im_colour(kBackdrop));
     add_pixels(dl, preview_tex_.id(), o, e);
+}
+
+// The database: what the game's scenes bring, found by playing each from its
+// start (CatalogScan), by level or all as one, a table a kind.
+void App::database_window() {
+    if (focus_database_) {
+        ImGui::SetNextWindowFocus();
+        focus_database_ = false;
+    }
+    // A tab behind the Editor and the Scenes at first.
+    if (!ImGui::Begin("Database", &show_database_, ImGuiWindowFlags_NoFocusOnAppearing)) {
+        ImGui::End();
+        return;
+    }
+    const std::vector<SceneInfo> &scenes = doc_.inspect().scenes();
+    if (doc_.inspect().catalog_tables().empty() || scenes.empty()) {
+        ImGui::TextWrapped("The database knows only Blood Bros. for now.");
+        ImGui::End();
+        return;
+    }
+    if (scan_ && scan_->finished()) {
+        const std::string error = scan_->error();
+        catalog_ = scan_->take();
+        scan_.reset();
+        db_looks_.clear();
+        db_object_tex_.clear();
+        if (!error.empty()) message("database: " + error);
+    }
+    if (scan_) {
+        const int n = scan_->scenes();
+        char text[64];
+        std::snprintf(text, sizeof text, "scene %d of %d", std::min(scan_->done() + 1, std::max(n, 1)), n);
+        ImGui::ProgressBar(n ? static_cast<float>(scan_->done()) / static_cast<float>(n) : 0.0f, ImVec2(200 * scale_, 0), text);
+        ImGui::SameLine();
+        if (ImGui::Button("Stop")) scan_.reset();
+    } else if (ImGui::Button(catalog_.entries.empty() ? "Scan" : "Scan again")) {
+        scan_ = std::make_unique<CatalogScan>(doc_.loaded_set());
+    }
+    ImGui::SetItemTooltip("Plays every scene from its start in a game of its own: a coin, start, then moving about, "
+                          "firing and throwing dynamite. The ROMs as edited so far.");
+    if (catalog_.entries.empty()) {
+        if (!scan_)
+            ImGui::TextWrapped("Scan to see the enemies, people and animals, items, weapons and objects of each level, "
+                               "with how they move. It takes about half a minute.");
+        ImGui::End();
+        return;
+    }
+    ImGui::SameLine();
+    ImGui::RadioButton("By level", &db_group_, 0);
+    ImGui::SameLine();
+    ImGui::RadioButton("All", &db_group_, 1);
+    ImGui::SameLine();
+    ImGui::Checkbox("Effects", &db_effects_);
+    ImGui::SetItemTooltip("What the enemy table holds that has no box to hit: smoke, blasts...");
+
+    std::vector<std::string> stages;
+    for (const SceneInfo &sc : scenes) {
+        const std::string st = stage_of(sc.name);
+        if (std::find(stages.begin(), stages.end(), st) == stages.end()) stages.push_back(st);
+    }
+    const int groups = db_group_ ? 1 : static_cast<int>(stages.size());
+    ImGui::BeginChild("groups");
+    for (int gi = 0; gi < groups; ++gi) {
+        const std::function<bool(int)> in_level = [&](int scene) {
+            return db_group_ || (scene >= 0 && scene < static_cast<int>(scenes.size()) &&
+                                 stage_of(scenes[static_cast<size_t>(scene)].name) == stages[static_cast<size_t>(gi)]);
+        };
+        const std::string label = (db_group_ ? std::string("All") : "Level " + stages[static_cast<size_t>(gi)]) + "###level" +
+                                  std::to_string(gi);
+        if (!ImGui::CollapsingHeader(label.c_str(), gi == 0 ? ImGuiTreeNodeFlags_DefaultOpen : 0)) continue;
+        ImGui::PushID(gi);
+        using K = CatalogEntry::Kind;
+        for (K kind : {K::Enemy, K::Npc, K::Item, K::Weapon, K::Effect}) {
+            if (kind == K::Effect && !db_effects_) continue;
+            std::vector<const CatalogEntry *> list;
+            for (const CatalogEntry &e : catalog_.entries)
+                if (e.kind == kind && std::any_of(e.scenes.begin(), e.scenes.end(), [&](const auto &s) { return in_level(s.first); }))
+                    list.push_back(&e);
+            if (!list.empty()) database_table(kind, list, in_level);
+        }
+        std::vector<const CatalogObject *> objects;
+        for (const CatalogObject &o : catalog_.objects)
+            if (in_level(o.scene)) objects.push_back(&o);
+        if (!objects.empty()) database_objects(objects);
+        ImGui::PopID();
+    }
+    ImGui::EndChild();
+    ImGui::End();
+}
+
+void App::database_table(CatalogEntry::Kind kind, const std::vector<const CatalogEntry *> &entries,
+                         const std::function<bool(int)> &in_level) {
+    using K = CatalogEntry::Kind;
+    static const char *const names[] = {"Enemies", "NPCs", "Items", "Weapons", "Effects"};
+    static const char *const about[] = {
+        "In the enemy table, with hits to take and points to give.",
+        ("In the enemy table, but shots don't take them down (no hits, or 99 and more) or they give no points: "
+         "people and animals."),
+        "What falls: the falling things' table.",
+        "The players' shots, and what enemies fire and throw.",
+        "In the enemy table with no box to hit.",
+    };
+    const int k = static_cast<int>(kind);
+    const std::string title = std::string(names[k]) + " (" + std::to_string(entries.size()) + ")";
+    ImGui::SeparatorText(title.c_str());
+    ImGui::SetItemTooltip("%s", about[k]);
+    const bool weapons = kind == K::Weapon || kind == K::Item;
+    const ImGuiTableFlags flags = ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingFixedFit;
+    if (!ImGui::BeginTable(names[k], weapons ? 5 : 7, flags)) return;
+    ImGui::TableSetupColumn("Look");
+    ImGui::TableSetupColumn("Type");
+    ImGui::TableSetupColumn("Came", ImGuiTableColumnFlags_WidthStretch);
+    if (weapons) {
+        ImGui::TableSetupColumn(kind == K::Item ? "Fell near" : "Damage / sent by");
+    } else {
+        ImGui::TableSetupColumn("Hits");
+        ImGui::TableSetupColumn("Points");
+        ImGui::TableSetupColumn("Box");
+    }
+    ImGui::TableSetupColumn("Picture");
+    ImGui::TableHeadersRow();
+    const std::vector<SceneInfo> &scenes = doc_.inspect().scenes();
+    for (const CatalogEntry *e : entries) {
+        ImGui::PushID(e);
+        ImGui::TableNextRow();
+        ImGui::TableNextColumn();
+        database_look(*e);
+        ImGui::TableNextColumn();
+        ImGui::Text("%02x", e->type);
+        if (kind == K::Weapon) ImGui::TextDisabled("%s", catalog_.tables[static_cast<size_t>(e->table)].name.c_str());
+        ImGui::TableNextColumn();
+        CatalogEntry::Came came;
+        std::string where;
+        for (const auto &[scene, c] : e->scenes) {
+            if (!in_level(scene)) continue;
+            came.lives += c.lives;
+            came.scripted += c.scripted;
+            if (scene >= 0 && scene < static_cast<int>(scenes.size())) where += (where.empty() ? "" : " ") + scenes[static_cast<size_t>(scene)].name;
+        }
+        ImGui::Text("%d %s", came.lives, came.lives == 1 ? "time" : "times");
+        if (!where.empty()) ImGui::TextDisabled("%s", where.c_str());
+        if (came.scripted) ImGui::TextDisabled("%d by the scenes' scripts", came.scripted);
+        ImGui::TableNextColumn();
+        auto types = [](const std::set<int> &s) {
+            std::string out;
+            for (int t : s) {
+                char b[8];
+                std::snprintf(b, sizeof b, "%s%02x", out.empty() ? "" : " ", t);
+                out += b;
+            }
+            return out;
+        };
+        if (weapons) {
+            if (!e->damage.empty()) {
+                std::string d;
+                for (int v : e->damage) d += (d.empty() ? "" : ", ") + std::to_string(v);
+                ImGui::Text("damage %s", d.c_str());
+            }
+            if (!e->sent_by.empty()) {
+                const std::string by = types(e->sent_by);
+                ImGui::TextWrapped(kind == K::Item ? "%s" : "by %s", by.c_str());
+                ImGui::SetItemTooltip("Types of the enemies nearest where it came in");
+            }
+            if (e->points) ImGui::Text("%d points", e->points);
+        } else {
+            if (e->hits >= 0) ImGui::Text("%d", e->hits);
+            ImGui::TableNextColumn();
+            ImGui::Text("%d", e->points);
+            ImGui::TableNextColumn();
+            if (e->half_w || e->half_h) ImGui::Text("%dx%d", 2 * e->half_w, 2 * e->half_h);
+        }
+        ImGui::TableNextColumn();
+        if (!e->animation.empty()) {
+            const AnimStep &first = e->animation.front();
+            char name[32];
+            std::snprintf(name, sizeof name, "%s_%02x_frame_%x", names[k], e->type, first.frame);
+            sprites_png_buttons(doc_.inspect().frame_sprites(first.frame, first.attr), name);
+        }
+        ImGui::PopID();
+    }
+    ImGui::EndTable();
+}
+
+// The entry's animation as it moved, round and round, in the colours it had.
+void App::database_look(const CatalogEntry &e) {
+    DbLook &l = db_looks_[{e.table, e.type}];
+    if (l.revision != doc_.revision() || l.grey != grey_) {
+        l.revision = doc_.revision();
+        l.grey = grey_;
+        l.shown = -1;
+        l.steps.clear();
+        const PenColour pen = [this, &e](const GfxBank &bank, u32 colour, int p) -> u32 {
+            if (grey_) return pen_colour(bank, colour, p);
+            const size_t i = bank.palette_base + static_cast<size_t>(colour) * (1u << bank.layout.planes) + static_cast<size_t>(p);
+            return 0xff000000u | (i < e.palette.size() ? e.palette[i] & 0xffffff : 0);
+        };
+        std::vector<SpritesPicture> pictures;
+        int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+        for (const AnimStep &s : e.animation) {
+            pictures.push_back(sprites_picture(doc_, doc_.inspect().frame_sprites(s.frame, s.attr), pen));
+            const SpritesPicture &p = pictures.back();
+            if (!p.picture.w || !p.picture.h) continue;
+            const bool first = x0 == x1;
+            x0 = first ? p.x : std::min(x0, p.x);
+            y0 = first ? p.y : std::min(y0, p.y);
+            x1 = first ? p.x + p.picture.w : std::max(x1, p.x + p.picture.w);
+            y1 = first ? p.y + p.picture.h : std::max(y1, p.y + p.picture.h);
+        }
+        l.w = std::min(x1 - x0, 256);
+        l.h = std::min(y1 - y0, 256);
+        if (l.w > 0 && l.h > 0)
+            for (const SpritesPicture &p : pictures) {
+                std::vector<u32> px(static_cast<size_t>(l.w) * l.h, 0);
+                for (int y = 0; y < p.picture.h; ++y)
+                    for (int x = 0; x < p.picture.w; ++x) {
+                        const int dx = p.x - x0 + x, dy = p.y - y0 + y;
+                        if (dx < l.w && dy < l.h) px[static_cast<size_t>(dy) * l.w + dx] = p.picture.px[static_cast<size_t>(y) * p.picture.w + x];
+                    }
+                l.steps.push_back(std::move(px));
+            }
+    }
+    const float box = 72 * scale_;
+    if (l.steps.empty()) {
+        ImGui::Dummy(ImVec2(box, box / 2));
+        return;
+    }
+    int total = 0;
+    for (const AnimStep &s : e.animation) total += s.frames;
+    int t = static_cast<int>(ImGui::GetTime() * 60.0) % std::max(total, 1), step = 0;
+    while (step + 1 < static_cast<int>(e.animation.size()) && t >= e.animation[static_cast<size_t>(step)].frames)
+        t -= e.animation[static_cast<size_t>(step++)].frames;
+    step = std::min(step, static_cast<int>(l.steps.size()) - 1);
+    if (step != l.shown) {
+        l.tex.update(renderer_, l.w, l.h, l.steps[static_cast<size_t>(step)].data());
+        l.shown = step;
+    }
+    const float zoom = std::min({2.0f * scale_, box / static_cast<float>(l.w), box / static_cast<float>(l.h)});
+    const ImVec2 o = ImGui::GetCursorScreenPos();
+    const ImVec2 end(o.x + l.w * zoom, o.y + l.h * zoom);
+    ImGui::Dummy(ImVec2(std::max(l.w * zoom, box), l.h * zoom));
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(o, end, im_colour(kBackdrop));
+    add_pixels(dl, l.tex.id(), o, end);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("%zu frames of animation, %d frames round", e.animation.size(), total);
+}
+
+void App::database_objects(const std::vector<const CatalogObject *> &objects) {
+    const std::string title = "Objects (" + std::to_string(objects.size()) + ")";
+    ImGui::SeparatorText(title.c_str());
+    ImGui::SetItemTooltip("What each scene puts on screen as it begins, as the picture had it then");
+    const ImGuiTableFlags flags = ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingFixedFit;
+    if (!ImGui::BeginTable("objects", 5, flags)) return;
+    ImGui::TableSetupColumn("Look");
+    ImGui::TableSetupColumn("Type");
+    ImGui::TableSetupColumn("Scene", ImGuiTableColumnFlags_WidthStretch);
+    ImGui::TableSetupColumn("Hits");
+    ImGui::TableSetupColumn("Box");
+    ImGui::TableHeadersRow();
+    const std::vector<SceneInfo> &scenes = doc_.inspect().scenes();
+    const float box = 72 * scale_;
+    for (const CatalogObject *o : objects) {
+        const size_t index = static_cast<size_t>(o - catalog_.objects.data());
+        ImGui::PushID(static_cast<int>(index));
+        ImGui::TableNextRow();
+        ImGui::TableNextColumn();
+        Texture &tex = db_object_tex_[index];
+        if (!tex) tex.update(renderer_, o->w, o->h, o->picture.data());
+        const float zoom = std::min({2.0f * scale_, box / static_cast<float>(o->w), box / static_cast<float>(o->h)});
+        const ImVec2 at = ImGui::GetCursorScreenPos();
+        ImGui::Dummy(ImVec2(std::max(o->w * zoom, box), o->h * zoom));
+        add_pixels(ImGui::GetWindowDrawList(), tex.id(), at, ImVec2(at.x + o->w * zoom, at.y + o->h * zoom));
+        ImGui::TableNextColumn();
+        ImGui::Text("%02x", o->object.type);
+        if (o->count > 1) ImGui::TextDisabled("x%d", o->count);
+        ImGui::TableNextColumn();
+        if (o->scene >= 0 && o->scene < static_cast<int>(scenes.size())) ImGui::TextUnformatted(scenes[static_cast<size_t>(o->scene)].name.c_str());
+        ImGui::TableNextColumn();
+        if (o->object.hp) ImGui::Text("%d", o->object.hp.value);
+        ImGui::TableNextColumn();
+        if (o->object.half_w && o->object.half_h) ImGui::Text("%dx%d", 2 * o->object.half_w.value, 2 * o->object.half_h.value);
+        ImGui::PopID();
+    }
+    ImGui::EndTable();
 }
 
 // The enemy of the spawn step picked: what the game put in its slot as it
