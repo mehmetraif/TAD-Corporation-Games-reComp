@@ -139,7 +139,7 @@ LoadReport load(const SetDef &set, const FileSource &files, LoadedSet &out) {
         std::string error;
         auto data = files.find(rom, crc_ok, error);
         if (!data) {
-            report.missing.push_back(rom.name);
+            (rom.optional ? report.optional_missing : report.missing).push_back(rom.name);
             continue;
         }
         if (!crc_ok) report.wrong_crc.push_back(rom.name);

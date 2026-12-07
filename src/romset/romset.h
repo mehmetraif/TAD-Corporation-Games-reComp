@@ -32,6 +32,7 @@ struct Rom {
     const char *region;
     u32 offset;
     Load load = Load::Plain;
+    bool optional = false;  // not used by the runtime: a dump without it still plays
 };
 
 struct SetDef {
@@ -78,6 +79,7 @@ struct LoadReport {
     bool ok = false;
     std::vector<std::string> missing;    // files not found
     std::vector<std::string> wrong_crc;  // found by name, but a different dump
+    std::vector<std::string> optional_missing;  // optional files not found (the set still loads)
     std::string error;
     std::string summary() const;
 };
@@ -88,7 +90,7 @@ FileSource sources_for(const SetDef &set, const std::filesystem::path &roms);
 
 // Loads every ROM of the set into its regions, checking CRCs. A file found by
 // name with a different CRC still loads (reported in wrong_crc); missing files
-// fail the load.
+// fail the load, except optional ones (left zero, reported in optional_missing).
 LoadReport load(const SetDef &set, const FileSource &files, LoadedSet &out);
 
 }  // namespace tad::romset

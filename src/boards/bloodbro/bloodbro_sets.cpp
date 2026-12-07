@@ -27,7 +27,7 @@ constexpr Region kRegions[] = {
     {"blood_bros_bk__=c=1990_tad_corp.u064.4d", 0x100000, 0x1aa87ee6, "bgtiles", 0},  \
     {"blood_bros_obj__=c=1990_tad_corp.u078.2n", 0x100000, 0xd27c3952, "sprites", 0}, \
     {"bb_08.u095.5a", 0x20000, 0xdeb1b975, "oki", 0},                                 \
-    {"cb006.u083.6c", 0x100, 0xb2b89a74, "proms", 0}
+    {"cb006.u083.6c", 0x100, 0xb2b89a74, "proms", 0, Load::Plain, true}
 
 constexpr Rom kBloodbro[] = {
     {"2.u021.7n", 0x20000, 0x204dca6e, "maincpu", 0x00001, Load::Interleave16},
