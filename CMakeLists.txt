@@ -167,6 +167,29 @@ if(TADRECOMP_TESTS)
   target_link_libraries(m68k_singlestep PRIVATE tadcore)
   target_include_directories(m68k_singlestep PRIVATE tests)
 
+  # The recompiler against the interpreter: code generated (at build time)
+  # from a ROM of random instructions, run in lockstep with the interpreter.
+  add_executable(m68k_fuzz_rom tests/m68k_fuzz_rom.cpp)
+  target_link_libraries(m68k_fuzz_rom PRIVATE tadrecompgen)
+  set(fuzz ${CMAKE_CURRENT_BINARY_DIR}/fuzz)
+  set(fuzz_sources ${fuzz}/fuzz_m68k.cpp)
+  foreach(n 00 01 02 03)
+    list(APPEND fuzz_sources ${fuzz}/fuzz_m68k_${n}.cpp)
+  endforeach()
+  add_custom_command(OUTPUT ${fuzz}/fuzz.bin ${fuzz}/fuzz.cover
+                     COMMAND ${CMAKE_COMMAND} -E make_directory ${fuzz}
+                     COMMAND m68k_fuzz_rom ${fuzz}/fuzz.bin ${fuzz}/fuzz.cover
+                     DEPENDS m68k_fuzz_rom VERBATIM)
+  add_custom_command(OUTPUT ${fuzz_sources}
+                     COMMAND tadrecomp-gen --raw ${fuzz}/fuzz.bin --name fuzz --out ${fuzz} --no-vectors
+                             --cover ${fuzz}/fuzz.cover --files 4 --chunk 256
+                     DEPENDS tadrecomp-gen ${fuzz}/fuzz.bin ${fuzz}/fuzz.cover VERBATIM)
+  set_source_files_properties(${fuzz_sources} PROPERTIES GENERATED TRUE
+                              COMPILE_OPTIONS $<IF:$<CXX_COMPILER_ID:MSVC>,/w,-w>)
+  add_executable(m68k_lockstep tests/m68k_lockstep.cpp ${fuzz_sources})
+  target_link_libraries(m68k_lockstep PRIVATE tadcore)
+  add_test(NAME m68k_lockstep COMMAND m68k_lockstep ${fuzz}/fuzz.bin)
+
   add_executable(romset_test tests/romset_test.cpp)
   target_link_libraries(romset_test PRIVATE tadcore)
   target_include_directories(romset_test PRIVATE tests)
