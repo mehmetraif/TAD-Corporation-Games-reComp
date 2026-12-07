@@ -68,10 +68,13 @@ bool same_sprites(const std::vector<SpriteInfo> &a, const std::vector<SpriteInfo
 bool same_object(const CatalogObject &a, const CatalogObject &b) {
     const SceneObject &p = a.object, &q = b.object;
     if (p.tiles != q.tiles || p.type != q.type || p.hp.value != q.hp.value || p.half_w.value != q.half_w.value ||
-        p.half_h.value != q.half_h.value || a.layer != b.layer || a.states.size() != b.states.size())
+        p.half_h.value != q.half_h.value || a.layer != b.layer || a.states.size() != b.states.size() ||
+        a.falls != b.falls || a.with != b.with || a.lead != b.lead || a.play.size() != b.play.size())
         return false;
     for (size_t i = 0; i < a.states.size(); ++i)
         if (!same_sprites(a.states[i], b.states[i])) return false;
+    for (size_t i = 0; i < a.play.size(); ++i)
+        if (a.play[i].frames != b.play[i].frames || !same_sprites(a.play[i].sprites, b.play[i].sprites)) return false;
     return true;
 }
 
@@ -109,6 +112,10 @@ std::vector<CatalogObject> scene_objects(const Inspect &ins, int scene) {
         o.object = objects[i];
         o.layer = looks[i].layer;
         o.states = std::move(looks[i].states);
+        o.play = std::move(looks[i].play);
+        o.falls = looks[i].falls;
+        o.with = std::move(looks[i].with);
+        o.lead = looks[i].lead;
         o.palette = palette;
         auto same = std::find_if(out.begin(), out.end(), [&](const CatalogObject &k) { return same_object(k, o); });
         if (same != out.end()) ++same->count;

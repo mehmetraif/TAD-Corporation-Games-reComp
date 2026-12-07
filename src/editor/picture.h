@@ -60,6 +60,24 @@ SpritesPicture sprites_picture(const Document &doc, const std::vector<SpriteInfo
 bool put_sprites_picture(Document &doc, const std::vector<SpriteInfo> &sprites, const Picture &picture,
                          const PenColour &pen, PutResult &result, std::string &error);
 
+// An animation of sprites (ObjectLook::play) on one canvas: the box all its
+// pictures fall in (x, y its top left where the sprites are), and one of
+// them drawn there.
+struct PlayBox {
+    int x = 0, y = 0, w = 0, h = 0;
+};
+PlayBox play_box(const Document &doc, const std::vector<LookFrame> &play);
+Picture play_picture(const Document &doc, const std::vector<SpriteInfo> &sprites, const PlayBox &box,
+                     const PenColour &pen);
+// Its frames for a GIF, `rate` game frames a second, each a 50th of a
+// second (2 hundredths) or more, a picture kept while it doesn't change.
+struct PlayFrame {
+    Picture picture;
+    int delay = 2;  // hundredths of a second
+};
+std::vector<PlayFrame> play_frames(const Document &doc, const std::vector<LookFrame> &play, const PenColour &pen,
+                                   double rate = 60.0);
+
 // The palette as a picture: 16 pens a row, each `cell` pixels square.
 Picture palette_picture(const std::vector<u32> &palette, int cell);
 // The colours of such a picture, of any cell size: `pens` of them.

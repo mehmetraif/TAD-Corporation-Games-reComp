@@ -26,6 +26,12 @@ RomValue rom_word(std::span<const u8> p, u32 at) { return {at, 2, static_cast<s1
 struct Code {
     u32 object_a = 0, object_b = 0;  // put an object's record into its slot (two kinds)
     u32 handlers = 0;                // each enemy type's routine
+    // What a scene's routine of each frame calls to make things fall
+    // (falls_of()): with a record (a0) and a slot (a1), each kind of
+    // SceneFall::Kind; and with a slot (a0), run its script's next step or
+    // clear its first step's cells.
+    std::array<u32, 3> fall{};
+    u32 run_step = 0, clear_cells = 0;
 };
 
 // The objects a scene's setup routine puts on screen, from its start to its
@@ -226,6 +232,84 @@ std::string scene_name(u8 id) {
     return buf;
 }
 
+bool slot_flags(u32 a) { return (a & 1) && a >= 0x80001 && a < 0x86000; }
+
+// What a scene's routine of each frame makes fall: blocks like
+//   btst    #2, guard+1        0839 0002 xxxx xxxx   (falling: no more)
+//   bne     next
+//   btst    #6, $85c26         (the scene's enemies all beaten)
+//   bne     go
+//   btst    #1, trigger+1      0839 0001 xxxx xxxx   (or lea trigger, a0;
+//   beq     next                                     btst #1, 1(a0))
+// go: things that come (smoke, blasts), then any of
+//   lea     record(pc), a0; lea slot, a1; jsr fall     41fa dddd 43f9 ... 4eb9 ...
+//   lea     slot, a1; move.w #n, d7; moveq #0, d0; move.b d0, 0(a1);
+//           lea $60(a1), a1; dbra d7      (n + 1 slots freed)
+//   clr.b   slot (move.b #0)             13fc 0000 xxxx xxxx
+//   lea     slot, a0; jsr run_step       (its script's next step)
+//   lea     slot, a0; move.l #script, $14(a0); jsr clear_cells
+// till the next block, or the routine's rts.
+std::vector<SceneFall> falls_of(std::span<const u8> p, const Code &code, u32 from, u32 end) {
+    std::vector<SceneFall> out;
+    std::optional<SceneFall> b;
+    auto close = [&] {
+        if (b && (!b->starts.empty() || !b->cleared.empty())) out.push_back(std::move(*b));
+        b.reset();
+    };
+    u32 a0 = 0, a1 = 0, script = 0;
+    int count = -1;
+    bool zero = false;
+    for (u32 a = from; a + 2 <= end; a += 2) {
+        const u16 w = word_at(p, a);
+        const auto at = [&](u32 k) { return a + k + 2 <= end ? word_at(p, a + k) : u16{0}; };
+        const auto long_of = [&](u32 k) { return a + k + 4 <= end ? long_at(p, a + k) : 0u; };
+        if (w == 0x0839 && at(2) == 2 && slot_flags(long_of(4))) {
+            close();
+            b = SceneFall{};
+            b->at = a;
+            continue;
+        }
+        if (!b) continue;
+        if (w == 0x0839 && at(2) == 1 && slot_flags(long_of(4)) && !b->trigger) b->trigger = long_of(4) - 1;
+        if (w == 0x41f9) {
+            a0 = long_of(2);
+            script = 0;
+            if (at(6) == 0x0828 && at(8) == 1 && at(10) == 1 && !b->trigger) b->trigger = a0;
+        }
+        if (w == 0x43f9) {
+            a1 = long_of(2);
+            count = -1;
+            zero = false;
+        }
+        if (w == 0x41fa && at(4) == 0x43f9 && at(10) == 0x4eb9) {
+            const u32 to = long_of(12);
+            for (size_t k = 0; k < code.fall.size(); ++k)
+                if (code.fall[k] && to == code.fall[k])
+                    b->starts.push_back({long_of(6), a + 2 + static_cast<u32>(static_cast<s16>(at(2))),
+                                         static_cast<SceneFall::Kind>(k)});
+        }
+        if (w == 0x217c && at(6) == 0x0014) script = long_of(2);
+        if (w == 0x4eb9 && a0) {
+            const u32 to = long_of(2);
+            if (to && to == code.run_step) {
+                auto it = std::find_if(b->steps.begin(), b->steps.end(), [&](const auto &k) { return k.first == a0; });
+                if (it == b->steps.end()) b->steps.push_back({a0, 1});
+                else ++it->second;
+            }
+            if (to && to == code.clear_cells) b->cleared.push_back({a0, script});
+        }
+        if ((w & 0xff00) == 0x7e00) count = w & 0xff;
+        if (w == 0x3e3c) count = at(2);
+        if (w == 0x7000) zero = true;
+        if (w == 0x1340 && at(2) == 0 && at(4) == 0x43e9 && at(6) == ram::kSlotSize && at(8) == 0x51cf && a1 &&
+            count >= 0 && zero)
+            for (int i = 0; i <= count && i < 256; ++i) b->removed.push_back(a1 + static_cast<u32>(i) * ram::kSlotSize);
+        if (w == 0x13fc && at(2) == 0 && slot_flags(long_of(4) + 1)) b->removed.push_back(long_of(4));
+    }
+    close();
+    return out;
+}
+
 }  // namespace
 
 std::vector<SceneInfo> find_scenes(std::span<const u8> p) {
@@ -260,6 +344,29 @@ std::vector<SceneInfo> find_scenes(std::span<const u8> p) {
     //   lea $818a0, a0 ... lea handlers(pc), a3; movea.l (a3,d0.w), a3; jsr (a3)
     static constexpr std::array<int, 6> kCallHandler = {0x26, 0x73, 0x00, 0x00, 0x4e, 0x93};
     static constexpr std::array<int, 6> kEnemies = {0x41, 0xf9, 0x00, 0x08, 0x18, 0xa0};
+    // The routine each frame, by the scene, as the setups' are called:
+    //   move.b $85c28, d0; andi.w #$ff, d0; lsl.w #2, d0
+    //   lea routines, a0; movea.l (a0,d0.w), a0; jsr (a0)
+    static constexpr std::array<int, 24> kPerFrame = {0x10, 0x39, 0x00, 0x08, 0x5c, 0x28, 0x02, 0x40, 0x00, 0xff, 0xe5, 0x48,
+                                                      0x41, 0xf9, -1,   -1,   -1,   -1,   0x20, 0x70, 0x00, 0x00, 0x4e, 0x90};
+    // What falls (falls_of()). Each starts: move.l a2, $50(a1); bset #2, 1(a1)
+    // then the sprite's: move.w (a0)+, 8(a1); move.w (a0)+, $1c(a1)
+    // the layer's: move.l #0, $18(a1); move.l #0, $1c(a1), and with its
+    // tiles: movea.l $34(a1), a4; movea.l (a0)+, a3; without: move.w (a0)+, $24(a1)
+    static constexpr std::array<int, 18> kFallSprite = {0x23, 0x4a, 0x00, 0x50, 0x08, 0xe9, 0x00, 0x02, 0x00,
+                                                        0x01, 0x33, 0x58, 0x00, 0x08, 0x33, 0x58, 0x00, 0x1c};
+    static constexpr std::array<int, 30> kFallPut = {0x23, 0x4a, 0x00, 0x50, 0x08, 0xe9, 0x00, 0x02, 0x00, 0x01,
+                                                     0x23, 0x7c, 0x00, 0x00, 0x00, 0x00, 0x00, 0x18, 0x23, 0x7c,
+                                                     0x00, 0x00, 0x00, 0x00, 0x00, 0x1c, 0x28, 0x69, 0x00, 0x34};
+    std::array<int, 30> fall_tiles = kFallPut;
+    fall_tiles[26] = 0x33, fall_tiles[27] = 0x58, fall_tiles[28] = 0x00, fall_tiles[29] = 0x24;
+    // move.b #0, 0(a0); moveq #0, d0; movea.l $14(a0), a1; movea.l $34(a0), a2; move.w (a1)+, d1; bmi; move.w d0, (a2)+
+    static constexpr std::array<int, 22> kClearCells = {0x11, 0x7c, 0x00, 0x00, 0x00, 0x00, 0x70, 0x00, 0x22, 0x68, 0x00,
+                                                        0x14, 0x24, 0x68, 0x00, 0x34, 0x32, 0x19, 0x6b, 0x04, 0x34, 0xc0};
+    // tst.b 0(a0); beq; btst #1, 1(a0); bne; movea.l $14(a0), a1; movea.l $34(a0), a2; move.w (a1)+, d0; bmi; move.w d0, (a2)+
+    static constexpr std::array<int, 28> kRunStep = {0x4a, 0x28, 0x00, 0x00, 0x67, -1,   0x08, 0x28, 0x00, 0x01,
+                                                     0x00, 0x01, 0x66, -1,   0x22, 0x68, 0x00, 0x14, 0x24, 0x68,
+                                                     0x00, 0x34, 0x30, 0x19, 0x6b, 0x04, 0x34, 0xc0};
 
     const auto loader = find(p, kLoader);
     if (!loader) return {};
@@ -276,6 +383,17 @@ std::vector<SceneInfo> find_scenes(std::span<const u8> p) {
         code.handlers = static_cast<u32>(*at - 2 + static_cast<s16>(word_at(p, *at - 2)));
         break;
     }
+    if (const auto a = find(p, kFallSprite)) code.fall[0] = static_cast<u32>(*a);
+    if (const auto a = find(p, kFallPut)) code.fall[1] = static_cast<u32>(*a);
+    if (const auto a = find(p, fall_tiles)) code.fall[2] = static_cast<u32>(*a);
+    if (const auto a = find(p, kClearCells)) code.clear_cells = static_cast<u32>(*a);
+    if (const auto a = find(p, kRunStep)) code.run_step = static_cast<u32>(*a);
+    u32 per_frame = 0;
+    for (auto at = find(p, kPerFrame); at; at = find(p, kPerFrame, *at + 2))
+        if (long_at(p, *at + 14) != routines) {
+            per_frame = long_at(p, *at + 14);
+            break;
+        }
 
     std::vector<SceneInfo> out;
     for (u32 i = 0; i < 64; ++i) {
@@ -304,6 +422,12 @@ std::vector<SceneInfo> find_scenes(std::span<const u8> p) {
         }
         if (code.object_a && code.object_b) s.objects = objects_of(p, code, s.setup, static_cast<u32>(end));
         s.script = script_of(p, s.setup, static_cast<u32>(end));
+        if (per_frame && per_frame + i * 4 + 4 <= p.size()) {
+            s.routine = long_at(p, per_frame + i * 4);
+            size_t to = s.routine;
+            while (to + 2 <= p.size() && !(p[to] == 0x4e && p[to + 1] == 0x75)) to += 2;
+            if (s.routine < p.size()) s.falls = falls_of(p, code, s.routine, static_cast<u32>(to));
+        }
         if (s.script) s.steps = steps_of(p, code, s.script);
         // An object a step looks at, by its record (as the scene's objects
         // are shown) rather than its RAM slot.
@@ -383,8 +507,27 @@ std::vector<LiveObject> live_objects(const RamView &ram, const std::vector<Scene
 }
 
 namespace {
-// A tile layer's cells (16 x 16) as a scene's setup leaves them.
+// A tile layer's cells (16 x 16) as a scene's setup leaves them, and which
+// of them to show.
 using Map = std::array<u16, 256>;
+using Mask = std::array<bool, 256>;
+
+// The background's cells at 8c000, the foreground's at 8d000; 32 a row (the
+// setup copies 16), 16 rows. The layer of an address in them, and its cell
+// of the 16 x 16 (r * 16 + c), or -1.
+constexpr u32 kBgCells = 0x8c000, kFgCells = 0x8d000;
+int layer_at(u32 a) { return a >= kFgCells && a < kFgCells + 0x400 ? 1 : a >= kBgCells && a < kBgCells + 0x400 ? 0 : -1; }
+int cell_at(u32 a) {
+    const int layer = layer_at(a);
+    if (layer < 0) return -1;
+    const u32 cell = (a - (layer ? kFgCells : kBgCells)) / 2;
+    return cell % 32 < 16 ? static_cast<int>(cell / 32 * 16 + cell % 32) : -1;
+}
+
+struct Write {
+    int layer = 0, cell = 0;
+    u16 word = 0;
+};
 
 // A tile object's script (record +14 into its slot's +14) runs a step a hit
 // (5bc6; also 5c8e, as its scene's routine says, and 5cfe, a blast), each
@@ -396,25 +539,15 @@ using Map = std::array<u16, 256>;
 //   fffd y h           its box's y offset and half height
 //   fffc               the step's end
 //   fffe, ffff         the last step's end (ffff: it goes)
-// The background's cells at 8c000, the foreground's at 8d000; 32 a row (the
-// setup copies 16), 16 rows. The object's setup (5adc) writes no cell: as
-// set up it is the map's.
-void tile_states(std::span<const u8> p, const SceneObject &so, const std::array<Map, 2> &maps,
-                 const std::array<int, 2> &banks, ObjectLook &l) {
-    if (so.record + 22 > p.size()) return;
-    u32 script = long_at(p, so.record + 14);
-    const u32 at = long_at(p, so.record + 18);
-    const int layer = at >= 0x8d000 && at < 0x8d400 ? 1 : at >= 0x8c000 && at < 0x8c400 ? 0 : -1;
-    if (layer < 0) return;
-    const u32 base = layer ? 0x8d000 : 0x8c000;
-    std::vector<std::vector<std::pair<int, u16>>> steps(1);  // (cell, word) each step writes
+// The cells each step writes.
+std::vector<std::vector<Write>> script_steps(std::span<const u8> p, u32 script, u32 at) {
+    std::vector<std::vector<Write>> steps(1);
     u32 a = at;
-    for (int n = 0; n < 4096 && script + 2 <= p.size(); ++n) {
+    for (int n = 0; n < 4096 && script && script + 2 <= p.size(); ++n) {
         const u16 w = word_at(p, script);
         script += 2;
         if (w < 0xfff9) {
-            const u32 cell = (a - base) / 2;
-            if (a >= base && a < base + 0x400 && cell % 32 < 16) steps.back().push_back({static_cast<int>(cell / 32 * 16 + cell % 32), w});
+            if (const int cell = cell_at(a); cell >= 0) steps.back().push_back({layer_at(a), cell, w});
             a += 2;
         } else if (w >= 0xfffe) {
             break;
@@ -430,76 +563,129 @@ void tile_states(std::span<const u8> p, const SceneObject &so, const std::array<
             script += w == 0xfffa ? 8 : 2;
         }
     }
-    // Its area: the cells its steps write, and its box (x and y as the map
-    // has them).
+    return steps;
+}
+
+// One of a scene's objects, as the looks and the falls need it.
+struct Piece {
+    const SceneObject *so = nullptr;
+    // A tile object: its layer, its place in video RAM, its steps, its area
+    // (the cells its steps write and its box), and the steps each state has
+    // had.
+    int layer = -1;
+    u32 at = 0;
+    std::vector<std::vector<Write>> steps;
+    Mask area{};
+    // A sprite object: its attribute, its depth, and each state's frame.
+    u16 attr = 0;
+    int depth = 0;
+    std::vector<u16> frames;
+    std::vector<int> state_steps;  // either kind: the steps of its script each state has had
+};
+
+void put_cells(std::vector<SpriteInfo> &out, const Map &cells, const Mask &shown, int bank, int dx, int dy) {
+    for (int i = 0; i < 256; ++i) {
+        if (!shown[static_cast<size_t>(i)]) continue;
+        const u16 w = cells[static_cast<size_t>(i)];
+        SpriteInfo s;
+        s.index = i;
+        s.bank = bank;
+        s.colour = w >> 12;
+        s.x = i % 16 * 16 + dx;
+        s.y = i / 16 * 16 + kScreenDy + dy;
+        s.tiles = {w & 0xfffu};
+        out.push_back(std::move(s));
+    }
+}
+
+void apply(std::array<Map, 2> &cells, const std::vector<Write> &step) {
+    for (const Write &k : step) cells[static_cast<size_t>(k.layer)][static_cast<size_t>(k.cell)] = k.word;
+}
+
+// A tile object: as set up the area is the map's; then a state each time a
+// step changes it.
+void tile_states(std::span<const u8> p, const std::array<Map, 2> &maps, const std::array<int, 2> &banks, Piece &pc,
+                 ObjectLook &l) {
+    const SceneObject &so = *pc.so;
+    if (so.record + 22 > p.size()) return;
+    pc.at = long_at(p, so.record + 18);
+    pc.layer = layer_at(pc.at);
+    if (pc.layer < 0) return;
+    pc.steps = script_steps(p, long_at(p, so.record + 14), pc.at);
     int c0 = 16, c1 = -1, r0 = 16, r1 = -1;
     auto take = [&](int c, int r) {
         c0 = std::min(c0, c), c1 = std::max(c1, c), r0 = std::min(r0, r), r1 = std::max(r1, r);
     };
-    for (const auto &step : steps)
-        for (const auto &[cell, w] : step) take(cell % 16, cell / 16);
+    for (const auto &step : pc.steps)
+        for (const Write &k : step)
+            if (k.layer == pc.layer) take(k.cell % 16, k.cell / 16);
     if (so.half_w.value > 0 && so.half_h.value > 0) {
         const auto cell = [](int px) { return std::clamp(px < 0 ? (px - 15) / 16 : px / 16, 0, 15); };
         take(cell(so.x.value - so.half_w.value), cell(so.y.value - so.half_h.value));
         take(cell(so.x.value + so.half_w.value - 1), cell(so.y.value + so.half_h.value - 1));
     }
     if (c1 < c0 || r1 < r0) return;
-    Map cells = maps[static_cast<size_t>(layer)];
+    for (int r = r0; r <= r1; ++r)
+        for (int c = c0; c <= c1; ++c) pc.area[static_cast<size_t>(r * 16 + c)] = true;
+    std::array<Map, 2> cells = maps;
     auto state = [&] {
         std::vector<SpriteInfo> out;
-        for (int r = r0; r <= r1; ++r)
-            for (int c = c0; c <= c1; ++c) {
-                const u16 w = cells[static_cast<size_t>(r * 16 + c)];
-                SpriteInfo s;
-                s.index = r * 16 + c;
-                s.bank = banks[static_cast<size_t>(layer)];
-                s.colour = w >> 12;
-                s.x = c * 16;
-                s.y = r * 16 + kScreenDy;
-                s.tiles = {w & 0xfffu};
-                out.push_back(std::move(s));
-            }
+        put_cells(out, cells[static_cast<size_t>(pc.layer)], pc.area, banks[static_cast<size_t>(pc.layer)], 0, 0);
         return out;
     };
-    l.layer = layer;
+    l.layer = pc.layer;
     l.states.push_back(state());
-    for (const auto &step : steps) {
+    pc.state_steps.push_back(0);
+    for (size_t i = 0; i < pc.steps.size(); ++i) {
         bool changed = false;
-        for (const auto &[cell, w] : step) {
-            u16 &now = cells[static_cast<size_t>(cell)];
-            changed |= now != w;
-            now = w;
+        for (const Write &k : pc.steps[i]) {
+            u16 &now = cells[static_cast<size_t>(k.layer)][static_cast<size_t>(k.cell)];
+            changed |= k.layer == pc.layer && now != k.word;
+            now = k.word;
         }
-        if (changed) l.states.push_back(state());
+        if (changed) {
+            l.states.push_back(state());
+            pc.state_steps.push_back(static_cast<int>(i) + 1);
+        }
     }
 }
 
+std::vector<SpriteInfo> frame_at(std::span<const u8> p, const FrameTables &t, u16 frame, u16 attr, int x, int y) {
+    std::vector<SpriteInfo> out = frame_sprites(p, t, frame, attr);
+    for (SpriteInfo &s : out) {
+        s.x += x;
+        s.y += y + kScreenDy;
+    }
+    return out;
+}
+
 // A sprite object's frame (record +4 into its slot's +8), drawn with its
-// attribute (+2 into +6) at x, y (+6, +8). From type 2 on, its script (+22
+// attribute (+2 into +6) at x, y (+6, +8); its depth +10 (into +0a). From type 2 on, its script (+22
 // into +14) gives it the next frame a hit (5d72): a word under 8000 a frame;
 // fffd y h its box; fffa a b c d a thing comes; fffe, ffff the end; any
 // other a routine and its number.
-void frame_states(std::span<const u8> p, const FrameTables &t, const SceneObject &so, ObjectLook &l) {
+void frame_states(std::span<const u8> p, const FrameTables &t, Piece &pc, ObjectLook &l) {
+    const SceneObject &so = *pc.so;
     const u32 r = so.record;
     if (r + 12 > p.size()) return;
-    const u16 attr = word_at(p, r + 2);
-    auto state = [&](u16 frame) {
-        std::vector<SpriteInfo> out = frame_sprites(p, t, frame, attr);
-        for (SpriteInfo &s : out) {
-            s.x += so.x.value;
-            s.y += so.y.value + kScreenDy;
-        }
-        return out;
+    pc.attr = word_at(p, r + 2);
+    pc.depth = word_at(p, r + 10);
+    auto add = [&](u16 frame, int steps) {
+        l.states.push_back(frame_at(p, t, frame, pc.attr, so.x.value, so.y.value));
+        pc.frames.push_back(frame);
+        pc.state_steps.push_back(steps);
     };
     u16 frame = word_at(p, r + 4);
-    if (frame) l.states.push_back(state(frame));
+    if (frame) add(frame, 0);
     if (so.type < 2 || r + 26 > p.size()) return;
     u32 script = long_at(p, r + 22);
+    int steps = 0;
     for (int n = 0; n < 1024 && script && script + 2 <= p.size(); ++n) {
         const u16 w = word_at(p, script);
         script += 2;
         if (w < 0x8000) {
-            if (w && w != frame) l.states.push_back(state(w));
+            ++steps;
+            if (w && w != frame) add(w, steps);
             frame = w;
         } else if (w >= 0xfffe) {
             break;
@@ -508,14 +694,256 @@ void frame_states(std::span<const u8> p, const FrameTables &t, const SceneObject
         }
     }
 }
+
+// What a fall's pictures show: the sprites and the cells of the objects it
+// takes along, as they are now.
+struct Group {
+    std::array<Map, 2> cells;
+    std::array<Mask, 2> shown{};
+    struct Sprite {
+        u32 slot = 0;
+        int x = 0, y = 0;
+        u16 frame = 0, attr = 0;
+        int depth = 0;  // +0a: drawn from the far depth to the near one
+        bool on = true;
+    };
+    std::vector<Sprite> sprites;  // by slot
+    int fg_x = 0, fg_y = 0;       // the foreground's scroll (85c38, 85c3a)
+    int changes = 0;              // the cells' writes so far
+
+    std::vector<SpriteInfo> picture(std::span<const u8> p, const FrameTables &t, const std::array<int, 2> &banks) const {
+        std::vector<SpriteInfo> out;
+        // The nearest first (on top).
+        std::vector<const Sprite *> near;
+        for (const Sprite &s : sprites)
+            if (s.on && s.frame) near.push_back(&s);
+        std::stable_sort(near.begin(), near.end(), [](const Sprite *a, const Sprite *b) { return a->depth > b->depth; });
+        for (const Sprite *s : near)
+            for (SpriteInfo &k : frame_at(p, t, s->frame, s->attr, s->x, s->y)) out.push_back(std::move(k));
+        put_cells(out, cells[1], shown[1], banks[1], -fg_x, -fg_y);
+        put_cells(out, cells[0], shown[0], banks[0], 0, 0);
+        return out;
+    }
+    // What tells two pictures apart.
+    std::vector<int> key() const {
+        std::vector<int> k = {fg_x, fg_y, changes};
+        for (const Sprite &s : sprites) k.insert(k.end(), {s.x, s.y, s.frame, s.depth, s.on});
+        return k;
+    }
+    Sprite *sprite(u32 slot) {
+        for (Sprite &s : sprites)
+            if (s.slot == slot) return &s;
+        return nullptr;
+    }
+    void add(const Piece &pc, int state) {
+        if (pc.layer >= 0) {
+            for (size_t i = 0; i < 256; ++i) shown[static_cast<size_t>(pc.layer)][i] |= pc.area[i];
+        } else if (!pc.frames.empty() && !sprite(pc.so->slot)) {
+            const size_t k = static_cast<size_t>(std::clamp(state, 0, static_cast<int>(pc.frames.size()) - 1));
+            sprites.push_back({pc.so->slot, pc.so->x.value, pc.so->y.value, pc.frames[k], pc.attr, pc.depth, true});
+            std::sort(sprites.begin(), sprites.end(), [](const Sprite &a, const Sprite &b) { return a.slot < b.slot; });
+        }
+    }
+    void clear(int layer, int cell) {
+        if (layer < 0 || cell < 0) return;
+        cells[static_cast<size_t>(layer)][static_cast<size_t>(cell)] = 0;
+        shown[static_cast<size_t>(layer)][static_cast<size_t>(cell)] = true;
+        ++changes;
+    }
+};
+
+// A thing falling, as its routine runs it each frame.
+struct Motion {
+    SceneFall::Kind kind = SceneFall::Kind::Sprite;
+    u32 slot = 0;
+    u32 list = 0;     // where it reads on in the program ROM
+    s32 y = 0;        // 16.16: the sprite's y, or the foreground's scroll
+    s32 target = 0;   // ... till this
+    u32 speed = 0;    // a frame
+    s16 x = 0, dx = 0;  // the foreground's scroll x; the shake, every 4 frames
+    bool done = false;
+};
+
+constexpr int kStateFrames = 40;   // how long `play` shows each state
+constexpr int kFallFrames = 3600;  // the longest fall it plays
+constexpr int kEndFrames = 60;     // ... and how long its end shows
+constexpr int kAll = 1 << 20;      // all of a script's steps
+
+// A sprite sinks (60e6): y goes on by the speed till the target, the sprite
+// shaking every 4 frames; then its record goes on:
+//   frame, y, depth, target    (frame under 8000)
+//   8000+, dx, target          x moves by dx
+//   ffff                       it goes
+void sink_sprite(std::span<const u8> p, Group &g, Motion &m, int frame) {
+    Group::Sprite *s = g.sprite(m.slot);
+    if (!s || m.list + 8 > p.size()) {
+        m.done = true;
+        return;
+    }
+    const u32 next = static_cast<u32>(m.y) + m.speed;
+    if (next < static_cast<u32>(m.target)) {
+        m.y = static_cast<s32>(next);
+        if ((frame & 3) == 0) {
+            s->x = static_cast<s16>(s->x - m.dx);
+            m.dx = static_cast<s16>(-m.dx);
+        }
+    } else {
+        const u16 w = word_at(p, m.list);
+        if (!(w & 0x8000)) {
+            s->frame = w;
+            s->depth = word_at(p, m.list + 4);
+            m.y = static_cast<s32>((u32{word_at(p, m.list + 2)} << 16) | (static_cast<u32>(m.y) & 0xffff));
+            m.target = static_cast<s32>(u32{word_at(p, m.list + 6)} << 16);
+            m.list += 8;
+        } else if (w != 0xffff) {
+            s->x = static_cast<s16>(s->x + static_cast<s16>(word_at(p, m.list + 2)));
+            m.target = static_cast<s32>(u32{word_at(p, m.list + 4)} << 16);
+            m.list += 6;
+        } else {
+            s->on = false;
+            m.done = true;
+        }
+    }
+    s->y = static_cast<s16>(static_cast<u32>(m.y) >> 16);
+}
+
+// The foreground sinks (6198): its scroll y goes down by the speed till the
+// target, the layer shaking every 4 frames; then the record goes on:
+//   address.l, n, target       n + 1 cells from the address go to 0
+// a target of 0 the end.
+void sink_layer(std::span<const u8> p, Group &g, Motion &m, int frame) {
+    if (m.list + 8 > p.size()) {
+        m.done = true;
+        return;
+    }
+    const s32 next = m.y - static_cast<s32>(m.speed);
+    if (next > m.target) {
+        m.y = next;
+        g.fg_y = static_cast<s16>(static_cast<u32>(m.y) >> 16);
+        if ((frame & 3) == 0) {
+            m.x = static_cast<s16>(m.x - m.dx);
+            g.fg_x = m.x;
+            m.dx = static_cast<s16>(-m.dx);
+        }
+        return;
+    }
+    const u32 a = long_at(p, m.list);
+    const int n = word_at(p, m.list + 4);
+    for (int i = 0; i <= n; ++i) g.clear(layer_at(a + 2 * static_cast<u32>(i)), cell_at(a + 2 * static_cast<u32>(i)));
+    const u16 to = word_at(p, m.list + 6);
+    m.list += 8;
+    m.target = static_cast<s32>(u32{to} << 16);
+    if (!to) m.done = true;
+}
+
+// The cells the foreground's fall clears, from its record's list on: to
+// show them from the start.
+void show_cleared(std::span<const u8> p, Group &g, u32 list) {
+    for (int n = 0; n < 256 && list + 8 <= p.size(); ++n, list += 8) {
+        const u32 a = long_at(p, list);
+        const int count = word_at(p, list + 4);
+        for (int i = 0; i <= count; ++i) {
+            const u32 at = a + 2 * static_cast<u32>(i);
+            if (layer_at(at) >= 0 && cell_at(at) >= 0) g.shown[static_cast<size_t>(layer_at(at))][static_cast<size_t>(cell_at(at))] = true;
+        }
+        if (!word_at(p, list + 6)) break;
+    }
+}
+
+// Starts a fall (6164, 6206, 625a) from its record:
+//   Sprite:    frame, y, depth, target, dx, speed, then its list
+//   PutTiles:  tiles.l, dx, speed, target, then its list; the tiles go in
+//              from the object's place as a script step's do (words under
+//              8000; fffb n: n bytes on)
+//   Tiles:     dx, speed, target, then its list
+std::optional<Motion> start(std::span<const u8> p, Group &g, const SceneFall::Start &st, const Piece *pc) {
+    Motion m;
+    m.kind = st.kind;
+    m.slot = st.slot;
+    u32 r = st.record;
+    if (r + 14 > p.size()) return std::nullopt;
+    if (st.kind == SceneFall::Kind::Sprite) {
+        Group::Sprite *s = g.sprite(st.slot);
+        if (!s) return std::nullopt;
+        s->frame = word_at(p, r);
+        s->y = static_cast<s16>(word_at(p, r + 2));
+        s->depth = word_at(p, r + 4);
+        m.y = static_cast<s32>(u32{word_at(p, r + 2)} << 16);
+        m.target = static_cast<s32>(u32{word_at(p, r + 6)} << 16);
+        m.dx = static_cast<s16>(word_at(p, r + 8));
+        m.speed = word_at(p, r + 10);
+        m.list = r + 12;
+        return m;
+    }
+    if (st.kind == SceneFall::Kind::PutTiles) {
+        if (!pc || pc->layer < 0) return std::nullopt;
+        u32 tiles = long_at(p, r), a = pc->at;
+        for (int n = 0; n < 4096 && tiles + 2 <= p.size(); ++n) {
+            const u16 w = word_at(p, tiles);
+            tiles += 2;
+            if (!(w & 0x8000)) {
+                if (const int cell = cell_at(a); cell >= 0) {
+                    g.cells[static_cast<size_t>(layer_at(a))][static_cast<size_t>(cell)] = w;
+                    g.shown[static_cast<size_t>(layer_at(a))][static_cast<size_t>(cell)] = true;
+                    ++g.changes;
+                }
+                a += 2;
+            } else if (w == 0xfffb) {
+                a += static_cast<u32>(static_cast<s16>(word_at(p, tiles)));
+                tiles += 2;
+            } else {
+                break;
+            }
+        }
+        r += 4;
+    }
+    m.dx = static_cast<s16>(word_at(p, r));
+    m.speed = word_at(p, r + 2);
+    m.target = static_cast<s32>(u32{word_at(p, r + 4)} << 16);
+    m.list = r + 6;
+    show_cleared(p, g, m.list);
+    return m;
+}
+
+// Adds a fall's pictures to `out`, frame by frame, from the group as it is
+// at its start (`motions` started); merged while nothing changes.
+void play_fall(std::span<const u8> p, const FrameTables &t, const std::array<int, 2> &banks, Group &g,
+               std::vector<Motion> &motions, std::vector<LookFrame> &out) {
+    std::vector<int> last;
+    auto add = [&] {
+        std::vector<int> k = g.key();
+        if (!out.empty() && k == last) {
+            ++out.back().frames;
+            return;
+        }
+        last = std::move(k);
+        out.push_back({g.picture(p, t, banks), 1});
+    };
+    out.push_back({g.picture(p, t, banks), 1});
+    last = g.key();
+    for (int f = 1; f <= kFallFrames; ++f) {
+        if (std::all_of(motions.begin(), motions.end(), [](const Motion &m) { return m.done; })) break;
+        // The game moves the sprites before the tile objects each frame.
+        for (Motion &m : motions)
+            if (!m.done && m.kind == SceneFall::Kind::Sprite) sink_sprite(p, g, m, f);
+        for (Motion &m : motions)
+            if (!m.done && m.kind != SceneFall::Kind::Sprite) sink_layer(p, g, m, f);
+        add();
+    }
+    out.back().frames += kEndFrames;
+}
 }  // namespace
 
 // The layers as a scene's setup leaves them: the maps it copies (55c2,
-// 55f6), and where it copies none, the scene's before's.
+// 55f6), and where it copies none, the scene's before's. Then what falls
+// (SceneInfo::falls): the object that starts a fall (its trigger, else its
+// first slot's) plays its states with what goes with it, then the fall as
+// the game's frames have it; each of the others plays its own.
 std::vector<ObjectLook> object_looks(const std::vector<SceneInfo> &scenes, int scene, std::span<const u8> program,
                                      const FrameTables &t, const std::array<int, 2> &banks) {
     std::vector<ObjectLook> out;
     if (scene < 0 || scene >= static_cast<int>(scenes.size())) return out;
+    const SceneInfo &sc = scenes[static_cast<size_t>(scene)];
     std::array<Map, 2> maps{};
     for (int layer = 0; layer < 2; ++layer)
         for (int s = scene; s >= 0; --s) {
@@ -526,11 +954,118 @@ std::vector<ObjectLook> object_looks(const std::vector<SceneInfo> &scenes, int s
                 for (size_t i = 0; i < 256; ++i) maps[static_cast<size_t>(layer)][i] = word_at(program, it->address + 2 * i);
             break;
         }
-    for (const SceneObject &so : scenes[static_cast<size_t>(scene)].objects) {
+    std::vector<Piece> pieces(sc.objects.size());
+    for (size_t i = 0; i < sc.objects.size(); ++i) {
         ObjectLook &l = out.emplace_back();
-        if (so.tiles) tile_states(program, so, maps, banks, l);
-        else frame_states(program, t, so, l);
+        Piece &pc = pieces[i];
+        pc.so = &sc.objects[i];
+        if (pc.so->tiles) tile_states(program, maps, banks, pc, l);
+        else frame_states(program, t, pc, l);
     }
+    auto piece = [&](u32 slot) -> int {
+        for (size_t i = 0; i < pieces.size(); ++i)
+            if (pieces[i].so->slot == slot) return static_cast<int>(i);
+        return -1;
+    };
+    // The cells a piece's state has, on the maps.
+    auto cells_at = [&](std::array<Map, 2> &cells, const Piece &pc, int steps) {
+        for (int i = 0; i < steps && i < static_cast<int>(pc.steps.size()); ++i) apply(cells, pc.steps[static_cast<size_t>(i)]);
+    };
+    auto run = [&](const SceneFall &f, const std::vector<int> &members, int lead, bool with_states) {
+        std::vector<LookFrame> frames;
+        // Each piece's steps as the fall starts: the trigger's all (it's
+        // done), then those the block runs.
+        std::vector<int> done(pieces.size(), 0);
+        if (lead >= 0 && f.trigger == pieces[static_cast<size_t>(lead)].so->slot) done[static_cast<size_t>(lead)] = kAll;
+        for (const auto &[slot, n] : f.steps)
+            if (const int k = piece(slot); k >= 0 && done[static_cast<size_t>(k)] < kAll) done[static_cast<size_t>(k)] += n;
+        if (with_states && lead >= 0) {
+            const Piece &pl = pieces[static_cast<size_t>(lead)];
+            for (size_t s = 0; s < pl.state_steps.size(); ++s) {
+                if (s > 0 && pl.state_steps[s] > done[static_cast<size_t>(lead)]) break;
+                Group g;
+                g.cells = maps;
+                cells_at(g.cells, pl, pl.state_steps[s]);
+                g.add(pl, static_cast<int>(s));
+                for (int k : members) g.add(pieces[static_cast<size_t>(k)], 0);
+                frames.push_back({g.picture(program, t, banks), s ? kStateFrames : kStateFrames * 3 / 2});
+            }
+        }
+        Group g;
+        g.cells = maps;
+        std::vector<int> all = members;
+        if (lead >= 0) all.insert(all.begin(), lead);
+        for (int k : all) {
+            const Piece &pc = pieces[static_cast<size_t>(k)];
+            cells_at(g.cells, pc, done[static_cast<size_t>(k)]);
+            int state = 0;
+            for (size_t s = 0; s < pc.state_steps.size(); ++s)
+                if (pc.state_steps[s] <= done[static_cast<size_t>(k)]) state = static_cast<int>(s);
+            g.add(pc, state);
+        }
+        for (const auto &[slot, script] : f.cleared)
+            if (const int k = piece(slot); k >= 0) {
+                const Piece &pc = pieces[static_cast<size_t>(k)];
+                const u32 s = script ? script : long_at(program, pc.so->record + 14);
+                const std::vector<std::vector<Write>> steps = script_steps(program, s, pc.at);
+                for (const Write &w : steps.front()) g.clear(w.layer, w.cell);
+            }
+        for (u32 slot : f.removed)
+            if (Group::Sprite *s = g.sprite(slot)) s->on = false;
+        std::vector<Motion> motions;
+        for (const SceneFall::Start &st : f.starts) {
+            const int k = piece(st.slot);
+            if (std::find(all.begin(), all.end(), k) == all.end()) continue;
+            if (auto m = start(program, g, st, k >= 0 ? &pieces[static_cast<size_t>(k)] : nullptr)) motions.push_back(*m);
+        }
+        play_fall(program, t, banks, g, motions, frames);
+        return frames;
+    };
+    std::vector<bool> leads(pieces.size());
+    for (const SceneFall &f : sc.falls) {
+        std::vector<int> members;
+        auto take = [&](u32 slot) {
+            const int k = piece(slot);
+            if (k >= 0 && std::find(members.begin(), members.end(), k) == members.end()) members.push_back(k);
+        };
+        for (const SceneFall::Start &st : f.starts) take(st.slot);
+        for (const auto &c : f.cleared) take(c.first);
+        for (const auto &s : f.steps) take(s.first);
+        for (u32 slot : f.removed) take(slot);
+        int lead = f.trigger ? piece(f.trigger) : -1;
+        if (lead < 0 && !members.empty()) lead = members.front();
+        if (lead < 0) continue;
+        members.erase(std::remove(members.begin(), members.end(), lead), members.end());
+        ObjectLook &ll = out[static_cast<size_t>(lead)];
+        if (!leads[static_cast<size_t>(lead)]) {
+            leads[static_cast<size_t>(lead)] = true;
+            ll.play = run(f, members, lead, true);
+            ll.falls = true;
+            for (int k : members) ll.with.push_back(pieces[static_cast<size_t>(k)].so->record);
+        }
+        for (int k : members) {
+            ObjectLook &l = out[static_cast<size_t>(k)];
+            if (leads[static_cast<size_t>(k)] || l.lead) continue;
+            l.lead = pieces[static_cast<size_t>(lead)].so->record;
+            const bool moves = std::any_of(f.starts.begin(), f.starts.end(), [&](const SceneFall::Start &st) {
+                return st.slot == pieces[static_cast<size_t>(k)].so->slot;
+            });
+            if (!moves) continue;
+            // Its own fall, alone: its states, then how it goes down.
+            SceneFall own;
+            own.trigger = pieces[static_cast<size_t>(k)].so->slot;
+            for (const SceneFall::Start &st : f.starts)
+                if (st.slot == pieces[static_cast<size_t>(k)].so->slot) own.starts.push_back(st);
+            l.falls = true;
+            l.play.clear();
+            for (size_t s = 0; s < l.states.size(); ++s) l.play.push_back({l.states[s], s ? kStateFrames : kStateFrames * 3 / 2});
+            for (LookFrame &fr : run(own, {}, k, false)) l.play.push_back(std::move(fr));
+        }
+    }
+    // The rest: their states, each a while.
+    for (ObjectLook &l : out)
+        if (l.play.empty() && l.states.size() > 1)
+            for (size_t s = 0; s < l.states.size(); ++s) l.play.push_back({l.states[s], s ? kStateFrames : kStateFrames * 3 / 2});
     return out;
 }
 

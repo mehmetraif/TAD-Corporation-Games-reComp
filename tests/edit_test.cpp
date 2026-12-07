@@ -554,7 +554,10 @@ public:
         o.half_w.value = o.half_h.value = 8;
         o.tiles = layer >= 0;
         scene[0].objects.push_back(o);
-        looks.push_back({layer, std::move(states)});
+        ObjectLook l;
+        l.layer = layer;
+        l.states = std::move(states);
+        looks.push_back(std::move(l));
     }
 };
 

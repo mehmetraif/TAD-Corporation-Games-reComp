@@ -2,6 +2,7 @@
 #include "editor/picture.h"
 
 #include <algorithm>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -309,6 +310,68 @@ bool put_sheet_picture(Document &doc, int bank, u32 first, u32 count, int per_ro
 // ---------------------------------------------------------------------------
 // Sprites
 // ---------------------------------------------------------------------------
+
+PlayBox play_box(const Document &doc, const std::vector<LookFrame> &play) {
+    // Where the pixels that show are: a cell or sprite all of the
+    // transparent pen takes no room.
+    const PenColour opaque = [](const GfxBank &, u32, int) { return 0xff000000u; };
+    int x0 = INT32_MAX, y0 = INT32_MAX, x1 = INT32_MIN, y1 = INT32_MIN;
+    for (const LookFrame &f : play) {
+        const SpritesPicture p = sprites_picture(doc, f.sprites, opaque);
+        for (int j = 0; j < p.picture.h; ++j)
+            for (int i = 0; i < p.picture.w; ++i)
+                if (p.picture.px[static_cast<size_t>(j) * static_cast<size_t>(p.picture.w) + static_cast<size_t>(i)] >> 24) {
+                    x0 = std::min(x0, p.x + i), y0 = std::min(y0, p.y + j);
+                    x1 = std::max(x1, p.x + i + 1), y1 = std::max(y1, p.y + j + 1);
+                }
+    }
+    if (x1 <= x0 || y1 <= y0) return {};
+    return {x0, y0, x1 - x0, y1 - y0};
+}
+
+Picture play_picture(const Document &doc, const std::vector<SpriteInfo> &sprites, const PlayBox &box,
+                     const PenColour &pen) {
+    Picture out;
+    if (box.w <= 0 || box.h <= 0) return out;
+    out.w = box.w;
+    out.h = box.h;
+    out.px.assign(static_cast<size_t>(box.w) * static_cast<size_t>(box.h), 0);
+    const SpritesPicture p = sprites_picture(doc, sprites, pen);
+    for (int j = 0; j < p.picture.h; ++j) {
+        const int y = p.y - box.y + j;
+        if (y < 0 || y >= box.h) continue;
+        for (int i = 0; i < p.picture.w; ++i) {
+            const int x = p.x - box.x + i;
+            const u32 c = p.picture.px[static_cast<size_t>(j) * static_cast<size_t>(p.picture.w) + static_cast<size_t>(i)];
+            if (x >= 0 && x < box.w && (c >> 24)) out.px[static_cast<size_t>(y) * static_cast<size_t>(box.w) + static_cast<size_t>(x)] = c;
+        }
+    }
+    return out;
+}
+
+std::vector<PlayFrame> play_frames(const Document &doc, const std::vector<LookFrame> &play, const PenColour &pen,
+                                   double rate) {
+    std::vector<PlayFrame> out;
+    const PlayBox box = play_box(doc, play);
+    if (box.w <= 0 || rate <= 0) return out;
+    long total = 0;
+    for (const LookFrame &f : play) total += std::max(f.frames, 1);
+    // Every 50th of a second, the picture the game shows then.
+    const long ticks = std::max(1L, static_cast<long>(static_cast<double>(total) / rate * 50.0));
+    size_t at = 0, shown = SIZE_MAX;
+    long start = 0;
+    for (long k = 0; k < ticks; ++k) {
+        const long frame = static_cast<long>(static_cast<double>(k) * rate / 50.0);
+        while (at + 1 < play.size() && start + std::max(play[at].frames, 1) <= frame) start += std::max(play[at++].frames, 1);
+        if (at == shown && !out.empty()) {
+            out.back().delay += 2;
+            continue;
+        }
+        shown = at;
+        out.push_back({play_picture(doc, play[at].sprites, box, pen), 2});
+    }
+    return out;
+}
 
 SpritesPicture sprites_picture(const Document &doc, const std::vector<SpriteInfo> &sprites, const PenColour &pen) {
     SpritesPicture out;

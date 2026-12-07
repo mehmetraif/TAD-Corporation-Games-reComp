@@ -140,6 +140,7 @@ enum class PathAction {
     ImportSheet,
     ExportSprites,
     ImportSprites,
+    ExportGif,
     ExportPalette,
     ImportPalette,
     SaveTimeline,
@@ -316,6 +317,7 @@ private:
     std::vector<SpriteInfo> sprite_group_;    // picked with Ctrl+click, as they were then
     std::vector<SpriteInfo> picture_sprites_;  // for the PNG out or in asked for
     std::vector<u32> picture_palette_;         // its colours (empty: as they are now)
+    std::vector<LookFrame> picture_play_;      // for the GIF out asked for
     std::vector<u32> palette_;
     std::vector<std::string> layers_;  // the board's, back to front
     u32 hidden_layers_ = 0;            // bit n: layers_[n] not drawn
@@ -421,6 +423,7 @@ private:
     Catalog catalog_;
     int db_group_ = 0;  // 0: by level, 1: all as one
     bool db_effects_ = false;
+    bool db_play_ = true;  // the objects' looks play
     bool focus_database_ = false;  // asked for from the menu
     // An entry's animation, a picture a step, all the same size, from the
     // tiles as they were at `revision`.
@@ -434,11 +437,14 @@ private:
     };
     std::map<std::pair<int, int>, DbLook> db_looks_;  // by (table, type)
     struct DbObjectLook {
-        int state = 0, drawn = -1;  // of CatalogObject::states: shown, and in tex
+        int state = 0, drawn = -1;  // of CatalogObject::states: shown, and in tex (kPlaying + a picture of play)
         u64 revision = ~0ull;
         bool grey = false;
         int w = 0, h = 0;
         Texture tex;
+        PlayBox box;  // of CatalogObject::play
+        u64 box_revision = ~0ull;
+        long frames = 0;
     };
     std::vector<CatalogObject> db_objects_;  // every scene's, read from the program as edited
     u64 db_objects_revision_ = ~0ull;
@@ -3102,6 +3108,10 @@ void App::database_window() {
     ImGui::SameLine();
     ImGui::Checkbox("Effects", &db_effects_);
     ImGui::SetItemTooltip("What the enemy table holds that has no box to hit: smoke, blasts...");
+    ImGui::SameLine();
+    ImGui::Checkbox("Play", &db_play_);
+    ImGui::SetItemTooltip("Plays each object: its states, a while each, then how it falls with what goes with it, "
+                          "frame by frame as the game's code runs it");
     if (catalog_.entries.empty() && !scan_)
         ImGui::TextWrapped("Scan to see the enemies, people and animals, items and weapons of each level, with how they "
                            "move. It takes about half a minute. The objects are read from the program.");
@@ -3303,19 +3313,22 @@ void App::database_objects(const std::vector<const CatalogObject *> &objects) {
     ImGui::SeparatorText(title.c_str());
     ImGui::SetItemTooltip("The objects each scene's setup puts on screen, read from the program: the tile objects from the "
                           "maps it copies into the layers, the sprite objects from their frames; then the state each step "
-                          "of an object's script leaves it in (a step a hit)");
+                          "of an object's script leaves it in (a step a hit), and how the scene's code makes it fall");
     const ImGuiTableFlags flags = ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingFixedFit;
-    if (!ImGui::BeginTable("objects", 6, flags)) return;
+    if (!ImGui::BeginTable("objects", 7, flags)) return;
     ImGui::TableSetupColumn("Look");
     ImGui::TableSetupColumn("Type");
     ImGui::TableSetupColumn("Scene", ImGuiTableColumnFlags_WidthStretch);
     ImGui::TableSetupColumn("Hits");
     ImGui::TableSetupColumn("Box");
+    ImGui::TableSetupColumn("Falls");
     ImGui::TableSetupColumn("Picture");
     ImGui::TableHeadersRow();
     const std::vector<SceneInfo> &scenes = doc_.inspect().scenes();
     const std::vector<TileLayer> layers = doc_.inspect().tile_layers();
     const float box = 72 * scale_;
+    constexpr int kPlaying = 1 << 24;
+    const long now = static_cast<long>(ImGui::GetTime() * 60.0);
     for (const CatalogObject *o : objects) {
         const size_t index = static_cast<size_t>(o - db_objects_.data());
         const int states = static_cast<int>(o->states.size());
@@ -3325,14 +3338,34 @@ void App::database_objects(const std::vector<const CatalogObject *> &objects) {
         DbObjectLook &l = db_object_looks_[index];
         l.state = std::clamp(l.state, 0, std::max(states - 1, 0));
         const std::vector<SpriteInfo> none, &shown = states ? o->states[static_cast<size_t>(l.state)] : none;
-        if (l.revision != doc_.revision() || l.grey != grey_ || l.drawn != l.state) {
+        const bool playing = db_play_ && !o->play.empty();
+        if (playing && l.box_revision != doc_.revision()) {
+            l.box_revision = doc_.revision();
+            l.box = play_box(doc_, o->play);
+            l.frames = 0;
+            for (const LookFrame &f : o->play) l.frames += std::max(f.frames, 1);
+        }
+        // The picture of the play now: the game's frames go on at 60 a second.
+        int want = l.state;
+        if (playing && l.frames > 0) {
+            const long t = now % l.frames;
+            long start = 0;
+            size_t k = 0;
+            while (k + 1 < o->play.size() && start + std::max(o->play[k].frames, 1) <= t) start += std::max(o->play[k++].frames, 1);
+            want = kPlaying + static_cast<int>(k);
+        }
+        const bool seen = ImGui::IsRectVisible(ImVec2(box, box));
+        if (seen && (l.revision != doc_.revision() || l.grey != grey_ || l.drawn != want)) {
             l.revision = doc_.revision();
             l.grey = grey_;
-            l.drawn = l.state;
-            const SpritesPicture p = sprites_picture(doc_, shown, palette_pens(o->palette));
-            l.w = p.picture.w;
-            l.h = p.picture.h;
-            if (l.w > 0 && l.h > 0) l.tex.update(renderer_, l.w, l.h, p.picture.px.data());
+            l.drawn = want;
+            const Picture p = want >= kPlaying
+                                  ? play_picture(doc_, o->play[static_cast<size_t>(want - kPlaying)].sprites, l.box,
+                                                 palette_pens(o->palette))
+                                  : sprites_picture(doc_, shown, palette_pens(o->palette)).picture;
+            l.w = p.w;
+            l.h = p.h;
+            if (l.w > 0 && l.h > 0) l.tex.update(renderer_, l.w, l.h, p.px.data());
         }
         if (l.w > 0 && l.h > 0) {
             const float zoom = std::min({2.0f * scale_, box / static_cast<float>(l.w), box / static_cast<float>(l.h)});
@@ -3342,7 +3375,13 @@ void App::database_objects(const std::vector<const CatalogObject *> &objects) {
             ImDrawList *dl = ImGui::GetWindowDrawList();
             dl->AddRectFilled(at, end, im_colour(kBackdrop));
             add_pixels(dl, l.tex.id(), at, end);
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%dx%d pixels, %zu %s", l.w, l.h, shown.size(), o->layer >= 0 ? "cells" : "sprites");
+            if (ImGui::IsItemHovered()) {
+                if (playing)
+                    ImGui::SetTooltip("%dx%d pixels, %zu pictures over %.1f seconds", l.w, l.h, o->play.size(),
+                                      static_cast<double>(l.frames) / 60.0);
+                else
+                    ImGui::SetTooltip("%dx%d pixels, %zu %s", l.w, l.h, shown.size(), o->layer >= 0 ? "cells" : "sprites");
+            }
         } else {
             ImGui::TextDisabled("nothing to show");
             ImGui::SetItemTooltip("A box with no frame or cells of its own");
@@ -3350,7 +3389,9 @@ void App::database_objects(const std::vector<const CatalogObject *> &objects) {
         if (states > 1) {
             ImGui::SetNextItemWidth(box);
             ImGui::SliderInt("##state", &l.state, 0, states - 1, l.state ? "step %d" : "as set up");
-            ImGui::SetItemTooltip("%d states: as the scene sets it up, then after each step of its script that changes it", states);
+            ImGui::SetItemTooltip("%d states: as the scene sets it up, then after each step of its script that changes it. "
+                                  "The one picked is what PNG out writes%s",
+                                  states, playing ? " (Play off to see it here)" : "");
         }
         ImGui::TableNextColumn();
         const SceneObject &so = o->object;
@@ -3369,11 +3410,47 @@ void App::database_objects(const std::vector<const CatalogObject *> &objects) {
         ImGui::TableNextColumn();
         if (so.half_w.value > 0 && so.half_h.value > 0) ImGui::Text("%dx%d", 2 * so.half_w.value, 2 * so.half_h.value);
         ImGui::TableNextColumn();
+        // What falls with what, as the scene's routine of each frame has it.
+        auto records = [](const std::vector<u32> &list) {
+            std::string out;
+            for (size_t i = 0; i < list.size() && i < 12; ++i) {
+                char r[16];
+                std::snprintf(r, sizeof r, "%s%05x", i ? ", " : "", list[i]);
+                out += r;
+            }
+            if (list.size() > 12) out += ", ...";
+            return out;
+        };
+        if (o->falls && !o->lead) {
+            if (o->with.empty()) ImGui::TextUnformatted("yes");
+            else ImGui::Text("with %zu", o->with.size());
+            ImGui::SetItemTooltip("The scene's code makes it fall when it's shot to pieces, or when the scene's enemies are "
+                                  "all beaten%s%s",
+                                  o->with.empty() ? "" : ". With it, these fall or go: ", records(o->with).c_str());
+        } else if (o->lead) {
+            ImGui::Text("with %05x", o->lead);
+            ImGui::SetItemTooltip(o->falls ? "It falls when the object with record %05x does (its picture plays them together)"
+                                           : "It goes when the object with record %05x falls",
+                                  o->lead);
+        }
+        ImGui::TableNextColumn();
         char name[64];
         std::snprintf(name, sizeof name, "object_%s_%05x_%d",
                       o->scene >= 0 && o->scene < static_cast<int>(scenes.size()) ? scenes[static_cast<size_t>(o->scene)].name.c_str() : "",
                       so.record, l.state);
         sprites_png_buttons(shown, name, &o->palette);
+        if (!o->play.empty()) {
+            if (ImGui::Button("GIF out...")) {
+                picture_play_ = o->play;
+                picture_palette_ = o->palette;
+                char gif[64];
+                std::snprintf(gif, sizeof gif, "object_%s_%05x.gif",
+                              o->scene >= 0 && o->scene < static_cast<int>(scenes.size()) ? scenes[static_cast<size_t>(o->scene)].name.c_str() : "",
+                              so.record);
+                ask_path(PathAction::ExportGif, "Write its play as a GIF that loops", work_dir() / gif);
+            }
+            ImGui::SetItemTooltip("What Play shows: its states, then how it falls, at the game's 60 frames a second");
+        }
         ImGui::PopID();
     }
     ImGui::EndTable();
@@ -3742,6 +3819,17 @@ void App::do_path(PathAction action, const fs::path &path) {
             sprites_picture(doc_, picture_sprites_, picture_palette_.empty() ? pens() : palette_pens(picture_palette_));
         if (p.picture.px.empty()) message("nothing to write");
         else write_picture(path, p.picture);
+        break;
+    }
+    case PathAction::ExportGif: {
+        const std::vector<PlayFrame> frames =
+            play_frames(doc_, picture_play_, picture_palette_.empty() ? pens() : palette_pens(picture_palette_));
+        std::vector<frontend::GifFrame> gif;
+        for (const PlayFrame &f : frames) gif.push_back({f.picture.px, f.delay});
+        if (frames.empty()) message("nothing to write");
+        else if (frontend::write_gif(path, frames.front().picture.w, frames.front().picture.h, gif))
+            message("GIF: " + path.string() + " (" + std::to_string(frames.size()) + " pictures)");
+        else message("not written: " + path.string());
         break;
     }
     case PathAction::ImportSprites: {

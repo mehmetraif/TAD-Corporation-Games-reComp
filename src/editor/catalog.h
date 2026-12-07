@@ -65,6 +65,10 @@ struct CatalogObject {
     SceneObject object;  // as the scene has it
     int layer = -1;      // a tile object's layer in Inspect::tile_layers(); -1: sprites
     std::vector<std::vector<SpriteInfo>> states;  // [0]: as set up; none: nothing to show
+    std::vector<LookFrame> play;                  // its states, then how it falls (ObjectLook::play)
+    bool falls = false;
+    std::vector<u32> with;                        // records of what falls or goes with it
+    u32 lead = 0;                                 // the record of what takes it along when it falls
     std::vector<u32> palette;                     // XRGB, as the scene's setup sets it
     int count = 1;                                // objects of the scene that are the same
 };

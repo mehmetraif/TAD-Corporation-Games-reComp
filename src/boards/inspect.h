@@ -145,6 +145,29 @@ struct SpawnStep {
     u32 object = 0;      // If: the work RAM slot of the object it looks at
 };
 
+// What a scene's routine of each frame makes fall, read from its code: a
+// block that runs once, when the scene's enemies are all beaten or when
+// `trigger` is done (bit 1 of its slot's +1), and no more once its first
+// slot falls (bit 2). Slots are work RAM's.
+struct SceneFall {
+    enum class Kind {
+        Sprite,    // the sprite sinks, shaking, a frame and a y at a time (Blood Bros.: 6164)
+        PutTiles,  // its tiles are put in, then the foreground sinks, shaking, its rows going (6206)
+        Tiles,     // the same without the tiles (625a)
+    };
+    struct Start {
+        u32 slot = 0;
+        u32 record = 0;  // how it falls, in the program ROM
+        Kind kind = Kind::Sprite;
+    };
+    u32 at = 0;                                // the block, in the program ROM
+    u32 trigger = 0;                           // 0: the scene's end only
+    std::vector<Start> starts;
+    std::vector<u32> removed;                  // slots it frees (a tile object's cells stay)
+    std::vector<std::pair<u32, u32>> cleared;  // slot, script: the cells the script's first step writes go to 0, the slot freed
+    std::vector<std::pair<u32, int>> steps;    // slot, how many steps of its script it runs
+};
+
 // A scene of the game (one screen of a stage), as its program ROM defines
 // it. Addresses are the program ROM's (the 68000's).
 struct SceneInfo {
@@ -157,6 +180,8 @@ struct SceneInfo {
     std::vector<SceneObject> objects;
     u32 script = 0;              // its enemy script's first step
     std::vector<SpawnStep> steps;  // ... and every step it can get to, in address order
+    u32 routine = 0;               // the routine it runs each frame
+    std::vector<SceneFall> falls;  // ... and what that makes fall
 };
 
 // Something on screen that can hit or be hit, as the game has it in work RAM
@@ -257,9 +282,21 @@ struct LiveObject {
 // layer its script writes, from the map the setup copies there, the whole
 // area each time; a sprite object is its frames. As sprites where the
 // picture has them, the first on top.
+// What falls with it (SceneInfo::falls) is in `play`: the pictures to play,
+// as the game's frames have it.
+struct LookFrame {
+    std::vector<SpriteInfo> sprites;
+    int frames = 1;  // how long it shows, in the game's frames
+};
 struct ObjectLook {
     int layer = -1;  // a tile object's layer in tile_layers(); -1: sprites
     std::vector<std::vector<SpriteInfo>> states;  // [0]: as set up; then each look a step changes it to
+    // To play: each state a while, then its fall, frame by frame, with what
+    // falls or goes with it; empty when it has one state and doesn't fall.
+    std::vector<LookFrame> play;
+    bool falls = false;
+    std::vector<u32> with;  // the records of the scene's objects that fall or go when it does
+    u32 lead = 0;           // the record of the object whose fall takes this one along; 0: none
 };
 
 class Inspect {

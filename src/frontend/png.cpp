@@ -201,6 +201,124 @@ bool read_png(const std::filesystem::path &path, int &width, int &height, std::v
     return true;
 }
 
+bool write_gif(const std::filesystem::path &path, int width, int height, const std::vector<GifFrame> &frames) {
+    if (width <= 0 || height <= 0 || width > 0xffff || height > 0xffff || frames.empty()) return false;
+    const size_t n = static_cast<size_t>(width) * static_cast<size_t>(height);
+    for (const GifFrame &f : frames)
+        if (f.pixels.size() != n) return false;
+    // One palette for all: index 0 transparent, then the colours, made
+    // coarser till they fit.
+    std::vector<u32> colours;
+    u32 mask = 0xffffff;
+    for (u32 drop : {0xffffffu, 0xfefefeu, 0xfcfcfcu, 0xf8f8f8u, 0xf0f0f0u, 0xe0e0e0u, 0xc0c0c0u}) {
+        mask = drop;
+        colours.clear();
+        for (const GifFrame &f : frames) {
+            for (u32 px : f.pixels)
+                if (px >> 24) colours.push_back(px & mask);
+            std::sort(colours.begin(), colours.end());
+            colours.erase(std::unique(colours.begin(), colours.end()), colours.end());
+            if (colours.size() > 255) break;
+        }
+        if (colours.size() <= 255) break;
+    }
+    if (colours.size() > 255) colours.resize(255);
+    int bits = 1;
+    while ((1u << bits) < colours.size() + 1) ++bits;
+    std::vector<u8> out;
+    auto le16 = [&](int x) {
+        out.push_back(static_cast<u8>(x));
+        out.push_back(static_cast<u8>(x >> 8));
+    };
+    out.insert(out.end(), {'G', 'I', 'F', '8', '9', 'a'});
+    le16(width);
+    le16(height);
+    out.push_back(static_cast<u8>(0xf0 | (bits - 1)));  // a global table of 2^bits colours
+    out.push_back(0);
+    out.push_back(0);
+    for (u32 i = 0; i < (1u << bits); ++i) {
+        const u32 c = i && i <= colours.size() ? colours[i - 1] : 0;
+        out.insert(out.end(), {static_cast<u8>(c >> 16), static_cast<u8>(c >> 8), static_cast<u8>(c)});
+    }
+    // Loop for ever.
+    out.insert(out.end(), {0x21, 0xff, 0x0b, 'N', 'E', 'T', 'S', 'C', 'A', 'P', 'E', '2', '.', '0', 0x03, 0x01, 0x00, 0x00, 0x00});
+    const int min_code = std::max(bits, 2);
+    const u32 clear = 1u << min_code;
+    std::vector<u16> tree(4096 * 256);
+    std::vector<u8> index(n);
+    for (const GifFrame &f : frames) {
+        for (size_t i = 0; i < n; ++i) {
+            const u32 px = f.pixels[i];
+            if (!(px >> 24)) {
+                index[i] = 0;
+                continue;
+            }
+            const auto it = std::lower_bound(colours.begin(), colours.end(), px & mask);
+            index[i] = static_cast<u8>(it == colours.end() || *it != (px & mask) ? 0 : 1 + (it - colours.begin()));
+        }
+        // Each frame whole, its place cleared after it (disposal 2).
+        out.insert(out.end(), {0x21, 0xf9, 0x04, static_cast<u8>((2 << 2) | 1)});
+        le16(std::clamp(f.delay, 2, 0xffff));
+        out.insert(out.end(), {0x00, 0x00, 0x2c});
+        le16(0);
+        le16(0);
+        le16(width);
+        le16(height);
+        out.push_back(0);
+        out.push_back(static_cast<u8>(min_code));
+        // LZW, its codes packed from the low bit, in blocks of up to 255.
+        std::vector<u8> data;
+        u32 acc = 0;
+        int have = 0, size = min_code + 1;
+        auto put = [&](u32 code, int width_bits) {
+            acc |= code << have;
+            have += width_bits;
+            while (have >= 8) {
+                data.push_back(static_cast<u8>(acc));
+                acc >>= 8;
+                have -= 8;
+            }
+        };
+        std::fill(tree.begin(), tree.end(), 0);
+        u32 max_code = clear + 1;
+        put(clear, size);
+        int cur = -1;
+        for (size_t i = 0; i < n; ++i) {
+            const u8 px = index[i];
+            if (cur < 0) {
+                cur = px;
+                continue;
+            }
+            if (const u16 next = tree[static_cast<size_t>(cur) * 256 + px]) {
+                cur = next;
+                continue;
+            }
+            put(static_cast<u32>(cur), size);
+            tree[static_cast<size_t>(cur) * 256 + px] = static_cast<u16>(++max_code);
+            if (max_code >= (1u << size)) ++size;
+            if (max_code == 4095) {
+                put(clear, size);
+                std::fill(tree.begin(), tree.end(), 0);
+                size = min_code + 1;
+                max_code = clear + 1;
+            }
+            cur = px;
+        }
+        put(static_cast<u32>(cur), size);
+        put(clear, size);
+        put(clear + 1, min_code + 1);
+        if (have > 0) data.push_back(static_cast<u8>(acc));
+        for (size_t at = 0; at < data.size(); at += 255) {
+            const size_t len = std::min<size_t>(255, data.size() - at);
+            out.push_back(static_cast<u8>(len));
+            out.insert(out.end(), data.begin() + static_cast<std::ptrdiff_t>(at), data.begin() + static_cast<std::ptrdiff_t>(at + len));
+        }
+        out.push_back(0);
+    }
+    out.push_back(0x3b);
+    return write_file(path, out);
+}
+
 bool write_wav(const std::filesystem::path &path, int rate, const std::vector<s16> &samples) {
     std::vector<u8> out;
     auto le32 = [&](u32 x) {
