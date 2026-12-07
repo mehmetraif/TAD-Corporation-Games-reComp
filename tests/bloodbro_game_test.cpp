@@ -17,7 +17,7 @@ using namespace synthetic;
 namespace {
 
 struct Program {
-    std::vector<u8> bytes = std::vector<u8>(0x1800, 0);
+    std::vector<u8> bytes = std::vector<u8>(0x4000, 0);
     void words(u32 at, std::initializer_list<u16> ws) {
         for (u16 w : ws) {
             bytes[at++] = static_cast<u8>(w >> 8);
@@ -29,7 +29,7 @@ struct Program {
 
 constexpr u32 kTable = 0x800, kRoutines = 0x900, kBgCopy = 0x200, kFgCopy = 0x240;
 constexpr u32 kObjectA = 0x300, kObjectB = 0x340, kHandlers = 0x400, kRecords = 0x700, kScript = 0xc00, kMoves = 0xd00;
-constexpr u32 kTiles = 0x1700;
+constexpr u32 kTiles = 0x1700, kFrames = 0x1800, kFrameScript = 0x1880, kPalettes = 0x2000, kFirstPalette = 0x3000;
 
 Program program() {
     Program p;
@@ -72,7 +72,32 @@ Program program() {
     p.put_long(kRecords + 18, 0x8d044);
     p.words(kTiles, {0x4408, 0x440a, 0xfffb, 0x003c, 0x0001, 0xfffa, 1, 2, 3, 4, 0xfffd, 5, 6, 0xfffc, 0xfff9, 2,
                      0x4409, 0x440b, 0x440d, 0xfffe, 0x4400});
-    p.words(kRecords + 44, {0x0200, 0, 0, 0x0080, 0x0048, 0, 0x0800, 0x0038, 0x0008, 0, 0, 0, 0});
+    // In 1-1's foreground map, under where the script writes: a tile.
+    p.words(0x1200 + 2 * (1 * 16 + 2), {0x5001});
+    // The sprite object: frame 1, at 128, 72; its script: a box, frame 2,
+    // debris, frame 2 again (no new look), a routine, the end.
+    p.words(kRecords + 44, {0x0200, 0, 0x0001, 0x0080, 0x0048, 0, 0x0800, 0x0038, 0x0008, 0, 0, 0, kFrameScript});
+    p.words(kFrameScript, {0xfffd, 1, 2, 0x0002, 0xfffa, 1, 2, 3, 4, 0x0002, 0xfff9, 3, 0xfffe, 0x0005});
+    // The frames (main table): each one sprite of a tile, the last.
+    p.put_long(kFrames + 4, kFrames + 0x40);
+    p.put_long(kFrames + 8, kFrames + 0x50);
+    p.words(kFrames + 0x40, {0xfff8, 0xfff0, 0x1003, 0x0100});
+    p.words(kFrames + 0x50, {0x0000, 0x0000, 0x1000, 0x0200});
+    // The palette: a scene's setup loads its colours (from kPalettes, 600
+    // bytes a scene) over the buffer the game's start fills (from
+    // kFirstPalette); the buffer goes to the palette RAM in four parts.
+    p.words(0x1900, {0x41f9, 0, kPalettes, 0x1039, 0x0008, 0x5c28, 0x0280, 0x0000, 0x00ff, 0xc0fc, 0x0600, 0x4e75});
+    p.words(0x1920, {0x41f9, 0, kFirstPalette, 0x43f9, 0x0008, 0x6c5c, 0x45f9, 0x0008, 0x5c3e, 0x4e75});
+    p.words(0x1940, {0x41f9, 0x0008, 0x6c5c});
+    const u32 parts[] = {0x8e800, 0x8f600, 0x8f000, 0x8f200};
+    for (u32 k = 0; k < 4; ++k) {
+        p.words(0x1946 + 16 * k, {0x43f9, 0, 0, 0x303c, 0x007f, 0x22d8, 0x51c8, 0xfffc});
+        p.put_long(0x1948 + 16 * k, parts[k]);
+    }
+    p.words(0x1986, {0x4e75});
+    p.words(kPalettes + 0x600, {0x0123});          // 1-2's first colour
+    p.words(kPalettes + 0x600 + 0x200, {0x0456});  // its 101st
+    p.words(kFirstPalette + 0x200, {0x0789});      // the start's 101st
     // The script: an enemy 11 (20 frames to the next step); if object
     // 831c0 is broken go on at c20; wait 60; an enemy 15; go back to the
     // start. At c20: while more than 5 are left go back; then stop.
@@ -223,14 +248,56 @@ int main() {
                   live[2].half_w == 6 && live[2].half_h == 18,
               "the enemy's box: its y offset up (as the enemies' hit test at 1a648 has it)");
     }
-    const std::vector<ObjectLook> looks = bloodbro::object_looks(r.view(), scenes, 0, p.bytes, {});
-    check(looks.size() == 3 && looks[0].here && looks[0].sprites.empty() && looks[0].x == 40 && looks[0].y == 64 &&
-              looks[0].half_w == 40 && looks[0].half_h == 24 && !looks[2].here,
-          "the scene's objects, one for each: its box; the third's slot empty");
-    using Cells = std::vector<std::pair<int, int>>;
-    check(looks.size() == 3 && looks[0].layer == 1 && looks[0].cells == Cells{{2, 1}, {2, 2}, {3, 1}, {4, 1}},
-          "a tile object: the foreground's cells its script writes, each step from its place");
-    check(looks.size() == 3 && looks[1].layer == -1 && looks[1].cells.empty(), "no script: no cells");
+    // The scene's objects, read from the program: the tile object as its
+    // area of the foreground's map (the cells its steps write, and its
+    // box), then as each step leaves it.
+    const std::vector<ObjectLook> looks = bloodbro::object_looks(scenes, 0, p.bytes, {kFrames, 0}, {1, 2});
+    check(looks.size() == 3, "the scene's objects, one for each");
+    auto at = [](const std::vector<SpriteInfo> &state, int col, int row) -> const SpriteInfo * {
+        for (const SpriteInfo &s : state)
+            if (s.x == col * 16 && s.y == row * 16 - 16) return &s;
+        return nullptr;
+    };
+    auto cell = [&](const std::vector<SpriteInfo> &state, int col, int row, u32 colour, u32 code) {
+        const SpriteInfo *s = at(state, col, row);
+        return s && s->bank == 2 && s->colour == colour && s->tiles == std::vector<u32>{code} && s->w == 1 && s->h == 1;
+    };
+    if (looks.size() == 3) {
+        const ObjectLook &t = looks[0];
+        check(t.layer == 1 && t.states.size() == 3, "a tile object: in the foreground; as set up, then after each step");
+        if (t.states.size() == 3) {
+            check(t.states[0].size() == 5 * 6 && at(t.states[0], 0, 6) && !at(t.states[0], 5, 1) && !at(t.states[0], 0, 0),
+                  "its whole area, in cells: columns 0-4 (its box: 0-79), rows 1 (its steps) to 6 (its box: 56-103)");
+            check(cell(t.states[0], 2, 1, 5, 0x001) && cell(t.states[0], 3, 1, 0, 0),
+                  "as set up: the map's cells (its setup writes none)");
+            check(cell(t.states[1], 2, 1, 4, 0x408) && cell(t.states[1], 3, 1, 4, 0x40a) && cell(t.states[1], 2, 2, 0, 0x001) &&
+                      cell(t.states[1], 4, 1, 0, 0),
+                  "the first step: two tiles, 60 bytes on, a tile");
+            check(cell(t.states[2], 2, 1, 4, 0x409) && cell(t.states[2], 3, 1, 4, 0x40b) && cell(t.states[2], 4, 1, 4, 0x40d) &&
+                      cell(t.states[2], 2, 2, 0, 0x001),
+                  "the second: from its place again, over the first");
+        }
+        check(looks[1].layer == -1 && looks[1].states.empty(), "no script, no place in video RAM: nothing");
+        const ObjectLook &f = looks[2];
+        check(f.layer == -1 && f.states.size() == 2, "a sprite object: its frame, and the one its script gives it");
+        if (f.states.size() == 2) {
+            check(f.states[0].size() == 1 && f.states[0][0].x == 120 && f.states[0][0].y == 72 - 16 - 16 &&
+                      f.states[0][0].tiles == std::vector<u32>{0x100} && f.states[0][0].colour == 3 && f.states[0][0].bank == 3,
+                  "frame 1 at its x, y (16 lines up)");
+            check(f.states[1].size() == 1 && f.states[1][0].x == 128 && f.states[1][0].tiles == std::vector<u32>{0x200},
+                  "then frame 2, once");
+        }
+    }
+    check(bloodbro::object_looks(scenes, 3, p.bytes, {kFrames, 0}, {1, 2}).empty(), "no such scene: none");
+
+    // The palette as 1-2's setup leaves it.
+    const std::vector<int> colours = bloodbro::scene_palette(p.bytes, 1);
+    check(colours.size() == 2048 && colours[0] == 0x123 && colours[0x400] == 0x456 && colours[0x700] == 0x789 &&
+              colours[0x100] == -1 && colours[0x500] == 0,
+          "1-2's colours: its first 100 to 8e800, its next 200 to 8f000 and 8f200; the start's to 8f600; none to 8ea00");
+    Program bare = program();
+    bare.words(0x1906, {0x1038});  // not the loader
+    check(bloodbro::scene_palette(bare.bytes, 1).empty(), "no loader found: none");
 
     r.byte(ram::kSceneId, 0x55);
     check(bloodbro::game_state(r.view(), scenes).section == "ending", "the ending");

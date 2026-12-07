@@ -7,18 +7,17 @@
 
 #include "boards/games.h"
 #include "frontend/agent.h"
-#include "video/gfx.h"
 
 namespace tad::editor {
 
 namespace {
 
 // The scene is on once its enemy script runs: a stage's first scene shows
-// the stage's card before that (Blood Bros.: until about frame 530). Its
-// objects are taken this many frames later, once it has faded in, before
-// any firing; then the agent plays it, till it's cleared or for `frames`
-// frames. If the scene never comes on, the agent plays from kNeverOn.
-constexpr int kObjectsAfter = 200, kNeverOn = 900;
+// the stage's card before that (Blood Bros.: until about frame 530). The
+// agent plays it once it has faded in, this many frames later, till it's
+// cleared or for `frames` frames. If the scene never comes on, the agent
+// plays from kNeverOn.
+constexpr int kFadeIn = 200, kNeverOn = 900;
 constexpr int kMaxBox = 256;  // a half box over this is something else in the field
 constexpr int kMaxSteps = 48, kMaxAnimFrames = 600;
 
@@ -44,99 +43,35 @@ int total_frames(const std::vector<AnimStep> &a) {
     return n;
 }
 
-// Where a piece of an object is on the picture: the pixels it shows, or its
-// box.
-struct Mask {
-    int x = 0, y = 0, w = 0, h = 0;
-    std::vector<u8> solid;
-    bool at(int px, int py) const {
-        px -= x;
-        py -= y;
-        return px >= 0 && py >= 0 && px < w && py < h && solid[static_cast<size_t>(py) * w + px];
-    }
-    bool empty() const { return std::find(solid.begin(), solid.end(), 1) == solid.end(); }
-};
-
-bool drawable(const std::vector<GfxBank> &banks, const SpriteInfo &s) {
-    return s.bank >= 0 && s.bank < static_cast<int>(banks.size()) && s.w > 0 && s.h > 0 &&
-           s.tiles.size() == static_cast<size_t>(s.w * s.h);
-}
-
-Mask mask_of(const std::vector<GfxBank> &banks, const std::vector<SpriteInfo> &sprites, const TilePens &pens) {
-    Mask m;
-    int x1 = 0, y1 = 0;
-    bool any = false;
-    for (const SpriteInfo &s : sprites) {
-        if (!drawable(banks, s)) continue;
-        const gfx::Layout &l = banks[static_cast<size_t>(s.bank)].layout;
-        const int w = s.w * l.width, h = s.h * l.height;
-        m.x = any ? std::min(m.x, s.x) : s.x;
-        m.y = any ? std::min(m.y, s.y) : s.y;
-        x1 = any ? std::max(x1, s.x + w) : s.x + w;
-        y1 = any ? std::max(y1, s.y + h) : s.y + h;
-        any = true;
-    }
-    if (!any || x1 - m.x > 2048 || y1 - m.y > 2048) return {};
-    m.w = x1 - m.x;
-    m.h = y1 - m.y;
-    m.solid.assign(static_cast<size_t>(m.w) * m.h, 0);
-    std::vector<u8> tile;
-    for (const SpriteInfo &s : sprites) {
-        if (!drawable(banks, s)) continue;
-        const GfxBank &b = banks[static_cast<size_t>(s.bank)];
-        const int tw = b.layout.width, th = b.layout.height;
-        tile.resize(static_cast<size_t>(tw) * th);
-        for (int r = 0; r < s.h; ++r)
-            for (int c = 0; c < s.w; ++c) {
-                pens(s.bank, s.tiles[static_cast<size_t>(r * s.w + c)], tile.data());
-                const int pc = s.flip_x ? s.w - 1 - c : c, pr = s.flip_y ? s.h - 1 - r : r;
-                for (int ty = 0; ty < th; ++ty)
-                    for (int tx = 0; tx < tw; ++tx) {
-                        if (tile[static_cast<size_t>(ty * tw + tx)] == b.transparent) continue;
-                        const int x = s.x - m.x + pc * tw + (s.flip_x ? tw - 1 - tx : tx);
-                        const int y = s.y - m.y + pr * th + (s.flip_y ? th - 1 - ty : ty);
-                        m.solid[static_cast<size_t>(y) * m.w + x] = 1;
-                    }
-            }
-    }
-    return m;
-}
-
-// How much of `a` is within `b`'s bounds: of its pixels, 0 to 1.
-double within(const Mask &a, const Mask &b) {
-    long in = 0, all = 0;
-    for (int y = 0; y < a.h; ++y)
-        for (int x = 0; x < a.w; ++x) {
-            if (!a.solid[static_cast<size_t>(y) * a.w + x]) continue;
-            ++all;
-            const int px = a.x + x, py = a.y + y;
-            in += px >= b.x && px < b.x + b.w && py >= b.y && py < b.y + b.h;
-        }
-    return all ? static_cast<double>(in) / static_cast<double>(all) : 0.0;
-}
-
-// The same look: the same sprites the same way apart, of the same kinds of
-// objects with the same boxes.
-bool same_look(const CatalogObject &a, const CatalogObject &b) {
-    if (a.parts.size() != b.parts.size() || a.sprites.size() != b.sprites.size()) return false;
-    for (size_t i = 0; i < a.parts.size(); ++i) {
-        const SceneObject &p = a.parts[i], &q = b.parts[i];
-        if (p.type != q.type || p.half_w.value != q.half_w.value || p.half_h.value != q.half_h.value) return false;
-    }
-    if (a.sprites.empty()) return true;
+// The same sprites the same way apart.
+bool same_sprites(const std::vector<SpriteInfo> &a, const std::vector<SpriteInfo> &b) {
+    if (a.size() != b.size()) return false;
+    if (a.empty()) return true;
     auto origin = [](const std::vector<SpriteInfo> &s) {
         int x = s[0].x, y = s[0].y;
         for (const SpriteInfo &k : s) x = std::min(x, k.x), y = std::min(y, k.y);
         return std::pair{x, y};
     };
-    const auto [ax, ay] = origin(a.sprites);
-    const auto [bx, by] = origin(b.sprites);
-    for (size_t i = 0; i < a.sprites.size(); ++i) {
-        const SpriteInfo &s = a.sprites[i], &t = b.sprites[i];
+    const auto [ax, ay] = origin(a);
+    const auto [bx, by] = origin(b);
+    for (size_t i = 0; i < a.size(); ++i) {
+        const SpriteInfo &s = a[i], &t = b[i];
         if (s.bank != t.bank || s.colour != t.colour || s.w != t.w || s.h != t.h || s.flip_x != t.flip_x ||
             s.flip_y != t.flip_y || s.behind != t.behind || s.tiles != t.tiles || s.x - ax != t.x - bx || s.y - ay != t.y - by)
             return false;
     }
+    return true;
+}
+
+// The same kind of object, as hard to break, its box as big, looking the
+// same in every state.
+bool same_object(const CatalogObject &a, const CatalogObject &b) {
+    const SceneObject &p = a.object, &q = b.object;
+    if (p.tiles != q.tiles || p.type != q.type || p.hp.value != q.hp.value || p.half_w.value != q.half_w.value ||
+        p.half_h.value != q.half_h.value || a.layer != b.layer || a.states.size() != b.states.size())
+        return false;
+    for (size_t i = 0; i < a.states.size(); ++i)
+        if (!same_sprites(a.states[i], b.states[i])) return false;
     return true;
 }
 
@@ -159,118 +94,23 @@ std::string stage_of(const std::string &scene_name) {
     return dash == std::string::npos ? scene_name : scene_name.substr(0, dash);
 }
 
-std::vector<CatalogObject> scene_objects(const Inspect &ins, int scene, const TilePens &pens) {
+std::vector<CatalogObject> scene_objects(const Inspect &ins, int scene) {
     std::vector<CatalogObject> out;
     const std::vector<SceneInfo> &scenes = ins.scenes();
     if (scene < 0 || scene >= static_cast<int>(scenes.size())) return out;
     const std::vector<SceneObject> &objects = scenes[static_cast<size_t>(scene)].objects;
-    const std::vector<ObjectLook> looks = ins.object_looks(scene);
+    std::vector<ObjectLook> looks = ins.object_looks(scene);
     if (looks.size() != objects.size()) return out;
-    const std::vector<GfxBank> banks = ins.gfx_banks();
-    const std::vector<TileLayer> layers = ins.tile_layers();
-
-    // A cell as a sprite of one tile, where the picture has it (the map
-    // wraps round).
-    auto cell_sprite = [&](int layer, int col, int row, SpriteInfo &s) {
-        if (layer < 0 || layer >= static_cast<int>(layers.size())) return false;
-        const TileLayer &l = layers[static_cast<size_t>(layer)];
-        if (l.bank < 0 || l.bank >= static_cast<int>(banks.size()) || col < 0 || col >= l.cols || row < 0 || row >= l.rows)
-            return false;
-        const gfx::Layout &g = banks[static_cast<size_t>(l.bank)].layout;
-        const int tw = g.width, th = g.height, mw = l.cols * tw, mh = l.rows * th;
-        int x = ((col * tw - l.scroll_x) % mw + mw) % mw, y = ((row * th - l.scroll_y) % mh + mh) % mh;
-        if (x > mw - tw) x -= mw;
-        if (y > mh - th) y -= mh;
-        const Cell c = ins.cell(layer, col, row);
-        s = {};
-        s.index = row * l.cols + col;
-        s.bank = l.bank;
-        s.colour = c.colour;
-        s.x = x;
-        s.y = y;
-        s.tiles = {c.code};
-        return true;
-    };
-
-    // A piece for each object still about: what it shows, or else its box.
-    struct Piece {
-        size_t object = 0;
-        Mask mask;
-        long area = 0;
-    };
-    std::vector<Piece> pieces;
+    std::vector<u32> palette = ins.scene_palette(scene);
+    if (palette.empty()) palette = ins.palette();
     for (size_t i = 0; i < objects.size(); ++i) {
-        const ObjectLook &look = looks[i];
-        if (!look.here) continue;
-        std::vector<SpriteInfo> shown = look.sprites;
-        for (const auto &[col, row] : look.cells)
-            if (SpriteInfo s; cell_sprite(look.layer, col, row, s)) shown.push_back(std::move(s));
-        Piece p;
-        p.object = i;
-        p.mask = mask_of(banks, shown, pens);
-        if (p.mask.empty() && look.half_w > 0 && look.half_h > 0) {
-            p.mask = {look.x - look.half_w, look.y - look.half_h, 2 * look.half_w, 2 * look.half_h, {}};
-            p.mask.solid.assign(static_cast<size_t>(p.mask.w) * p.mask.h, 1);
-        }
-        p.area = static_cast<long>(p.mask.w) * p.mask.h;
-        pieces.push_back(std::move(p));
-    }
-
-    // A piece mostly within a bigger one is part of it (of the biggest such):
-    // a building's railing and posts, what shows through its windows. What
-    // only stands in front of it (a barrel) isn't, nor a frame with a box of
-    // its own in it (a windmill before a barn): shots break that on its own.
-    std::vector<size_t> root(pieces.size());
-    for (size_t i = 0; i < root.size(); ++i) root[i] = i;
-    auto find = [&](size_t i) {
-        while (root[i] != i) i = root[i] = root[root[i]];
-        return i;
-    };
-    auto bigger = [&](size_t a, size_t b) {
-        return pieces[a].area > pieces[b].area || (pieces[a].area == pieces[b].area && a < b);
-    };
-    for (size_t a = 0; a < pieces.size(); ++a) {
-        const ObjectLook &look = looks[pieces[a].object];
-        if (!look.sprites.empty() && look.half_w > 0 && look.half_h > 0) continue;
-        size_t in = a;
-        for (size_t b = 0; b < pieces.size(); ++b)
-            if (bigger(b, a) && (in == a || bigger(b, in)) && within(pieces[a].mask, pieces[b].mask) >= 0.5) in = b;
-        if (in != a) root[find(a)] = find(in);
-    }
-
-    const std::vector<u32> palette = ins.palette();
-    for (size_t r = 0; r < pieces.size(); ++r) {
-        if (find(r) != r) continue;
-        // First on top: the sprites in front, in the board's order, the
-        // cells of the layers over the first (front first), the sprites
-        // behind them, then the first layer's cells.
         CatalogObject o;
         o.scene = scene;
+        o.object = objects[i];
+        o.layer = looks[i].layer;
+        o.states = std::move(looks[i].states);
         o.palette = palette;
-        std::vector<SpriteInfo> front, behind;
-        std::set<std::tuple<int, int, int>> cells;  // (layer, row, column)
-        for (size_t k = 0; k < pieces.size(); ++k) {
-            if (find(k) != r) continue;
-            const size_t i = pieces[k].object;
-            o.parts.push_back(objects[i]);
-            for (const SpriteInfo &s : looks[i].sprites) (s.behind ? behind : front).push_back(s);
-            for (const auto &[col, row] : looks[i].cells) cells.insert({looks[i].layer, row, col});
-        }
-        auto by_index = [](const SpriteInfo &a, const SpriteInfo &b) { return a.index < b.index; };
-        std::stable_sort(front.begin(), front.end(), by_index);
-        std::stable_sort(behind.begin(), behind.end(), by_index);
-        o.sprites = front;
-        auto put_cells = [&](bool first_layer) {
-            for (auto it = cells.rbegin(); it != cells.rend(); ++it) {
-                const auto [layer, row, col] = *it;
-                if ((layer == 0) != first_layer) continue;
-                if (SpriteInfo s; cell_sprite(layer, col, row, s)) o.sprites.push_back(std::move(s));
-            }
-        };
-        put_cells(false);
-        o.sprites.insert(o.sprites.end(), behind.begin(), behind.end());
-        put_cells(true);
-        auto same = std::find_if(out.begin(), out.end(), [&](const CatalogObject &k) { return same_look(k, o); });
+        auto same = std::find_if(out.begin(), out.end(), [&](const CatalogObject &k) { return same_object(k, o); });
         if (same != out.end()) ++same->count;
         else out.push_back(std::move(o));
     }
@@ -322,13 +162,6 @@ void CatalogScan::run() {
         return finish();
     }
     scenes_ = static_cast<int>(scenes.size());
-    const std::vector<GfxBank> banks = ins->gfx_banks();
-    const TilePens pens = [&](int bank, u32 code, u8 *out) {
-        const GfxBank &b = banks[static_cast<size_t>(bank)];
-        const size_t n = static_cast<size_t>(b.layout.width) * b.layout.height;
-        if (code >= b.count) std::fill(out, out + n, static_cast<u8>(0));
-        else gfx::decode_tile(set_.region(b.region), b.layout, b.first + code, out);
-    };
     int enemies = -1;
     for (size_t t = 0; t < cat.tables.size(); ++t)
         if (cat.tables[t].holds == CatalogTable::Holds::Enemies && enemies < 0) enemies = static_cast<int>(t);
@@ -385,10 +218,9 @@ void CatalogScan::run() {
 
             if (on < 0 && g.scene == sc && g.script) on = f;
             if (on >= 0 && (g.scene != sc || g.section == "ending")) break;  // cleared
-            if (!play && on >= 0 && f == on + kObjectsAfter) {
+            if (!play && on >= 0 && f == on + kFadeIn) {
                 play = true;
                 play_from = f;
-                for (CatalogObject &o : scene_objects(*ins, sc, pens)) cat.objects.push_back(std::move(o));
             }
 
             for (size_t t = 0; t < cat.tables.size(); ++t) {

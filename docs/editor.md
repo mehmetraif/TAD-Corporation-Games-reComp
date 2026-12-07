@@ -202,7 +202,9 @@ EPROMs. A stroke is one undo step.
 ## The database
 
 The Database window (a tab beside the Editor and the Scenes) lists what
-the game's levels bring, found by playing them. *Scan* plays every scene
+the game's levels bring. The scenes' objects are there from the start,
+read from the program; what comes and goes is found by playing them.
+*Scan* plays every scene
 from its start till it's cleared, in a game of its own on another thread,
 with the ROMs as edited so far. The headless program's agent plays it
 (`--agent`, see [the recompiler's page](recompiler.md)): a coin, start,
@@ -221,7 +223,7 @@ everything once. Each level has a table for each kind:
 | NPCs | In the enemy table, but shots don't take them down (no hits, or 99 and more) or they give no points: people and animals (the horses, the carts...). |
 | Items | What falls, from the falling things' table, with the enemies nearest where it came in. |
 | Weapons | The players' shots, with the damage they do, and what enemies fire and throw, with which enemies sent it. |
-| Objects | What each scene puts on screen as it begins (the buildings, the barrels...), each whole. Ones of a scene that look the same are one row. |
+| Objects | What each scene's setup puts on screen (the buildings, the barrels...), read from the program, each whole and in each state its hits leave it in. Ones of a scene that are the same are one row. |
 | Effects | With *Effects* ticked: what the enemy table holds that has no box to hit (smoke, blasts). |
 
 *Look* is the thing as the game draws it: its animation, as it moved the
@@ -232,20 +234,32 @@ the scene's enemy script sent; *Hits*, *Points* and *Box* are as its
 slot had them. *PNG out* and *in* take its first frame as one picture,
 as the Sprites window's do, in the colours the *Look* has.
 
-An object is drawn from what the game draws it with, not cut from the
-picture, so nothing else on screen comes with it (no crosshair, no
-score). A barrel or a sign is its own frame, as the sprites of its slot
-have it. A building drawn in the background's or the foreground's tiles
-is every cell its hits rewrite: the game keeps a script of tiles for
-each such object, a step for each hit, and the scan reads it. A piece
-mostly within a bigger one is part of it, so a building comes with its
-railing and posts, and with what shows through its windows (its own
-object in the game, broken on its own). What only stands in front of
-it, like a barrel, isn't, nor a frame with a box of its own, which shots
-break on its own. *Types*, *Hits* and *Boxes* are of the pieces it's
-made of; *PNG out* and *in* take it as one picture, tiles of the layers
-and sprites together, and a pixel read back goes to the tile that shows
-it.
+The objects aren't played for but read from the program, as the game's
+code has them, so nothing else on screen comes with them (no crosshair,
+no score). A scene's setup routine copies a map of 16 x 16 cells into the
+background and one into the foreground (a scene that copies none into a
+layer keeps the scene before's), then loads its objects' records, one
+object each:
+
+- A tile object is part of one of those maps: the setup writes none of
+  its cells, the map has it whole. Its record points to a script of
+  tiles, a step a hit, each step rewriting cells of that one layer (and
+  giving points, debris, a new box). Its row shows its whole area of its
+  layer, the cells its steps write and its box, never cut to the cells a
+  step changes: as set up, then as each step leaves it. The background
+  under a foreground building is whole in its map, so nothing is missing
+  when the building breaks; a foreground cell is see-through where its
+  pens are.
+- A sprite object is a frame, drawn as the game draws it (its first
+  sprite on top); from type 2 on its script gives it the next frame a
+  hit. Type 1 is only drawn: a railing, a post, a sign, its own object
+  in the game, so its own row.
+
+The colours are the scene's, as its setup loads them into the palette.
+The slider under a *Look* goes through the states; *PNG out* and *in*
+take the state shown as one picture, and a pixel read back goes to the
+tile that shows it. *Type* is the record's type, with the layer its
+cells are in; *Hits* and *Box* are as its record has them.
 
 The kinds are worked out from what was seen, so the scan names them, not
 the game: a thing the scan never met isn't there, and a scan that played

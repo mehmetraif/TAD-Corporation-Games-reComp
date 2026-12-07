@@ -88,6 +88,7 @@ public:
     GameState game_state() const override;
     std::vector<LiveObject> live_objects() const override;
     std::vector<ObjectLook> object_looks(int scene) const override;
+    std::vector<u32> scene_palette(int scene) const override;
     const std::vector<SceneInfo> &scenes() const override { return scenes_; }
     void set_start_scene(int scene) override { start_scene_ = scene; }
     int start_scene() const override { return start_scene_; }

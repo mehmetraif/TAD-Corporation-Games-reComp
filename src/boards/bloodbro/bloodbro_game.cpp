@@ -7,7 +7,6 @@
 #include <cstdio>
 #include <map>
 #include <optional>
-#include <set>
 #include <string>
 
 namespace tad::bloodbro {
@@ -384,35 +383,45 @@ std::vector<LiveObject> live_objects(const RamView &ram, const std::vector<Scene
 }
 
 namespace {
-// The cells a tile object's hits write: its script (slot +14, from the
-// record) runs a step a hit (5bc6), each from its place in video RAM (+34):
+// A tile layer's cells (16 x 16) as a scene's setup leaves them.
+using Map = std::array<u16, 256>;
+
+// A tile object's script (record +14 into its slot's +14) runs a step a hit
+// (5bc6; also 5c8e, as its scene's routine says, and 5cfe, a blast), each
+// step from the object's place in video RAM (record +18 into +34):
 //   a word under fff9  a tile, at the next cell
 //   fffb n             n bytes on
 //   fffa a b c d       a thing comes (debris: 5e90)
-//   fff9 n             a routine of the table at 5ef6
+//   fff9 n             a routine of the table at 5ef6 (the points it gives)
 //   fffd y h           its box's y offset and half height
 //   fffc               the step's end
 //   fffe, ffff         the last step's end (ffff: it goes)
-// The background's cells at 8c000, the foreground's at 8d000; 32 a row,
-// 16 rows.
-void script_cells(std::span<const u8> p, u32 script, u32 at, ObjectLook &l) {
-    const u32 layer = at >= 0x8d000 && at < 0x8d400 ? 1 : at >= 0x8c000 && at < 0x8c400 ? 0 : 2;
-    if (layer > 1) return;
+// The background's cells at 8c000, the foreground's at 8d000; 32 a row (the
+// setup copies 16), 16 rows. The object's setup (5adc) writes no cell: as
+// set up it is the map's.
+void tile_states(std::span<const u8> p, const SceneObject &so, const std::array<Map, 2> &maps,
+                 const std::array<int, 2> &banks, ObjectLook &l) {
+    if (so.record + 22 > p.size()) return;
+    u32 script = long_at(p, so.record + 14);
+    const u32 at = long_at(p, so.record + 18);
+    const int layer = at >= 0x8d000 && at < 0x8d400 ? 1 : at >= 0x8c000 && at < 0x8c400 ? 0 : -1;
+    if (layer < 0) return;
     const u32 base = layer ? 0x8d000 : 0x8c000;
-    l.layer = static_cast<int>(layer);
-    std::set<std::pair<int, int>> cells;
+    std::vector<std::vector<std::pair<int, u16>>> steps(1);  // (cell, word) each step writes
     u32 a = at;
     for (int n = 0; n < 4096 && script + 2 <= p.size(); ++n) {
         const u16 w = word_at(p, script);
         script += 2;
         if (w < 0xfff9) {
-            if (a >= base && a < base + 0x400) cells.insert({static_cast<int>((a - base) / 2 % 32), static_cast<int>((a - base) / 64)});
+            const u32 cell = (a - base) / 2;
+            if (a >= base && a < base + 0x400 && cell % 32 < 16) steps.back().push_back({static_cast<int>(cell / 32 * 16 + cell % 32), w});
             a += 2;
         } else if (w >= 0xfffe) {
             break;
         } else if (w == 0xfffd) {
             script += 4;
         } else if (w == 0xfffc) {
+            steps.emplace_back();
             a = at;
         } else if (w == 0xfffb) {
             a += static_cast<u32>(static_cast<s16>(word_at(p, script)));
@@ -421,39 +430,144 @@ void script_cells(std::span<const u8> p, u32 script, u32 at, ObjectLook &l) {
             script += w == 0xfffa ? 8 : 2;
         }
     }
-    l.cells.assign(cells.begin(), cells.end());
+    // Its area: the cells its steps write, and its box (x and y as the map
+    // has them).
+    int c0 = 16, c1 = -1, r0 = 16, r1 = -1;
+    auto take = [&](int c, int r) {
+        c0 = std::min(c0, c), c1 = std::max(c1, c), r0 = std::min(r0, r), r1 = std::max(r1, r);
+    };
+    for (const auto &step : steps)
+        for (const auto &[cell, w] : step) take(cell % 16, cell / 16);
+    if (so.half_w.value > 0 && so.half_h.value > 0) {
+        const auto cell = [](int px) { return std::clamp(px < 0 ? (px - 15) / 16 : px / 16, 0, 15); };
+        take(cell(so.x.value - so.half_w.value), cell(so.y.value - so.half_h.value));
+        take(cell(so.x.value + so.half_w.value - 1), cell(so.y.value + so.half_h.value - 1));
+    }
+    if (c1 < c0 || r1 < r0) return;
+    Map cells = maps[static_cast<size_t>(layer)];
+    auto state = [&] {
+        std::vector<SpriteInfo> out;
+        for (int r = r0; r <= r1; ++r)
+            for (int c = c0; c <= c1; ++c) {
+                const u16 w = cells[static_cast<size_t>(r * 16 + c)];
+                SpriteInfo s;
+                s.index = r * 16 + c;
+                s.bank = banks[static_cast<size_t>(layer)];
+                s.colour = w >> 12;
+                s.x = c * 16;
+                s.y = r * 16 + kScreenDy;
+                s.tiles = {w & 0xfffu};
+                out.push_back(std::move(s));
+            }
+        return out;
+    };
+    l.layer = layer;
+    l.states.push_back(state());
+    for (const auto &step : steps) {
+        bool changed = false;
+        for (const auto &[cell, w] : step) {
+            u16 &now = cells[static_cast<size_t>(cell)];
+            changed |= now != w;
+            now = w;
+        }
+        if (changed) l.states.push_back(state());
+    }
+}
+
+// A sprite object's frame (record +4 into its slot's +8), drawn with its
+// attribute (+2 into +6) at x, y (+6, +8). From type 2 on, its script (+22
+// into +14) gives it the next frame a hit (5d72): a word under 8000 a frame;
+// fffd y h its box; fffa a b c d a thing comes; fffe, ffff the end; any
+// other a routine and its number.
+void frame_states(std::span<const u8> p, const FrameTables &t, const SceneObject &so, ObjectLook &l) {
+    const u32 r = so.record;
+    if (r + 12 > p.size()) return;
+    const u16 attr = word_at(p, r + 2);
+    auto state = [&](u16 frame) {
+        std::vector<SpriteInfo> out = frame_sprites(p, t, frame, attr);
+        for (SpriteInfo &s : out) {
+            s.x += so.x.value;
+            s.y += so.y.value + kScreenDy;
+        }
+        return out;
+    };
+    u16 frame = word_at(p, r + 4);
+    if (frame) l.states.push_back(state(frame));
+    if (so.type < 2 || r + 26 > p.size()) return;
+    u32 script = long_at(p, r + 22);
+    for (int n = 0; n < 1024 && script && script + 2 <= p.size(); ++n) {
+        const u16 w = word_at(p, script);
+        script += 2;
+        if (w < 0x8000) {
+            if (w && w != frame) l.states.push_back(state(w));
+            frame = w;
+        } else if (w >= 0xfffe) {
+            break;
+        } else {
+            script += w == 0xfffd ? 4 : w == 0xfffa ? 8 : 2;
+        }
+    }
 }
 }  // namespace
 
-// A scene object's slot is as an enemy's: its frame at 8 and attribute at 6,
-// x at 18 and y at 1c. The box as live_objects() has it.
-std::vector<ObjectLook> object_looks(const RamView &ram, const std::vector<SceneInfo> &scenes, int scene,
-                                     std::span<const u8> program, const FrameTables &t) {
+// The layers as a scene's setup leaves them: the maps it copies (55c2,
+// 55f6), and where it copies none, the scene's before's.
+std::vector<ObjectLook> object_looks(const std::vector<SceneInfo> &scenes, int scene, std::span<const u8> program,
+                                     const FrameTables &t, const std::array<int, 2> &banks) {
     std::vector<ObjectLook> out;
     if (scene < 0 || scene >= static_cast<int>(scenes.size())) return out;
-    const auto word = [&](u32 a) { return static_cast<int>(static_cast<s16>((ram.byte(a) << 8) | ram.byte(a + 1))); };
+    std::array<Map, 2> maps{};
+    for (int layer = 0; layer < 2; ++layer)
+        for (int s = scene; s >= 0; --s) {
+            const std::vector<SceneMap> &m = scenes[static_cast<size_t>(s)].maps;
+            const auto it = std::find_if(m.begin(), m.end(), [&](const SceneMap &k) { return k.layer == layer; });
+            if (it == m.end()) continue;
+            if (it->address + 0x200 <= program.size())
+                for (size_t i = 0; i < 256; ++i) maps[static_cast<size_t>(layer)][i] = word_at(program, it->address + 2 * i);
+            break;
+        }
     for (const SceneObject &so : scenes[static_cast<size_t>(scene)].objects) {
         ObjectLook &l = out.emplace_back();
-        const u32 slot = so.slot;
-        l.here = ram.byte(slot) != 0;
-        if (!l.here) continue;
-        const int x = word(slot + 0x18), y = word(slot + 0x1c);
-        if (so.tiles) {
-            if (so.record + 22 <= program.size()) script_cells(program, long_at(program, so.record + 14), long_at(program, so.record + 18), l);
-        } else if (const u32 frame = static_cast<u16>(word(slot + 0x08))) {
-            l.sprites = frame_sprites(program, t, frame, static_cast<u16>(word(slot + 0x06)));
-            for (SpriteInfo &s : l.sprites) {
-                s.x += x;
-                s.y += y + kScreenDy;
-            }
-        }
-        const int half_w = word(slot + 0x48), half_h = word(slot + 0x4a);
-        if (half_w > 0 && half_h > 0) {
-            l.x = x;
-            l.y = y + word(slot + 0x46) + kScreenDy;
-            l.half_w = half_w;
-            l.half_h = half_h;
-        }
+        if (so.tiles) tile_states(program, so, maps, banks, l);
+        else frame_states(program, t, so, l);
+    }
+    return out;
+}
+
+// A scene's setup loads its colours into the palette's buffer (5554):
+//   lea table, a0; move.b $85c28, d0; andi.l #$ff, d0; mulu.w #$600, d0
+// its first 100 words over the buffer's first, the next 200 over its words
+// 200 to 3ff; the rest of the buffer is as the game's start loads it (7b6:
+// lea table, a0; lea $86c5c, a1; lea $85c3e, a2). The buffer goes to the
+// palette RAM in four parts of 100 words (1108: lea $86c5c, a0; then lea
+// part, a1; move.w #$7f, d0; move.l (a0)+, (a1)+; dbra d0, ... each).
+std::vector<int> scene_palette(std::span<const u8> p, int scene) {
+    static constexpr std::array<int, 22> kLoad = {0x41, 0xf9, -1,   -1,   -1,   -1,   0x10, 0x39, 0x00, 0x08, 0x5c,
+                                                  0x28, 0x02, 0x80, 0x00, 0x00, 0x00, 0xff, 0xc0, 0xfc, 0x06, 0x00};
+    static constexpr std::array<int, 18> kStart = {0x41, 0xf9, -1, -1, -1, -1, 0x43, 0xf9, 0x00,
+                                                   0x08, 0x6c, 0x5c, 0x45, 0xf9, 0x00, 0x08, 0x5c, 0x3e};
+    static constexpr std::array<int, 12> kUpload = {0x41, 0xf9, 0x00, 0x08, 0x6c, 0x5c, 0x43, 0xf9, -1, -1, -1, -1};
+    const auto load = find(p, kLoad), start = find(p, kStart);
+    if (!load || !start || scene < 0) return {};
+    const u32 table = long_at(p, *load + 2) + static_cast<u32>(scene) * 0x600, first = long_at(p, *start + 2);
+    std::optional<size_t> upload;
+    for (auto at = find(p, kUpload); at && !upload; at = find(p, kUpload, *at + 2)) {
+        bool parts = true;
+        for (size_t k = 0; k < 4; ++k)
+            parts &= word_at(p, *at + 6 + 16 * k) == 0x43f9 && word_at(p, *at + 12 + 16 * k) == 0x303c &&
+                     word_at(p, *at + 14 + 16 * k) == 0x007f && word_at(p, *at + 16 + 16 * k) == 0x22d8;
+        if (parts) upload = *at;
+    }
+    if (!upload || table + 0x600 > p.size() || first + 0x800 > p.size()) return {};
+    std::array<u16, 0x400> buffer{};
+    for (size_t i = 0; i < buffer.size(); ++i) buffer[i] = word_at(p, first + 2 * i);
+    for (size_t i = 0; i < 0x100; ++i) buffer[i] = word_at(p, table + 2 * i);
+    for (size_t i = 0; i < 0x200; ++i) buffer[0x200 + i] = word_at(p, table + 0x200 + 2 * i);
+    std::vector<int> out(2048, -1);
+    for (size_t k = 0; k < 4; ++k) {
+        const u32 part = long_at(p, *upload + 8 + 16 * k);
+        if (part < 0x8e800 || part + 0x200 > 0x8e800 + 2 * out.size()) return {};
+        for (size_t i = 0; i < 0x100; ++i) out[(part - 0x8e800) / 2 + i] = buffer[k * 0x100 + i];
     }
     return out;
 }

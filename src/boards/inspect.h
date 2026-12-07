@@ -250,16 +250,16 @@ struct LiveObject {
     bool broken = false;  // shot to pieces, going
 };
 
-// One of a scene's objects as it is now (Inspect::object_looks): its
-// frame's sprites, where the picture has them, or the cells of a tile layer
-// it's drawn in (every cell its hits ever write), and its box in the
-// picture (half_w 0: none).
+// One of a scene's objects as the game's code has it (Inspect::
+// object_looks), read from the program, not from the game as it runs: as
+// the scene's setup puts it on screen, then as each step of its script
+// leaves it (a step a hit). A tile object is the cells of its area in the
+// layer its script writes, from the map the setup copies there, the whole
+// area each time; a sprite object is its frames. As sprites where the
+// picture has them, the first on top.
 struct ObjectLook {
-    bool here = false;  // its slot holds it still
-    std::vector<SpriteInfo> sprites;  // index: in the board's sprite list now, if it's there
-    int layer = -1;                   // in tile_layers()
-    std::vector<std::pair<int, int>> cells;  // (column, row)
-    int x = 0, y = 0, half_w = 0, half_h = 0;
+    int layer = -1;  // a tile object's layer in tile_layers(); -1: sprites
+    std::vector<std::vector<SpriteInfo>> states;  // [0]: as set up; then each look a step changes it to
 };
 
 class Inspect {
@@ -314,9 +314,14 @@ public:
     virtual int start_scene() const { return 0; }
     // What can hit or be hit on screen now.
     virtual std::vector<LiveObject> live_objects() const { return {}; }
-    // The objects of scenes()[scene] as the game has them now, one for each
-    // (empty: not known).
+    // The objects of scenes()[scene], one for each (empty: not known).
     virtual std::vector<ObjectLook> object_looks(int scene) const {
+        (void)scene;
+        return {};
+    }
+    // The palette as scenes()[scene]'s setup sets it, as palette() has it
+    // (empty: not known).
+    virtual std::vector<u32> scene_palette(int scene) const {
         (void)scene;
         return {};
     }

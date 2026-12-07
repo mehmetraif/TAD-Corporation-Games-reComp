@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The editor's database of the game's things: enemies, people and animals,
 // items, weapons and the scenes' objects, each with how it looks and moves.
-// It's found by playing every scene from its start, in a game of its own on
-// a thread of its own (the editor's game runs on): a coin, start, then
-// firing about, watching the board's catalog tables (Inspect::
-// catalog_tables) for what comes into their slots. No UI here.
+// The things that come and go are found by playing every scene from its
+// start, in a game of its own on a thread of its own (the editor's game
+// runs on): a coin, start, then firing about, watching the board's catalog
+// tables (Inspect::catalog_tables) for what comes into their slots. The
+// scenes' objects are read from the program. No UI here.
 #pragma once
 
 #include <atomic>
-#include <functional>
 #include <map>
 #include <mutex>
 #include <set>
@@ -55,32 +55,27 @@ struct CatalogEntry {
     std::vector<u32> palette;
 };
 
-// An object a scene puts on screen, whole, as it was once the scene was
-// on: the scene's objects it's made of (a building, its railing and posts,
-// what shows through its windows) and its look as sprites, where the
-// picture had them: the frames as the game draws them and the cells of the
-// tile layers, as one picture. The first is on top.
+// An object of a scene as the game's code has it (Inspect::object_looks):
+// one of the records its setup loads, as it puts it on screen and then as
+// each step of its script leaves it. A tile object is its whole area of
+// the one layer it's in; a sprite object its frames. The first sprite of a
+// state is on top.
 struct CatalogObject {
     int scene = 0;
-    std::vector<SceneObject> parts;   // as the scene has them
-    std::vector<SpriteInfo> sprites;  // none: nothing of its own shows (a box over the backdrop)
-    std::vector<u32> palette;         // XRGB, as it was
-    int count = 1;                    // objects of the scene that look the same
+    SceneObject object;  // as the scene has it
+    int layer = -1;      // a tile object's layer in Inspect::tile_layers(); -1: sprites
+    std::vector<std::vector<SpriteInfo>> states;  // [0]: as set up; none: nothing to show
+    std::vector<u32> palette;                     // XRGB, as the scene's setup sets it
+    int count = 1;                                // objects of the scene that are the same
 };
 
-// A tile's pens, as the ROMs have them now.
-using TilePens = std::function<void(int bank, u32 code, u8 *pens)>;
-
-// The objects of scenes()[scene] whole, as the game has them now
-// (Inspect::object_looks): each one's frame or cells, and a piece mostly
-// within a bigger one joined to it (a building's railing, what shows
-// through its windows). Objects that look the same are counted once.
-std::vector<CatalogObject> scene_objects(const Inspect &ins, int scene, const TilePens &pens);
+// The objects of scenes()[scene], from the program (no game played): those
+// that are the same (kind, hits, box, looks) counted once.
+std::vector<CatalogObject> scene_objects(const Inspect &ins, int scene);
 
 struct Catalog {
     std::vector<CatalogTable> tables;
     std::vector<CatalogEntry> entries;  // by table, then type
-    std::vector<CatalogObject> objects;
 };
 
 // What a thing of `table` is, from what was seen of it: the table says

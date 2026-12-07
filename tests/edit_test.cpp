@@ -518,112 +518,77 @@ void catalog(const fs::path &sets) {
     check(scan_error(c.set) == "the database knows only Blood Bros. for now", "Cabal: no tables to watch");
 }
 
-// A scene's objects whole (scene_objects), on a board of its own: 16-pixel
-// tiles, code 1 opaque and code 0 not; an opaque background and a
-// foreground over it.
+// A scene's objects (scene_objects), on a board of its own that tells
+// them as its program has them: one for each record, alike ones counted
+// once, in the scene's colours.
 class Scene : public Inspect {
 public:
     std::vector<SceneInfo> scene{SceneInfo{}};
     std::vector<ObjectLook> looks;
-    std::vector<GfxBank> gfx_banks() const override {
-        GfxBank b;
-        b.layout.width = b.layout.height = 16;
-        b.layout.planes = 4;
-        b.count = 2;
-        GfxBank bg = b;
-        bg.transparent = -1;
-        return {bg, b, b};  // background, foreground, sprites
-    }
+    std::vector<u32> colours;  // the scene's palette, as its setup sets it
+    std::vector<GfxBank> gfx_banks() const override { return {}; }
     std::vector<u32> palette() const override { return std::vector<u32>(16, 0x123456); }
     void graphics_changed() override {}
-    std::vector<TileLayer> tile_layers() const override {
-        return {{"Background", 0, 32, 16, 16, 0, 16}, {"Foreground", 1, 32, 16, 16, 0, 16}};
-    }
-    Cell cell(int, int, int) const override { return {1, 2}; }
+    std::vector<TileLayer> tile_layers() const override { return {}; }
+    Cell cell(int, int, int) const override { return {}; }
     void set_cell(int, int, int, const Cell &) override {}
     std::vector<SpriteInfo> sprites() const override { return {}; }
     const std::vector<SceneInfo> &scenes() const override { return scene; }
     std::vector<ObjectLook> object_looks(int) const override { return looks; }
+    std::vector<u32> scene_palette(int) const override { return colours; }
 
-    // A sprite of w x h opaque tiles at (x, y).
-    static SpriteInfo sprite(int index, int x, int y, int w, int h) {
+    // A sprite of one tile at (x, y).
+    static SpriteInfo sprite(int x, int y, u32 code) {
         SpriteInfo s;
-        s.index = index;
-        s.bank = 2;
+        s.bank = 1;
         s.x = x;
         s.y = y;
-        s.w = w;
-        s.h = h;
-        s.tiles.assign(static_cast<size_t>(w * h), 1);
+        s.tiles = {code};
         return s;
     }
-    void add(int type, ObjectLook l) {
+    void add(int type, int hp, int layer, std::vector<std::vector<SpriteInfo>> states, u32 record) {
         SceneObject o;
         o.type = type;
-        o.half_w.value = l.half_w;
-        o.half_h.value = l.half_h;
+        o.record = record;
+        o.hp.value = hp;
+        o.half_w.value = o.half_h.value = 8;
+        o.tiles = layer >= 0;
         scene[0].objects.push_back(o);
-        l.here = true;
-        looks.push_back(std::move(l));
+        looks.push_back({layer, std::move(states)});
     }
 };
 
 void objects() {
     std::printf("objects\n");
     Scene s;
-    auto cells = [](int layer, int c0, int r0, int c1, int r1) {
-        ObjectLook l;
-        l.layer = layer;
-        for (int r = r0; r <= r1; ++r)
-            for (int c = c0; c <= c1; ++c) l.cells.push_back({c, r});
-        return l;
-    };
-    // A building in the foreground: 4 x 4 cells from (2, 2), on the
-    // picture at (32, 16) (the map's row 1 is its line 0).
-    ObjectLook building = cells(1, 2, 2, 5, 5);
-    building.half_w = building.half_h = 32;
-    s.add(4, building);
-    s.add(3, cells(0, 3, 3, 4, 3));  // behind its windows
-    ObjectLook railing;
-    railing.sprites = {Scene::sprite(5, 40, 24, 2, 1)};
-    s.add(1, railing);
-    // A barrel half in front of it (and another one elsewhere), and a
-    // windmill in it: frames with boxes of their own.
-    auto framed = [](int index, int x, int y, int w, int h) {
-        ObjectLook l;
-        l.sprites = {Scene::sprite(index, x, y, w, h)};
-        l.half_w = 8;
-        l.half_h = 8;
-        return l;
-    };
-    s.add(2, framed(3, 40, 64, 1, 2));
-    s.add(2, framed(9, 200, 100, 1, 2));
-    s.add(6, framed(1, 64, 32, 1, 1));
-    ObjectLook gone;
-    s.add(7, gone);
-    s.looks.back().here = false;
-    ObjectLook zone;
-    zone.x = 150;
-    zone.y = 150;
-    zone.half_w = zone.half_h = 4;
-    s.add(8, zone);  // nothing to show
+    using S = Scene;
+    // A building of two cells in the foreground, as set up and broken; the
+    // same in the background; two barrels alike but where they stand, a
+    // third harder to break; a box with nothing of its own to show.
+    s.add(4, 3, 1, {{S::sprite(32, 16, 5), S::sprite(48, 16, 6)}, {S::sprite(32, 16, 7), S::sprite(48, 16, 6)}}, 0x6292);
+    s.add(4, 3, 0, {{S::sprite(32, 16, 5), S::sprite(48, 16, 6)}, {S::sprite(32, 16, 7), S::sprite(48, 16, 6)}}, 0x62a8);
+    s.add(2, 1, -1, {{S::sprite(20, 168, 9)}, {S::sprite(20, 168, 10)}}, 0x67e4);
+    s.add(2, 1, -1, {{S::sprite(52, 168, 9)}, {S::sprite(52, 168, 10)}}, 0x67fe);
+    s.add(2, 2, -1, {{S::sprite(90, 168, 9)}, {S::sprite(90, 168, 10)}}, 0x6818);
+    s.add(3, 1, -1, {}, 0x6830);
 
-    const std::vector<CatalogObject> o = scene_objects(s, 0, [](int, u32 code, u8 *pens) {
-        std::fill(pens, pens + 256, static_cast<u8>(code ? 1 : 15));
-    });
-    check(o.size() == 4, "the building, the barrels, the windmill, the box (an object gone: none)");
-    if (o.size() != 4) return;
-    check(o[0].parts.size() == 3 && o[0].parts[0].type == 4 && o[0].parts[1].type == 3 && o[0].parts[2].type == 1,
-          "the building, with what's in it: behind its windows, its railing");
-    check(o[0].sprites.size() == 19 && o[0].sprites[0].bank == 2 && o[0].sprites[1].bank == 1 && o[0].sprites[18].bank == 0,
-          "drawn whole, the first on top: the railing, the foreground's cells, the background's");
-    check(o[0].sprites[1].x == 80 && o[0].sprites[1].y == 64 && o[0].sprites[16].x == 32 && o[0].sprites[16].y == 16 &&
-              o[0].sprites[1].colour == 2,
-          "a cell where the picture has it, in its colour");
-    check(o[0].palette.size() == 16, "in the colours of the time");
-    check(o[1].parts.size() == 1 && o[1].parts[0].type == 2 && o[1].count == 2, "a barrel in front: on its own, two alike");
-    check(o[2].parts.size() == 1 && o[2].parts[0].type == 6, "a frame with a box of its own in it: on its own");
-    check(o[3].parts.size() == 1 && o[3].parts[0].type == 8 && o[3].sprites.empty(), "a box showing nothing");
+    std::vector<CatalogObject> o = scene_objects(s, 0);
+    check(o.size() == 5, "one for each record but alike ones: the buildings, two kinds of barrel, the box");
+    if (o.size() == 5) {
+        check(o[0].object.record == 0x6292 && o[0].layer == 1 && o[0].states.size() == 2 && o[0].states[1][0].tiles[0] == 7,
+              "the building: in the foreground, as set up and as its step leaves it");
+        check(o[1].object.record == 0x62a8 && o[1].layer == 0 && o[0].count == 1, "the same in another layer: another");
+        check(o[2].object.record == 0x67e4 && o[2].count == 2 && o[3].object.record == 0x6818 && o[3].count == 1,
+              "barrels alike but where they stand: once, two of them; one as hard to break no more");
+        check(o[4].states.empty() && o[4].object.type == 3, "a box with nothing to show: kept");
+        check(o[0].palette.size() == 16 && o[0].palette[0] == 0x123456, "the scene sets no colours: the palette now");
+    }
+    s.colours.assign(2048, 0x654321);
+    o = scene_objects(s, 0);
+    check(!o.empty() && o[0].palette.size() == 2048 && o[0].palette[0] == 0x654321, "in the colours the scene's setup sets");
+    s.looks.pop_back();
+    check(scene_objects(s, 0).empty(), "a look missing: none told");
+    check(scene_objects(s, 1).empty() && scene_objects(s, -1).empty(), "no such scene: none");
 }
 
 // Blood Bros.' aids for the agent, and pokes into its work RAM.

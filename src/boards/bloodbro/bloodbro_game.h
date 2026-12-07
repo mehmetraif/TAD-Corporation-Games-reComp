@@ -5,6 +5,7 @@
 // by the code that loads them, so every version of the program works.
 #pragma once
 
+#include <array>
 #include <span>
 #include <vector>
 
@@ -46,9 +47,14 @@ FrameTables find_frame_tables(std::span<const u8> program);
 // word `attr` (its colour in the low bits).
 std::vector<SpriteInfo> frame_sprites(std::span<const u8> program, const FrameTables &t, u32 frame, u32 attr);
 
-// The objects of scenes[scene] as they are now (Inspect::object_looks).
-std::vector<ObjectLook> object_looks(const RamView &ram, const std::vector<SceneInfo> &scenes, int scene,
-                                     std::span<const u8> program, const FrameTables &t);
+// The objects of scenes[scene] (Inspect::object_looks); `banks`: the gfx
+// banks of the background and the foreground layers.
+std::vector<ObjectLook> object_looks(const std::vector<SceneInfo> &scenes, int scene, std::span<const u8> program,
+                                     const FrameTables &t, const std::array<int, 2> &banks);
+
+// The palette RAM's words (from 8e800) as scene `scene`'s setup sets them,
+// once faded in; -1 where it sets none. Empty: the routines weren't found.
+std::vector<int> scene_palette(std::span<const u8> program, int scene);
 
 // What the fields of an enemy slot hold, where the code says (no name: not
 // known).

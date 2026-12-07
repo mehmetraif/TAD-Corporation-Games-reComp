@@ -357,21 +357,18 @@ std::vector<LiveObject> Board::live_objects() const {
     return bloodbro::live_objects(work_ram(), scenes_, game_state().scene);
 }
 
-// The sprites of an object's frame as the sprite list has them now: its
-// order is what's drawn over what.
 std::vector<ObjectLook> Board::object_looks(int scene) const {
-    std::vector<ObjectLook> looks = bloodbro::object_looks(work_ram(), scenes_, scene, main_rom_, {frames_, frames_alt_});
-    const std::vector<SpriteInfo> list = sprites();
-    int unlisted = 512;
-    for (ObjectLook &l : looks)
-        for (SpriteInfo &s : l.sprites) {
-            const auto it = std::find_if(list.begin(), list.end(), [&](const SpriteInfo &k) {
-                return k.x == s.x && k.y == s.y && k.colour == s.colour && k.flip_x == s.flip_x && k.flip_y == s.flip_y &&
-                       k.tiles == s.tiles;
-            });
-            s.index = it != list.end() ? it->index : unlisted++;
-        }
-    return looks;
+    const std::vector<TileLayer> layers = tile_layers();
+    return bloodbro::object_looks(scenes_, scene, main_rom_, {frames_, frames_alt_}, {layers[0].bank, layers[1].bank});
+}
+
+std::vector<u32> Board::scene_palette(int scene) const {
+    const std::vector<int> words = bloodbro::scene_palette(main_rom_, scene);
+    if (words.empty()) return {};
+    std::vector<u32> rgb = palette();
+    for (size_t i = 0; i < rgb.size() && i < words.size(); ++i)
+        if (words[i] >= 0) rgb[i] = gfx::xbgr444(static_cast<u16>(words[i]));
+    return rgb;
 }
 
 // The picture's line 0 is the CRTC's line 16 (Video::kFirstLine); the text

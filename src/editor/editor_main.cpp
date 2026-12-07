@@ -434,12 +434,15 @@ private:
     };
     std::map<std::pair<int, int>, DbLook> db_looks_;  // by (table, type)
     struct DbObjectLook {
+        int state = 0, drawn = -1;  // of CatalogObject::states: shown, and in tex
         u64 revision = ~0ull;
         bool grey = false;
         int w = 0, h = 0;
         Texture tex;
     };
-    std::map<size_t, DbObjectLook> db_object_looks_;  // by catalog_.objects index
+    std::vector<CatalogObject> db_objects_;  // every scene's, read from the program as edited
+    u64 db_objects_revision_ = ~0ull;
+    std::map<size_t, DbObjectLook> db_object_looks_;  // by db_objects_ index
     Texture map_tex_;
     std::vector<u32> map_px_;
 
@@ -3066,8 +3069,15 @@ void App::database_window() {
         catalog_ = scan_->take();
         scan_.reset();
         db_looks_.clear();
-        db_object_looks_.clear();
         if (!error.empty()) message("database: " + error);
+    }
+    // The scenes' objects aren't played for: read from the program as it is
+    // now, again after each edit.
+    if (db_objects_revision_ != doc_.revision()) {
+        db_objects_revision_ = doc_.revision();
+        db_objects_.clear();
+        for (int sc = 0; sc < static_cast<int>(scenes.size()); ++sc)
+            for (CatalogObject &o : scene_objects(doc_.inspect(), sc)) db_objects_.push_back(std::move(o));
     }
     if (scan_) {
         const int n = scan_->scenes();
@@ -3081,10 +3091,7 @@ void App::database_window() {
     }
     ImGui::SetItemTooltip("Plays every scene from its start in a game of its own: a coin, start, then moving about, "
                           "firing and throwing dynamite. The ROMs as edited so far.");
-    if (catalog_.entries.empty()) {
-        if (!scan_)
-            ImGui::TextWrapped("Scan to see the enemies, people and animals, items, weapons and objects of each level, "
-                               "with how they move. It takes about half a minute.");
+    if (catalog_.entries.empty() && db_objects_.empty()) {
         ImGui::End();
         return;
     }
@@ -3095,6 +3102,9 @@ void App::database_window() {
     ImGui::SameLine();
     ImGui::Checkbox("Effects", &db_effects_);
     ImGui::SetItemTooltip("What the enemy table holds that has no box to hit: smoke, blasts...");
+    if (catalog_.entries.empty() && !scan_)
+        ImGui::TextWrapped("Scan to see the enemies, people and animals, items and weapons of each level, with how they "
+                           "move. It takes about half a minute. The objects are read from the program.");
 
     std::vector<std::string> stages;
     for (const SceneInfo &sc : scenes) {
@@ -3122,7 +3132,7 @@ void App::database_window() {
             if (!list.empty()) database_table(kind, list, in_level);
         }
         std::vector<const CatalogObject *> objects;
-        for (const CatalogObject &o : catalog_.objects)
+        for (const CatalogObject &o : db_objects_)
             if (in_level(o.scene)) objects.push_back(&o);
         if (!objects.empty()) database_objects(objects);
         ImGui::PopID();
@@ -3284,34 +3294,42 @@ void App::database_look(const CatalogEntry &e) {
         ImGui::SetTooltip("%zu frames of animation, %d frames round", e.animation.size(), total);
 }
 
-// Each object whole, in the colours it had: its frames and the tiles it's
-// drawn in, as one picture to write out and read back.
+// Each object of a scene as the game's code has it, whole, in its scene's
+// colours: a tile object its area of its layer, a sprite object its frame;
+// as set up, then each state its script's steps leave it in. The state
+// shown is the picture to write out and read back.
 void App::database_objects(const std::vector<const CatalogObject *> &objects) {
     const std::string title = "Objects (" + std::to_string(objects.size()) + ")";
     ImGui::SeparatorText(title.c_str());
-    ImGui::SetItemTooltip("What each scene puts on screen as it begins, whole: pieces that touch are one object "
-                          "(a building, its railing and posts)");
+    ImGui::SetItemTooltip("The objects each scene's setup puts on screen, read from the program: the tile objects from the "
+                          "maps it copies into the layers, the sprite objects from their frames; then the state each step "
+                          "of an object's script leaves it in (a step a hit)");
     const ImGuiTableFlags flags = ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingFixedFit;
     if (!ImGui::BeginTable("objects", 6, flags)) return;
     ImGui::TableSetupColumn("Look");
-    ImGui::TableSetupColumn("Types");
+    ImGui::TableSetupColumn("Type");
     ImGui::TableSetupColumn("Scene", ImGuiTableColumnFlags_WidthStretch);
     ImGui::TableSetupColumn("Hits");
-    ImGui::TableSetupColumn("Boxes");
+    ImGui::TableSetupColumn("Box");
     ImGui::TableSetupColumn("Picture");
     ImGui::TableHeadersRow();
     const std::vector<SceneInfo> &scenes = doc_.inspect().scenes();
+    const std::vector<TileLayer> layers = doc_.inspect().tile_layers();
     const float box = 72 * scale_;
     for (const CatalogObject *o : objects) {
-        const size_t index = static_cast<size_t>(o - catalog_.objects.data());
+        const size_t index = static_cast<size_t>(o - db_objects_.data());
+        const int states = static_cast<int>(o->states.size());
         ImGui::PushID(static_cast<int>(index));
         ImGui::TableNextRow();
         ImGui::TableNextColumn();
         DbObjectLook &l = db_object_looks_[index];
-        if (l.revision != doc_.revision() || l.grey != grey_) {
+        l.state = std::clamp(l.state, 0, std::max(states - 1, 0));
+        const std::vector<SpriteInfo> none, &shown = states ? o->states[static_cast<size_t>(l.state)] : none;
+        if (l.revision != doc_.revision() || l.grey != grey_ || l.drawn != l.state) {
             l.revision = doc_.revision();
             l.grey = grey_;
-            const SpritesPicture p = sprites_picture(doc_, o->sprites, palette_pens(o->palette));
+            l.drawn = l.state;
+            const SpritesPicture p = sprites_picture(doc_, shown, palette_pens(o->palette));
             l.w = p.picture.w;
             l.h = p.picture.h;
             if (l.w > 0 && l.h > 0) l.tex.update(renderer_, l.w, l.h, p.picture.px.data());
@@ -3324,54 +3342,38 @@ void App::database_objects(const std::vector<const CatalogObject *> &objects) {
             ImDrawList *dl = ImGui::GetWindowDrawList();
             dl->AddRectFilled(at, end, im_colour(kBackdrop));
             add_pixels(dl, l.tex.id(), at, end);
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%dx%d pixels, %zu sprites and tiles", l.w, l.h, o->sprites.size());
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%dx%d pixels, %zu %s", l.w, l.h, shown.size(), o->layer >= 0 ? "cells" : "sprites");
         } else {
-            ImGui::TextDisabled("nothing of its own");
-            ImGui::SetItemTooltip("A box over what's behind it");
+            ImGui::TextDisabled("nothing to show");
+            ImGui::SetItemTooltip("A box with no frame or cells of its own");
         }
-        // Its parts' types, hits and boxes, each once.
-        std::vector<int> types, hits;
-        std::vector<std::pair<int, int>> boxes;
-        for (const SceneObject &p : o->parts) {
-            if (std::find(types.begin(), types.end(), p.type) == types.end()) types.push_back(p.type);
-            if (p.hp && std::find(hits.begin(), hits.end(), p.hp.value) == hits.end()) hits.push_back(p.hp.value);
-            if (p.half_w && p.half_h) boxes.emplace_back(2 * p.half_w.value, 2 * p.half_h.value);
+        if (states > 1) {
+            ImGui::SetNextItemWidth(box);
+            ImGui::SliderInt("##state", &l.state, 0, states - 1, l.state ? "step %d" : "as set up");
+            ImGui::SetItemTooltip("%d states: as the scene sets it up, then after each step of its script that changes it", states);
         }
-        auto joined = [](const std::vector<int> &v, const char *format) {
-            std::string out;
-            char text[16];
-            for (int x : v) {
-                std::snprintf(text, sizeof text, format, x);
-                out += (out.empty() ? "" : " ") + std::string(text);
-            }
-            return out;
-        };
         ImGui::TableNextColumn();
-        ImGui::TextUnformatted(joined(types, "%02x").c_str());
-        if (o->count > 1) ImGui::TextDisabled("x%d", o->count);
+        const SceneObject &so = o->object;
+        ImGui::Text("%02x", so.type);
+        if (o->count > 1) {
+            ImGui::SameLine();
+            ImGui::TextDisabled("x%d", o->count);
+        }
+        if (o->layer >= 0 && o->layer < static_cast<int>(layers.size())) ImGui::TextDisabled("%s", layers[static_cast<size_t>(o->layer)].name.c_str());
+        else ImGui::TextDisabled("Sprites");
+        ImGui::SetItemTooltip("Its record at %05x in the program ROM", so.record);
         ImGui::TableNextColumn();
         if (o->scene >= 0 && o->scene < static_cast<int>(scenes.size())) ImGui::TextUnformatted(scenes[static_cast<size_t>(o->scene)].name.c_str());
         ImGui::TableNextColumn();
-        if (!hits.empty()) ImGui::TextUnformatted(joined(hits, "%d").c_str());
+        if (so.hp.value > 0) ImGui::Text("%d", so.hp.value);
         ImGui::TableNextColumn();
-        if (boxes.size() == 1) {
-            ImGui::Text("%dx%d", boxes[0].first, boxes[0].second);
-        } else if (!boxes.empty()) {
-            ImGui::Text("%zu", boxes.size());
-            if (ImGui::IsItemHovered()) {
-                std::string list;
-                for (const auto &[w, h] : boxes) list += (list.empty() ? "" : ", ") + std::to_string(w) + "x" + std::to_string(h);
-                ImGui::SetTooltip("Boxes shots hit: %s", list.c_str());
-            }
-        }
+        if (so.half_w.value > 0 && so.half_h.value > 0) ImGui::Text("%dx%d", 2 * so.half_w.value, 2 * so.half_h.value);
         ImGui::TableNextColumn();
-        char name[48];
-        std::snprintf(name, sizeof name, "object_%s_%s",
+        char name[64];
+        std::snprintf(name, sizeof name, "object_%s_%05x_%d",
                       o->scene >= 0 && o->scene < static_cast<int>(scenes.size()) ? scenes[static_cast<size_t>(o->scene)].name.c_str() : "",
-                      joined(types, "%02x").c_str());
-        for (char *c = name; *c; ++c)
-            if (*c == ' ') *c = '_';
-        sprites_png_buttons(o->sprites, name, &o->palette);
+                      so.record, l.state);
+        sprites_png_buttons(shown, name, &o->palette);
         ImGui::PopID();
     }
     ImGui::EndTable();
