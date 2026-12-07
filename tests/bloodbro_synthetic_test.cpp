@@ -5,6 +5,7 @@
 // scroll, multi-tile sprites and their priorities, and the sound chips.
 #include <cstdio>
 #include <cstring>
+#include <memory>
 #include <vector>
 
 #include "boards/bloodbro/bloodbro.h"
@@ -96,6 +97,15 @@ std::vector<u8> sound_program() {
         0xc1, 0xf1, 0xfb, 0xc9,        // pop bc; pop af; ei; ret
     };
     const u8 rst10[] = {0xf5, 0x32, 0x02, 0x40, 0xf1, 0xfb, 0xc9};
+    // The sound program's table of sounds (seibu_driver.h), in bank 0 (the
+    // second half): its address at 8008, then 20 bytes a sound, up to the
+    // first channel's data at 9a00. Code 1 an FM effect, 3 an OKI effect,
+    // 5 music of two channels.
+    put8(rom, 0x8008, {0x00, 0x98});
+    std::fill(rom.begin() + 0x9800, rom.begin() + 0x9a40, 0x00);
+    put8(rom, 0x9800 + 1 * 20, {0x02, 0x80, 0x01, 0x00, 0x00, 0x9a});
+    put8(rom, 0x9800 + 3 * 20, {0x06, 0x40, 0x01, 0x00, 0x10, 0x9a});
+    put8(rom, 0x9800 + 5 * 20, {0x01, 0xff, 0x02, 0x00, 0x20, 0x9a, 0x30, 0x9a});
     for (u32 half : {0x0000u, 0x8000u}) {
         std::copy(code.begin(), code.end(), rom.begin() + half + 0x1000);
         rom[half + 0x1300] = half ? 0 : 1;  // bank 0 is the second half
@@ -120,7 +130,11 @@ romset::LoadedSet synthetic_set() {
     set.regions["txtiles"] = chars;
     set.regions["bgtiles"] = tiles;
     set.regions["sprites"] = sprites;
-    set.regions["oki"] = std::vector<u8>(0x40000, 0x00);
+    // One OKI sample: phrase 1, bytes 400-43f.
+    std::vector<u8> oki(0x40000, 0x00);
+    put8(oki, 8, {0x00, 0x04, 0x00, 0x00, 0x04, 0x3f});
+    std::fill(oki.begin() + 0x400, oki.begin() + 0x440, 0x77);
+    set.regions["oki"] = oki;
     set.regions["proms"] = std::vector<u8>(0x100, 0x00);
     return set;
 }
@@ -159,6 +173,41 @@ void board_test() {
     check(rms(game->audio()) > 300, "YM3812 tone is playing");
 }
 
+// What the editor's Sounds window reads: the sound program's table, the
+// OKI's samples, and a sound board of its own.
+void sounds_test() {
+    romset::LoadedSet set = synthetic_set();
+    std::string error;
+    auto game = bloodbro::create(set, error);
+    if (!game) return check(false, "board created");
+    Inspect &ins = *game->inspect();
+    const std::vector<SoundInfo> s = ins.sounds();
+    check(s.size() == 3, "three sounds in the table, up to the first channel's data");
+    if (s.size() == 3) {
+        check(s[0].code == 1 && s[0].kind == SoundInfo::Kind::Fm && s[0].channels == 1 && s[0].priority == 0x80,
+              "code 1: an FM effect, a channel, priority 80");
+        check(s[1].code == 3 && s[1].kind == SoundInfo::Kind::Samples, "code 3: an effect of the OKI");
+        check(s[2].code == 5 && s[2].kind == SoundInfo::Kind::Music && s[2].channels == 2, "code 5: music, two channels");
+        check(s[0].calls.empty() && s[2].calls.empty(), "the program never asks for them");
+    }
+    const std::vector<SampleInfo> samples = ins.samples();
+    check(samples.size() == 1 && samples[0].number == 1 && samples[0].start == 0x400 && samples[0].end == 0x43f,
+          "one sample, phrase 1 at 400-43f");
+    int rate = 0;
+    const std::vector<s16> a = ins.sample_audio(1, rate);
+    check(rate == 1'000'000 / 132 && a.size() == 2 * 0x40 && rms(a) > 100, "it plays once: two samples a byte");
+    check(ins.sample_audio(2, rate).empty(), "no phrase 2: nothing");
+
+    std::unique_ptr<SoundTest> t = ins.sound_test();
+    if (!t) return check(false, "a sound test");
+    check(t->rate() == game->audio_rate(), "at the board's rate");
+    t->play(5);
+    t->run(1.0);
+    std::printf("      %zu samples in a second, rms %.0f\n", t->audio().size(), rms(t->audio()));
+    check(t->audio().size() > 49000 && t->audio().size() < 50300, "a second of audio");
+    check(rms(t->audio()) > 300, "the sound board runs on its own (its YM3812 tone)");
+}
+
 }  // namespace
 
 int main(int argc, char **argv) {
@@ -168,6 +217,7 @@ int main(int argc, char **argv) {
         return ok ? 0 : 1;
     }
     board_test();
+    sounds_test();
     std::printf("%s\n", failures ? "FAILED" : "all passed");
     return failures ? 1 : 0;
 }

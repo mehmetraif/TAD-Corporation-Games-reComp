@@ -6,6 +6,7 @@
 #include <algorithm>
 
 #include "cpu/m68k/m68k_native.h"
+#include "machine/seibu/seibu_driver.h"
 
 namespace tad::bloodbro {
 
@@ -511,6 +512,74 @@ SlotField Board::slot_field(int table, int offset) const { return table == 0 ? e
 
 std::vector<SpriteInfo> Board::frame_sprites(u32 frame, u32 attr) const {
     return bloodbro::frame_sprites(main_rom_, {frames_, frames_alt_}, frame, attr);
+}
+
+std::vector<SoundInfo> Board::sounds() const {
+    const SoundCalls calls = find_sound_calls(main_rom_);
+    std::vector<SoundInfo> out;
+    for (const seibu::DriverSound &d : seibu::driver_sounds(seibu::first_bank(set_->region("audiocpu")))) {
+        SoundInfo s;
+        s.code = d.code;
+        s.kind = d.type == 1 ? SoundInfo::Kind::Music : d.type == 2 ? SoundInfo::Kind::Fm : SoundInfo::Kind::Samples;
+        s.channels = d.channels;
+        s.priority = d.priority;
+        if (const auto it = calls.calls.find(d.code); it != calls.calls.end()) s.calls = it->second;
+        out.push_back(std::move(s));
+    }
+    return out;
+}
+
+std::vector<SampleInfo> Board::samples() const {
+    std::vector<SampleInfo> out;
+    for (const seibu::OkiPhrase &p : seibu::oki_phrases(set_->region("oki"))) out.push_back({p.number, p.start, p.end});
+    return out;
+}
+
+std::vector<s16> Board::sample_audio(int number, int &rate) const {
+    return seibu::oki_phrase_audio(set_->region("oki"), number, kOkiClock, kSoundConfig.oki_pin7_high, rate);
+}
+
+namespace {
+
+// The sound board as the game drives it: once a frame (854) the code to
+// play, or 0, in the link's byte 0, 80 in byte 1, then ff to bytes 6 and 4
+// (the Z80's interrupt).
+class SoundBoard final : public SoundTest {
+public:
+    SoundBoard(std::span<const u8> z80, std::span<const u8> oki) : sound_(kSoundConfig, z80, oki) {
+        run(2.0);  // its start-up, unheard
+        audio_.clear();
+    }
+    void play(int code) override { code_ = code & 0xff; }
+    void run(double seconds) override {
+        const double end = time_ + seconds;
+        while (time_ + 1e-9 < end) {
+            sound_.main_write(0, static_cast<u8>(code_));
+            sound_.main_write(1, 0x80);
+            sound_.main_write(6, 0xff);
+            sound_.main_write(4, 0xff);
+            code_ = 0;
+            time_ += 1.0 / Board::kRefresh;
+            sound_.run_until(static_cast<s64>(time_ * Board::kSoundClock));
+        }
+        const std::vector<s16> &a = sound_.audio();
+        audio_.insert(audio_.end(), a.begin(), a.end());
+        sound_.clear_audio();
+    }
+    std::vector<s16> &audio() override { return audio_; }
+    int rate() const override { return sound_.sample_rate(); }
+
+private:
+    seibu::OplSound sound_;
+    int code_ = 0;
+    double time_ = 0;
+    std::vector<s16> audio_;
+};
+
+}  // namespace
+
+std::unique_ptr<SoundTest> Board::sound_test() const {
+    return std::make_unique<SoundBoard>(set_->region("audiocpu"), set_->region("oki"));
 }
 
 void Board::state(State &s) {

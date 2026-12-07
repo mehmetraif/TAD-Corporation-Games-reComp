@@ -31,6 +31,7 @@
 #include "editor/document.h"
 #include "editor/picture.h"
 #include "editor/scene_trace.h"
+#include "editor/sounds.h"
 #include "editor/timeline.h"
 #include "frontend/controls.h"
 #include "frontend/options.h"
@@ -141,6 +142,7 @@ enum class PathAction {
     ExportSprites,
     ImportSprites,
     ExportGif,
+    ExportWav,
     ExportPalette,
     ImportPalette,
     SaveTimeline,
@@ -225,6 +227,11 @@ private:
     void scene_layout(const std::vector<SceneInfo> &scenes, int scene, ImVec2 origin, float sx, float sy, bool *took_click);
     void enemy_window();
     void database_window();
+    void sounds_window();
+    void play_sound(int code);
+    void play_sample(int number);
+    void stop_sound();
+    void feed_sound();
     void database_table(CatalogEntry::Kind kind, const std::vector<const CatalogEntry *> &entries,
                         const std::function<bool(int)> &in_level);
     void database_objects(const std::vector<const CatalogObject *> &objects);
@@ -302,6 +309,19 @@ private:
     SDL_Window *window_ = nullptr;
     SDL_Renderer *renderer_ = nullptr;
     SDL_AudioStream *audio_ = nullptr;
+    // The Sounds window: what the sound program has (read when it opens),
+    // and what plays on a sound board of its own, on a stream of its own
+    // (the game's sound waits meanwhile).
+    bool show_sounds_ = false;
+    u64 sounds_revision_ = ~0ull;  // the document's revision they were read at
+    std::vector<SoundInfo> sounds_;
+    std::vector<SampleInfo> samples_;
+    std::unique_ptr<SoundTest> sound_test_;
+    SDL_AudioStream *test_audio_ = nullptr;
+    int playing_code_ = -1, playing_sample_ = -1;
+    bool sounds_unused_only_ = false;
+    float music_seconds_ = 90.0f;
+    int wav_code_ = -1, wav_sample_ = -1;  // what WAV out writes
     float scale_ = 1.0f;
     std::string ini_path_;
 
@@ -488,6 +508,7 @@ App::~App() {
     ImGui_ImplSDL3_Shutdown();
     if (ImGui::GetCurrentContext()) ImGui::DestroyContext();
     if (audio_) SDL_DestroyAudioStream(audio_);
+    if (test_audio_) SDL_DestroyAudioStream(test_audio_);
     if (renderer_) SDL_DestroyRenderer(renderer_);
     if (window_) SDL_DestroyWindow(window_);
     SDL_Quit();
@@ -764,7 +785,7 @@ void App::run_game() {
 void App::push_audio() {
     if (!audio_) return;
     const std::vector<s16> &a = doc_.game().audio();
-    if (!sound_ || paused_ || a.empty()) return;
+    if (!sound_ || paused_ || a.empty() || playing_code_ >= 0 || playing_sample_ >= 0) return;
     const int frame_bytes = static_cast<int>(a.size() * sizeof(s16));
     const int target = frame_bytes * 3;
     const int queued = SDL_GetAudioStreamQueued(audio_);
@@ -807,6 +828,7 @@ void App::run(int frames, const fs::path &screenshot) {
         // Program bytes undone or redone: the game runs again from its start.
         if (doc_.take_bytes_changed()) timeline_.changed_from(0);
         run_game();
+        feed_sound();
         // An edit while paused: the frame on screen runs again with it, once
         // the edit is done (a drag or typing edits as it goes).
         if (paused_ && timeline_.stale() && !ImGui::IsMouseDown(ImGuiMouseButton_Left) && !ImGui::IsAnyItemActive())
@@ -1151,6 +1173,7 @@ void App::draw_ui() {
     if (show_scenes_) scenes_window();
     if (show_enemy_) enemy_window();
     if (show_database_) database_window();
+    if (show_sounds_) sounds_window();
     path_popup();
     mod_popup();
     quit_popup();
@@ -1194,7 +1217,7 @@ void App::dock_space() {
         ImGui::DockBuilderSplitNode(mid, ImGuiDir_Up, 0.55f, &tiles, &maps);
         ImGui::DockBuilderSplitNode(bottom, ImGuiDir_Left, 0.615f, &timeline, &side);
         const std::pair<const char *, ImGuiID> places[] = {
-            {"Game", game},         {"Tiles", tiles},  {"Tilemaps", maps},   {"Editor", right},  {"Scenes", right}, {"Database", right},
+            {"Game", game},         {"Tiles", tiles},  {"Tilemaps", maps},   {"Editor", right},  {"Scenes", right}, {"Database", right}, {"Sounds", right},
             {"Timeline", timeline}, {"Enemy", side},   {"Sprites", side},    {"Palette", side},
         };
         for (const auto &[name, node] : places) ImGui::DockBuilderDockWindow(name, node);
@@ -1285,6 +1308,7 @@ void App::menu_bar() {
         ImGui::MenuItem("Enemy", nullptr, &show_enemy_, !doc_.inspect().slot_tables().empty());
         if (ImGui::MenuItem("Database", nullptr, &show_database_, !doc_.inspect().catalog_tables().empty()) && show_database_)
             focus_database_ = true;
+        ImGui::MenuItem("Sounds", nullptr, &show_sounds_);
         ImGui::Separator();
         if (ImGui::MenuItem("Reset layout")) reset_layout_ = true;
         ImGui::EndMenu();
@@ -3640,6 +3664,201 @@ void App::enemy_window() {
     ImGui::End();
 }
 
+// ---------------------------------------------------------------------------
+// Sounds: what the sound program has, played on a sound board of its own.
+// ---------------------------------------------------------------------------
+
+void App::stop_sound() {
+    sound_test_.reset();
+    playing_code_ = playing_sample_ = -1;
+    if (test_audio_) SDL_ClearAudioStream(test_audio_);
+}
+
+void App::play_sound(int code) {
+    stop_sound();
+    if (!audio_) return;
+    sound_test_ = doc_.inspect().sound_test();
+    if (!sound_test_) return;
+    const SDL_AudioSpec spec{SDL_AUDIO_S16, 1, sound_test_->rate()};
+    if (!test_audio_) {
+        test_audio_ = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, nullptr, nullptr);
+        if (test_audio_) SDL_ResumeAudioStreamDevice(test_audio_);
+    } else {
+        SDL_SetAudioStreamFormat(test_audio_, &spec, nullptr);
+    }
+    if (!test_audio_) {
+        sound_test_.reset();
+        return;
+    }
+    sound_test_->play(code);
+    playing_code_ = code;
+}
+
+void App::play_sample(int number) {
+    stop_sound();
+    if (!audio_) return;
+    int rate = 0;
+    const std::vector<s16> a = doc_.inspect().sample_audio(number, rate);
+    if (a.empty() || rate <= 0) return;
+    const SDL_AudioSpec spec{SDL_AUDIO_S16, 1, rate};
+    if (!test_audio_) {
+        test_audio_ = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, nullptr, nullptr);
+        if (test_audio_) SDL_ResumeAudioStreamDevice(test_audio_);
+    } else {
+        SDL_SetAudioStreamFormat(test_audio_, &spec, nullptr);
+    }
+    if (!test_audio_) return;
+    SDL_PutAudioStreamData(test_audio_, a.data(), static_cast<int>(a.size() * sizeof(s16)));
+    playing_sample_ = number;
+}
+
+// Each frame: a quarter of a second of the sound playing kept queued; a
+// sample is done when its stream has played out.
+void App::feed_sound() {
+    if (!test_audio_) return;
+    if (playing_sample_ >= 0 && SDL_GetAudioStreamQueued(test_audio_) == 0) playing_sample_ = -1;
+    if (!sound_test_) return;
+    const int target = sound_test_->rate() / 4 * static_cast<int>(sizeof(s16));
+    for (int i = 0; i < 8 && SDL_GetAudioStreamQueued(test_audio_) < target; ++i) {
+        sound_test_->run(1.0 / 30);
+        std::vector<s16> &a = sound_test_->audio();
+        SDL_PutAudioStreamData(test_audio_, a.data(), static_cast<int>(a.size() * sizeof(s16)));
+        a.clear();
+    }
+}
+
+void App::sounds_window() {
+    ImGui::SetNextWindowSize(ImVec2(560 * scale_, 520 * scale_), ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin("Sounds", &show_sounds_, ImGuiWindowFlags_NoFocusOnAppearing)) {
+        ImGui::End();
+        return;
+    }
+    if (sounds_revision_ != doc_.revision()) {
+        sounds_revision_ = doc_.revision();
+        sounds_ = doc_.inspect().sounds();
+        samples_ = doc_.inspect().samples();
+    }
+    if (sounds_.empty() && samples_.empty()) {
+        ImGui::TextWrapped("The sound list knows Blood Bros.' sound program for now.");
+        ImGui::End();
+        return;
+    }
+    const bool can_play = audio_ != nullptr;
+    ImGui::BeginDisabled(playing_code_ < 0 && playing_sample_ < 0);
+    if (ImGui::Button("Stop")) stop_sound();
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    if (playing_code_ >= 0) ImGui::Text("playing %02x", playing_code_);
+    else if (playing_sample_ >= 0) ImGui::Text("playing sample %d", playing_sample_);
+    else ImGui::TextDisabled("%s", can_play ? "nothing playing" : "no sound device");
+    ImGui::SameLine();
+    ImGui::Checkbox("Only those the game never asks for", &sounds_unused_only_);
+    ImGui::SetNextItemWidth(120 * scale_);
+    ImGui::SliderFloat("Music's length in a WAV (seconds)", &music_seconds_, 10.0f, 300.0f, "%.0f");
+    ImGui::SetItemTooltip("Music loops on: a WAV of it ends here. An effect's WAV ends once it has been quiet for a "
+                          "second and a half.");
+
+    int unused_count = 0;
+    for (const SoundInfo &snd : sounds_) unused_count += unused(snd);
+    ImGui::TextDisabled("%zu sounds in the sound program, %d of them never asked for by the game", sounds_.size(),
+                        unused_count);
+    const ImGuiTableFlags flags = ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_ScrollY |
+                                  ImGuiTableFlags_SizingFixedFit;
+    const float list_h = std::max(160.0f * scale_, ImGui::GetContentRegionAvail().y * 0.6f);
+    if (ImGui::BeginTable("sounds", 6, flags, ImVec2(0, list_h))) {
+        ImGui::TableSetupScrollFreeze(0, 1);
+        ImGui::TableSetupColumn("Code");
+        ImGui::TableSetupColumn("What");
+        ImGui::TableSetupColumn("Channels");
+        ImGui::TableSetupColumn("Priority");
+        ImGui::TableSetupColumn("The game asks for it", ImGuiTableColumnFlags_WidthStretch);
+        ImGui::TableSetupColumn("");
+        ImGui::TableHeadersRow();
+        for (const SoundInfo &snd : sounds_) {
+            if (sounds_unused_only_ && !unused(snd)) continue;
+            ImGui::PushID(snd.code);
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            ImGui::Text("%02x", snd.code);
+            ImGui::TableNextColumn();
+            ImGui::TextUnformatted(snd.kind == SoundInfo::Kind::Music ? "music"
+                                   : snd.kind == SoundInfo::Kind::Fm  ? "effect (FM)"
+                                                                       : "effect (samples)");
+            ImGui::TableNextColumn();
+            ImGui::Text("%d", snd.channels);
+            ImGui::TableNextColumn();
+            ImGui::Text("%02x", snd.priority);
+            ImGui::TableNextColumn();
+            if (snd.calls.empty()) {
+                ImGui::TextColored(ImVec4(1.0f, 0.7f, 0.3f, 1.0f), "never");
+                ImGui::SetItemTooltip("No call in the program asks for it: it's in the sound ROM but the game doesn't play it.");
+            } else {
+                ImGui::Text("from %zu place%s", snd.calls.size(), snd.calls.size() == 1 ? "" : "s");
+                if (ImGui::BeginItemTooltip()) {
+                    ImGui::TextUnformatted("Calls in the program ROM:");
+                    std::string list;
+                    for (size_t i = 0; i < snd.calls.size(); ++i) {
+                        char a[16];
+                        std::snprintf(a, sizeof a, "%s%05x", i % 8 ? " " : (i ? "\n" : ""), snd.calls[i]);
+                        list += a;
+                    }
+                    ImGui::TextUnformatted(list.c_str());
+                    ImGui::EndTooltip();
+                }
+            }
+            ImGui::TableNextColumn();
+            ImGui::BeginDisabled(!can_play);
+            if (ImGui::SmallButton(playing_code_ == snd.code ? "Again" : "Play")) play_sound(snd.code);
+            ImGui::EndDisabled();
+            ImGui::SameLine();
+            if (ImGui::SmallButton("WAV out...")) {
+                wav_code_ = snd.code;
+                wav_sample_ = -1;
+                char name[32];
+                std::snprintf(name, sizeof name, "sound_%02x.wav", snd.code);
+                ask_path(PathAction::ExportWav, "Write the sound as a WAV file (mono)", work_dir() / name);
+            }
+            ImGui::PopID();
+        }
+        ImGui::EndTable();
+    }
+    if (!samples_.empty() && ImGui::CollapsingHeader("Samples (the OKI's ROM)")) {
+        if (ImGui::BeginTable("samples", 4, flags, ImVec2(0, std::max(120.0f * scale_, ImGui::GetContentRegionAvail().y)))) {
+            ImGui::TableSetupScrollFreeze(0, 1);
+            ImGui::TableSetupColumn("Sample");
+            ImGui::TableSetupColumn("Where in the ROM");
+            ImGui::TableSetupColumn("Length", ImGuiTableColumnFlags_WidthStretch);
+            ImGui::TableSetupColumn("");
+            ImGui::TableHeadersRow();
+            for (const SampleInfo &smp : samples_) {
+                ImGui::PushID(1000 + smp.number);
+                ImGui::TableNextRow();
+                ImGui::TableNextColumn();
+                ImGui::Text("%d", smp.number);
+                ImGui::TableNextColumn();
+                ImGui::Text("%05x-%05x", smp.start, smp.end);
+                ImGui::TableNextColumn();
+                ImGui::Text("%u bytes", smp.end - smp.start + 1);
+                ImGui::TableNextColumn();
+                ImGui::BeginDisabled(!can_play);
+                if (ImGui::SmallButton("Play")) play_sample(smp.number);
+                ImGui::EndDisabled();
+                ImGui::SameLine();
+                if (ImGui::SmallButton("WAV out...")) {
+                    wav_sample_ = smp.number;
+                    wav_code_ = -1;
+                    char name[32];
+                    std::snprintf(name, sizeof name, "sample_%02d.wav", smp.number);
+                    ask_path(PathAction::ExportWav, "Write the sample as a WAV file (mono)", work_dir() / name);
+                }
+                ImGui::PopID();
+            }
+            ImGui::EndTable();
+        }
+    }
+    ImGui::End();
+}
+
 void App::ask_path(PathAction action, const std::string &title, fs::path suggestion) {
     path_action_ = action;
     path_title_ = title;
@@ -3732,11 +3951,15 @@ void App::path_popup() {
             static const SDL_DialogFileFilter kTimeline[] = {{"TAD reComp timeline", "tadtimeline"}};
             static const SDL_DialogFileFilter kZip[] = {{"Zip archive", "zip"}};
             static const SDL_DialogFileFilter kPalette[] = {{"PNG picture or GIMP palette", "png;gpl"}};
+            static const SDL_DialogFileFilter kWav[] = {{"WAV sound", "wav"}};
+            static const SDL_DialogFileFilter kGif[] = {{"GIF animation", "gif"}};
             const PathAction a = path_action_;
             const SDL_DialogFileFilter *filters = a == PathAction::SavePatch                                    ? kPatch
                                                   : a == PathAction::SaveRomZip                                 ? kZip
                                                   : a == PathAction::SaveTimeline || a == PathAction::LoadTimeline ? kTimeline
                                                   : a == PathAction::ExportPalette || a == PathAction::ImportPalette ? kPalette
+                                                  : a == PathAction::ExportWav                                  ? kWav
+                                                  : a == PathAction::ExportGif                                  ? kGif
                                                                                                                    : kPng;
             if (a == PathAction::ImportPng || a == PathAction::ImportSheet || a == PathAction::ImportSprites ||
                 a == PathAction::ImportPalette || a == PathAction::LoadTimeline)
@@ -3829,6 +4052,21 @@ void App::do_path(PathAction action, const fs::path &path) {
         if (frames.empty()) message("nothing to write");
         else if (frontend::write_gif(path, frames.front().picture.w, frames.front().picture.h, gif))
             message("GIF: " + path.string() + " (" + std::to_string(frames.size()) + " pictures)");
+        else message("not written: " + path.string());
+        break;
+    }
+    case PathAction::ExportWav: {
+        int rate = 0;
+        std::vector<s16> audio;
+        if (wav_sample_ >= 0) {
+            audio = doc_.inspect().sample_audio(wav_sample_, rate);
+        } else {
+            for (const SoundInfo &snd : sounds_)
+                if (snd.code == wav_code_) audio = sound_audio(doc_.inspect(), snd, music_seconds_, rate);
+        }
+        if (audio.empty()) message("nothing to write: it stays silent");
+        else if (frontend::write_wav(path, rate, audio))
+            message("WAV: " + path.string() + " (" + std::to_string(audio.size() / static_cast<size_t>(rate)) + " s)");
         else message("not written: " + path.string());
         break;
     }

@@ -1209,4 +1209,36 @@ SlotField enemy_field(int offset) {
     }
 }
 
+// The routine that queues a sound code (d0) for the sound board, when the
+// queue has room (in some versions, only codes 12 and 1e while no game is
+// on):
+//   cmpi.w  #16, count     0c79 0010 xxxx xxxx
+//   bcc.s   full           64xx
+//   cmpi.w  #$12, d0       0c40 0012
+// It is called as
+//   move.w  #code, d0      303c cccc   (or moveq #code, d0: 70cc)
+//   (moves of numbers into the object at a0: 117c/317c iiii dddd)
+//   jsr     routine        4eb9 xxxx xxxx
+SoundCalls find_sound_calls(std::span<const u8> p) {
+    SoundCalls out;
+    for (u32 a = 0; a + 14 <= p.size(); a += 2) {
+        if (word_at(p, a) == 0x0c79 && word_at(p, a + 2) == 0x0010 && p[a + 8] == 0x64 && word_at(p, a + 10) == 0x0c40 &&
+            word_at(p, a + 12) == 0x0012) {
+            out.routine = a;
+            break;
+        }
+    }
+    if (!out.routine) return out;
+    for (u32 a = 6; a + 6 <= p.size(); a += 2) {
+        if (word_at(p, a) != 0x4eb9 || long_at(p, a + 2) != out.routine) continue;
+        u32 at = a;
+        while (at >= 6 && (word_at(p, at - 6) == 0x117c || word_at(p, at - 6) == 0x317c)) at -= 6;
+        int code = -1;
+        if (at >= 4 && word_at(p, at - 4) == 0x303c) code = word_at(p, at - 2) & 0xff;
+        else if (at >= 2 && p[at - 2] == 0x70) code = p[at - 1];
+        if (code >= 0) out.calls[code].push_back(a);
+    }
+    return out;
+}
+
 }  // namespace tad::bloodbro

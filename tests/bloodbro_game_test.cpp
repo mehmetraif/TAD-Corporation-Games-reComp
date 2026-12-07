@@ -469,6 +469,30 @@ int main() {
     bare.words(0x1906, {0x1038});  // not the loader
     check(bloodbro::scene_palette(bare.bytes, 1).empty(), "no loader found: none");
 
+    // The sound calls: the routine that queues a code, called with the code
+    // loaded just before (also with numbers put into the object at a0 in
+    // between); a code from another register isn't known.
+    std::printf("bloodbro: sound calls\n");
+    Program snd = program();
+    snd.words(0x3c00, {0x0c79, 0x0010, 0x0008, 0x745c, 0x6444, 0x0c40, 0x0012, 0x4e75});
+    snd.words(0x3c40, {0x303c, 0x0012, 0x4eb9, 0x0000, 0x3c00});
+    snd.words(0x3c4a, {0x7005, 0x4eb9, 0x0000, 0x3c00});
+    snd.words(0x3c52, {0x303c, 0x0055, 0x117c, 0x0001, 0x0012, 0x317c, 0x0004, 0x0046, 0x4eb9, 0x0000, 0x3c00});
+    snd.words(0x3c68, {0x303c, 0x0012, 0x4eb9, 0x0000, 0x3c00});
+    snd.words(0x3c72, {0x3001, 0x4eb9, 0x0000, 0x3c00});
+    snd.words(0x3c7c, {0x303c, 0x0013, 0x4eb9, 0x0000, 0x3c02});
+    const bloodbro::SoundCalls sc = bloodbro::find_sound_calls(snd.bytes);
+    check(sc.routine == 0x3c00, "the queueing routine found by its code");
+    check(sc.calls.size() == 3 && sc.calls.count(0x12) && sc.calls.at(0x12) == std::vector<u32>{0x3c44, 0x3c6c},
+          "a code asked for from two places, at their jsr");
+    check(sc.calls.count(5) && sc.calls.at(5) == std::vector<u32>{0x3c4c}, "moveq loads a code too");
+    check(sc.calls.count(0x55) && sc.calls.at(0x55) == std::vector<u32>{0x3c62},
+          "moves into the object between the code and the call are passed over");
+    check(!sc.calls.count(0x13), "a jsr elsewhere isn't a sound call");
+    snd.words(0x3c0a, {0x0013});
+    check(bloodbro::find_sound_calls(snd.bytes).routine == 0 && bloodbro::find_sound_calls(snd.bytes).calls.empty(),
+          "no such routine: no calls");
+
     r.byte(ram::kSceneId, 0x55);
     check(bloodbro::game_state(r.view(), scenes).section == "ending", "the ending");
     check(bloodbro::game_state(r.view(), {}).section.empty(), "no scenes known: nothing told");

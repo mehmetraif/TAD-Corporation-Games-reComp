@@ -6,6 +6,7 @@
 #pragma once
 
 #include <array>
+#include <map>
 #include <span>
 #include <vector>
 
@@ -59,5 +60,14 @@ std::vector<int> scene_palette(std::span<const u8> program, int scene);
 // What the fields of an enemy slot hold, where the code says (no name: not
 // known).
 SlotField enemy_field(int offset);
+
+// Where the program asks the sound board for a sound: the routine that
+// queues a sound code for it (found by its code; 0: not found), and each
+// call to it with the code it loads into d0 just before, by code.
+struct SoundCalls {
+    u32 routine = 0;
+    std::map<int, std::vector<u32>> calls;
+};
+SoundCalls find_sound_calls(std::span<const u8> program);
 
 }  // namespace tad::bloodbro

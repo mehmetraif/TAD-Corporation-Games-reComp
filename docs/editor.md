@@ -67,6 +67,7 @@ games' own graphics. `scripts/editor-screenshots.sh` takes them again.
 | Timeline | The game since reset, frame by frame, with a lane for each control. See below. |
 | Scenes | Blood Bros. only: the game's scenes, where new games begin, and each scene's enemy script and objects. See below. |
 | Database | Blood Bros. only: what each level brings, found by playing it, with each thing moving as it does in the game. See below. |
+| Sounds | Blood Bros. only: every sound the sound program has, which of them the game asks for, and the OKI's samples; each plays and goes out as a WAV. See below. |
 
 Ctrl+Z / Ctrl+Y undo and redo; Ctrl+S saves the patch. Quitting with edits
 not saved asks first.
@@ -290,6 +291,27 @@ The kinds are worked out from what was seen, so the scan names them, not
 the game: a thing the scan never met isn't there, and a scan that played
 differently may count differently. A scene cleared quickly can leave out
 what comes late in it.
+
+## Sounds
+
+Blood Bros.' sound program (Seibu's driver, on the Z80) keeps a table of
+its sounds: each has a code, a kind (music, an effect on the FM chip, or
+an effect from the OKI's samples), how many channels it takes and its
+priority. The Sounds window lists that table, read from the sound ROM.
+
+*The game asks for it* comes from the program ROM: every place the 68000
+sends a sound code, found by the instruction that queues one. A code
+asked for nowhere is marked *never*: a sound in the ROM the game doesn't
+play. *Only those the game never asks for* lists those alone.
+
+*Play* runs the sound program on its own, apart from the game, and sends
+it the code as the 68000 would; the game is muted while it plays. *WAV
+out* writes it as a mono file at the sound chips' rate, with the silence
+before it cut: an effect ends a second and a half after its last sound;
+music, which loops, runs as long as *Music's length in a WAV* says.
+
+*Samples* lists the OKI's sample ROM, phrase by phrase, as its table has
+them; each plays and goes out as a WAV on its own.
 
 ## Layers
 

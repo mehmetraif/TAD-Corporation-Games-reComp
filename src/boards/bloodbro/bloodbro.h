@@ -97,6 +97,10 @@ public:
     SlotField slot_field(int table, int offset) const override;
     std::vector<SpriteInfo> frame_sprites(u32 frame, u32 attr) const override;
     u16 map_word(int, const Cell &c) const override { return static_cast<u16>(((c.colour & 15) << 12) | (c.code & 0xfff)); }
+    std::vector<SoundInfo> sounds() const override;
+    std::vector<SampleInfo> samples() const override;
+    std::vector<s16> sample_audio(int number, int &rate) const override;
+    std::unique_ptr<SoundTest> sound_test() const override;
 
     static constexpr u32 kMainClock = 10'000'000;   // 20 MHz / 2
     static constexpr u32 kSoundClock = 3'579'545;   // 7.15909 MHz / 2: Z80, YM3812

@@ -5,6 +5,7 @@
 #pragma once
 
 #include <functional>
+#include <memory>
 #include <span>
 #include <string>
 #include <vector>
@@ -299,6 +300,37 @@ struct ObjectLook {
     u32 lead = 0;           // the record of the object whose fall takes this one along; 0: none
 };
 
+// A sound of the sound program, by the code the main CPU asks for it with:
+// music, or an effect of the FM chip or of the sample chip; how many of the
+// program's channels it takes, and its priority over the sounds playing.
+// `calls`: where in the program ROM the game asks for it (none: never).
+struct SoundInfo {
+    enum class Kind { Music, Fm, Samples };
+    int code = 0;
+    Kind kind = Kind::Fm;
+    int channels = 0;
+    int priority = 0;
+    std::vector<u32> calls;
+};
+
+// A sample of the sample chip's ROM: its number and its bytes [start, end].
+struct SampleInfo {
+    int number = 0;
+    u32 start = 0, end = 0;
+};
+
+// The sound board on its own, from its reset: it plays what it is asked for
+// as the game asks for it.
+class SoundTest {
+public:
+    virtual ~SoundTest() = default;
+    virtual void play(int code) = 0;
+    // Runs on for `seconds`, the audio going to audio().
+    virtual void run(double seconds) = 0;
+    virtual std::vector<s16> &audio() = 0;  // at rate(); the caller takes it
+    virtual int rate() const = 0;
+};
+
 class Inspect {
 public:
     virtual ~Inspect() = default;
@@ -394,6 +426,20 @@ public:
         (void)cell;
         return 0;
     }
+
+    // The sound program's sounds, read from the sound ROM, and the sample
+    // chip's samples.
+    virtual std::vector<SoundInfo> sounds() const { return {}; }
+    virtual std::vector<SampleInfo> samples() const { return {}; }
+    // Sample `number` played once; `rate` gets its sample rate.
+    virtual std::vector<s16> sample_audio(int number, int &rate) const {
+        (void)number;
+        rate = 0;
+        return {};
+    }
+    // A sound board of its own, from the ROMs as they are now (none: the
+    // board has no sound test).
+    virtual std::unique_ptr<SoundTest> sound_test() const { return nullptr; }
 };
 
 }  // namespace tad

@@ -55,6 +55,7 @@ add_library(tadcore STATIC
   src/machine/seibu/sei80bu.cpp
   src/machine/seibu/seibu_sound.cpp
   src/machine/seibu/seibu_opl_sound.cpp
+  src/machine/seibu/seibu_driver.cpp
   src/boards/cabal/cabal.cpp
   src/boards/cabal/cabal_video.cpp
   src/boards/cabal/cabal_sets.cpp
@@ -79,7 +80,8 @@ target_link_libraries(tadfrontend PUBLIC tadcore)
 target_compile_definitions(tadfrontend PUBLIC TADRECOMP_VERSION="${PROJECT_VERSION}")
 
 # --- editor model (no UI): tile edits, undo, patches ------------------------
-add_library(tadeditcore STATIC src/editor/catalog.cpp src/editor/document.cpp src/editor/picture.cpp src/editor/scene_trace.cpp src/editor/timeline.cpp)
+add_library(tadeditcore STATIC src/editor/catalog.cpp src/editor/document.cpp src/editor/picture.cpp src/editor/scene_trace.cpp
+  src/editor/sounds.cpp src/editor/timeline.cpp)
 find_package(Threads REQUIRED)  # the database plays its scenes on a thread
 target_link_libraries(tadeditcore PUBLIC tadfrontend Threads::Threads)
 

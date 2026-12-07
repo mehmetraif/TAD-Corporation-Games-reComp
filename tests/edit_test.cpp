@@ -18,6 +18,7 @@
 #include "editor/catalog.h"
 #include "editor/document.h"
 #include "editor/picture.h"
+#include "editor/sounds.h"
 #include "frontend/agent.h"
 #include "frontend/png.h"
 #include "romset/crc32.h"
@@ -756,6 +757,30 @@ void aids(const fs::path &sets) {
     check(!ins.poke(0x7ffff, 1) && !ins.poke(0x80000 + 2 * static_cast<u32>(r.words.size()), 1), "poke: only work RAM");
 }
 
+// The Sounds window's WAV out: music for the length asked for, an effect
+// until it has been quiet (the synthetic sound program's tone never is: 30
+// seconds); the other boards have no sound list or test.
+void sounds(const fs::path &sets) {
+    std::printf("sounds\n");
+    frontend::Session s;
+    if (!open(sets / "bloodbro", s)) return check(false, "set opens");
+    const Inspect &ins = *s.game->inspect();
+    const std::vector<SoundInfo> list = ins.sounds();
+    check(list.size() == 3 && unused(list[0]), "the table's sounds, none asked for by the program");
+    if (list.size() != 3) return;
+    int rate = 0;
+    const std::vector<s16> music = sound_audio(ins, list[2], 2.0, rate);
+    check(rate > 0 && music.size() == static_cast<size_t>(2.0 * rate), "music: the length asked for");
+    const std::vector<s16> effect = sound_audio(ins, list[0], 2.0, rate);
+    check(effect.size() >= static_cast<size_t>(30 * rate) && effect.size() <= static_cast<size_t>(30.3 * rate),
+          "an effect that never goes quiet: 30 seconds");
+    frontend::Session c;
+    if (open(sets / "cabal", c)) {
+        check(c.game->inspect()->sounds().empty() && !c.game->inspect()->sound_test(), "Cabal: no sound list yet");
+        check(sound_audio(*c.game->inspect(), list[2], 2.0, rate).empty() && rate == 0, "no sound test: no audio");
+    }
+}
+
 int main(int argc, char **argv) {
     if (argc != 2) {
         std::printf("usage: %s <folder of synthetic sets>\n", argv[0]);
@@ -775,6 +800,7 @@ int main(int argc, char **argv) {
     catalog(sets);
     objects();
     aids(sets);
+    sounds(sets);
     std::printf("%s\n", failures ? "FAILED" : "all passed");
     return failures ? 1 : 0;
 }
