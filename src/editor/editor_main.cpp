@@ -706,7 +706,8 @@ void App::push_key(const std::string &name, const std::vector<std::string> &mods
     e.key.windowID = SDL_GetWindowID(window_);
     e.key.scancode = sc;
     e.key.key = SDL_GetKeyFromScancode(sc, mod, false);
-    e.key.mod = mod;
+    // The modifiers go up with the key (ImGui takes them from each event).
+    e.key.mod = down ? mod : SDL_KMOD_NONE;
     e.key.down = down;
     SDL_PushEvent(&e);
     // The game reads the keyboard's state, which pushed events don't change.
@@ -726,6 +727,7 @@ void App::push_key(const std::string &name, const std::vector<std::string> &mods
 //   wheel DY [X Y]             scroll (at X Y)
 //   screenshot FILE            the window as a PNG, once this frame is drawn
 //   windows FILE               each window's name, position and size, as text
+//   place NAME X Y [W H]       move (and size) a window, and bring it to the front
 //   echo WORDS                 print
 //   quit
 bool App::script_step() {
@@ -800,6 +802,15 @@ bool App::script_step() {
         script_shot_ = w[1];
     } else if (op == "windows" && w.size() > 1) {
         script_dump_ = w[1];
+    } else if (op == "place" && w.size() >= 4) {
+        const char *name = w[1].c_str();
+        if (!ImGui::FindWindowByName(name)) {
+            std::fprintf(stderr, "script %d: no window named %s\n", l.line, name);
+            return false;
+        }
+        ImGui::SetWindowPos(name, ImVec2(num(2), num(3)));
+        if (w.size() >= 6) ImGui::SetWindowSize(name, ImVec2(num(4), num(5)));
+        ImGui::SetWindowFocus(name);
     } else if (op == "echo") {
     } else if (op == "quit") {
         return false;
@@ -2260,6 +2271,64 @@ bool rom_input(const char *id, const RomValue &v, int shown_dy, int *out, bool h
     *out = value - shown_dy;
     return true;
 }
+
+// A slot's field as its SlotField says to show it.
+int bcd_to_int(u32 v) {
+    int n = 0;
+    for (int shift = 28; shift >= 0; shift -= 4) n = n * 10 + static_cast<int>(std::min<u32>((v >> shift) & 15, 9));
+    return n;
+}
+u32 int_to_bcd(int n) {
+    u32 v = 0;
+    n = std::clamp(n, 0, 99999999);
+    for (int shift = 0; shift < 32; shift += 4, n /= 10) v |= static_cast<u32>(n % 10) << shift;
+    return v;
+}
+// `value` as the field holds it: a byte, a word (signed) or a long.
+std::string field_text(u32 value, int size, SlotField::Shown shown) {
+    char buf[32];
+    const s32 n = size == 1 ? static_cast<s32>(value & 0xff)
+                : size == 2 ? static_cast<s16>(value)
+                            : static_cast<s32>(value);
+    switch (shown) {
+    case SlotField::Shown::Hex: std::snprintf(buf, sizeof buf, size == 1 ? "%02X" : "%04X", static_cast<unsigned>(value)); break;
+    case SlotField::Shown::Fixed: std::snprintf(buf, sizeof buf, "%.6g", n / 65536.0); break;
+    case SlotField::Shown::Bcd: std::snprintf(buf, sizeof buf, "%d", bcd_to_int(value)); break;
+    default: std::snprintf(buf, sizeof buf, "%d", n); break;
+    }
+    return buf;
+}
+bool field_input(const char *id, const RomValue &v, SlotField::Shown shown, int *out) {
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    switch (shown) {
+    case SlotField::Shown::Hex: {
+        u32 value = static_cast<u32>(v.value) & (v.size == 1 ? 0xffu : v.size == 2 ? 0xffffu : ~0u);
+        if (!ImGui::InputScalar(id, ImGuiDataType_U32, &value, nullptr, nullptr, v.size == 1 ? "%02X" : "%04X",
+                                ImGuiInputTextFlags_CharsHexadecimal))
+            return false;
+        *out = static_cast<int>(value);
+        return true;
+    }
+    case SlotField::Shown::Fixed: {
+        double value = v.value / 65536.0;
+        if (!ImGui::InputDouble(id, &value, 0, 0, "%.6g")) return false;
+        *out = static_cast<int>(std::lround(std::clamp(value, -32768.0, 32767.99) * 65536.0));
+        return true;
+    }
+    case SlotField::Shown::Bcd: {
+        int value = bcd_to_int(static_cast<u32>(v.value));
+        if (!ImGui::InputInt(id, &value, 0, 0)) return false;
+        *out = static_cast<int>(int_to_bcd(value));
+        return true;
+    }
+    default: {
+        int value = v.value;
+        if (!ImGui::InputInt(id, &value, 0, 0)) return false;
+        *out = value;
+        return true;
+    }
+    }
+}
 }  // namespace
 
 // A scene's enemy script, step by step: what comes, after how long, and
@@ -2397,9 +2466,11 @@ void App::objects_tab(const std::vector<SceneInfo> &scenes, int scene) {
 void App::set_rom(const RomValue &v, int value, int scene) {
     const std::span<const u8> rom = doc_.region("maincpu");
     if (!v || v.address + static_cast<u32>(v.size) > rom.size()) return;
-    u8 bytes[2];
+    u8 bytes[4];
     if (v.size == 1) {
         bytes[0] = static_cast<u8>(std::clamp(value, 0, 255));
+    } else if (v.size == 4) {
+        for (int i = 0; i < 4; ++i) bytes[i] = static_cast<u8>(static_cast<u32>(value) >> (24 - 8 * i));
     } else {
         const u16 w = static_cast<u16>(std::clamp(value, -32768, 32767));
         bytes[0] = static_cast<u8>(w >> 8);
@@ -2435,8 +2506,21 @@ bool App::scene_frames(int scene, int *from, int *to) const {
 void App::trace_scene(int scene) {
     traced_ = {};
     traced_.scene = scene;
-    if (scene_frames(scene, &traced_.from, &traced_.to))
-        traced_.lives = trace_slots(doc_.game(), timeline_, traced_.from, traced_.to);
+    if (!scene_frames(scene, &traced_.from, &traced_.to)) return;
+    traced_.lives = trace_slots(doc_.game(), timeline_, traced_.from, traced_.to);
+    // A long written in halves: a zero high half can match the wrong word of
+    // the long the game read (the newest read of 0). Where the ROM, as it is
+    // now, holds it just before the low half, it came from there.
+    const std::span<const u8> rom = doc_.region("maincpu");
+    const Inspect &ins = doc_.inspect();
+    for (SlotLife &l : traced_.lives)
+        for (TracedField &hi : l.fields) {
+            const TracedField *lo = l.field(hi.offset + 2);
+            if (ins.slot_field(l.table, hi.offset).size != 4 || !lo || !hi.found || !lo->found || hi.size != 2 ||
+                hi.rom + 2 == lo->rom || lo->rom < 2 || lo->rom > rom.size())
+                continue;
+            if ((rom[lo->rom - 2] << 8 | rom[lo->rom - 1]) == static_cast<int>(hi.value)) hi.rom = lo->rom - 2;
+        }
 }
 
 // A frame of the game's animations, as it draws it, `zoom` times.
@@ -2553,11 +2637,28 @@ void App::enemy_window() {
     ImGui::Checkbox("Only what the ROM sets", &rom_fields_only_);
     ImGui::EndGroup();
 
-    // Its fields.
+    // Its fields. A long the game writes in halves is one row.
     const std::span<const u8> rom = doc_.region("maincpu");
     auto rom_value = [&](u32 at, int size) {
         if (at + static_cast<u32>(size) > rom.size()) return 0;
-        return size == 1 ? static_cast<int>(rom[at]) : static_cast<int>(static_cast<s16>(rom[at] << 8 | rom[at + 1]));
+        u32 v = 0;
+        for (int i = 0; i < size; ++i) v = v << 8 | rom[at + static_cast<u32>(i)];
+        return size == 1 ? static_cast<int>(v) : size == 2 ? static_cast<int>(static_cast<s16>(v)) : static_cast<int>(v);
+    };
+    // Life `l`'s field at `offset` as one row (nullopt: not written). It came
+    // from the ROM if both halves came from there, side by side.
+    auto row_of = [&](const SlotLife &l, int offset) -> std::optional<TracedField> {
+        const TracedField *hi = l.field(offset);
+        if (!hi) return std::nullopt;
+        TracedField f = *hi;
+        const TracedField *lo = l.field(offset + 2);
+        if (ins.slot_field(l.table, offset).size != 4 || !lo || hi->size != 2 || lo->size != 2) return f;
+        f.size = 4;
+        f.value = hi->value << 16 | lo->value;
+        f.immediate = hi->immediate || lo->immediate;
+        f.later.insert(lo->later.begin(), lo->later.end());
+        f.found = hi->found && lo->found && hi->rom + 2 == lo->rom;
+        return f;
     };
     const ImGuiTableFlags flags = ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_ScrollY |
                                   ImGuiTableFlags_SizingFixedFit;
@@ -2565,29 +2666,43 @@ void App::enemy_window() {
         ImGui::TableSetupScrollFreeze(0, 1);
         ImGui::TableSetupColumn("Field");
         ImGui::TableSetupColumn("What", ImGuiTableColumnFlags_WidthStretch);
-        ImGui::TableSetupColumn("Value", ImGuiTableColumnFlags_WidthFixed, 90 * scale_);
+        ImGui::TableSetupColumn("Value", ImGuiTableColumnFlags_WidthFixed, 80 * scale_);
         ImGui::TableSetupColumn("From");
         ImGui::TableSetupColumn("Shared");
         ImGui::TableHeadersRow();
-        for (const TracedField &f : life->fields) {
-            const char *what = ins.slot_field(life->table, f.offset);
+        for (const TracedField &half : life->fields) {
+            // The low half of a long has its row with the high one.
+            if (half.offset >= 2)
+                if (const std::optional<TracedField> hi = row_of(*life, half.offset - 2); hi && hi->size == 4) continue;
+            const SlotField what = ins.slot_field(life->table, half.offset);
+            const TracedField f = *row_of(*life, half.offset);
             if (rom_fields_only_ && !f.found) continue;
             ImGui::TableNextRow();
             ImGui::PushID(f.offset);
+            // Text cells line up with the input fields of the row.
             ImGui::TableNextColumn();
+            ImGui::AlignTextToFramePadding();
             ImGui::Text("+%02x", f.offset);
             ImGui::TableNextColumn();
-            if (what) ImGui::TextUnformatted(what);
-            else ImGui::TextDisabled("?");
+            ImGui::AlignTextToFramePadding();
+            if (what.name) {
+                ImGui::TextUnformatted(what.name);
+                if (what.about) ImGui::SetItemTooltip("%s", what.about);
+            } else {
+                ImGui::TextDisabled("not known");
+                ImGui::SetItemTooltip("What the game keeps here isn't worked out yet.");
+            }
             ImGui::TableNextColumn();
             if (f.found) {
                 const RomValue v{f.rom, f.size, rom_value(f.rom, f.size)};
                 int n = 0;
-                if (rom_input("##v", v, 0, &n, f.offset == 0)) set_rom(v, n, scene);  // the type, in hex as elsewhere
+                if (field_input("##v", v, what.shown, &n)) set_rom(v, n, scene);
             } else {
-                ImGui::Text("%d", f.size == 1 ? static_cast<int>(f.value) : static_cast<int>(static_cast<s16>(f.value)));
+                ImGui::AlignTextToFramePadding();
+                ImGui::TextUnformatted(field_text(f.value, f.size, what.shown).c_str());
             }
             ImGui::TableNextColumn();
+            ImGui::AlignTextToFramePadding();
             if (f.found) {
                 ImGui::Text(f.immediate ? "code %05x" : "ROM %05x", f.rom);
                 ImGui::SetItemTooltip(f.immediate ? "An instruction's operand: every enemy that runs it gets this value."
@@ -2606,13 +2721,16 @@ void App::enemy_window() {
                 }
             }
             ImGui::TableNextColumn();
+            ImGui::AlignTextToFramePadding();
             if (f.found) {
                 // Spawns of the scene (by their moves) whose same field came from the same place.
                 std::vector<u32> owners;
-                for (const SlotLife &l : traced_.lives)
-                    if (const TracedField *o = l.field(f.offset); l.table == life->table && o && o->found && o->rom == f.rom &&
-                                                                  std::find(owners.begin(), owners.end(), l.origin) == owners.end())
+                for (const SlotLife &l : traced_.lives) {
+                    if (l.table != life->table) continue;
+                    const std::optional<TracedField> o = row_of(l, f.offset);
+                    if (o && o->found && o->rom == f.rom && std::find(owners.begin(), owners.end(), l.origin) == owners.end())
                         owners.push_back(l.origin);
+                }
                 if (owners.size() > 1) {
                     ImGui::Text("x%zu", owners.size());
                     ImGui::SetItemTooltip("%zu spawns of this scene read it: a change changes them all (and maybe more elsewhere).",

@@ -46,8 +46,8 @@ FrameTables find_frame_tables(std::span<const u8> program);
 // word `attr` (its colour in the low bits).
 std::vector<SpriteInfo> frame_sprites(std::span<const u8> program, const FrameTables &t, u32 frame, u32 attr);
 
-// What the fields of an enemy slot hold, where the code says (nullptr: not
+// What the fields of an enemy slot hold, where the code says (no name: not
 // known).
-const char *enemy_field(int offset);
+SlotField enemy_field(int offset);
 
 }  // namespace tad::bloodbro

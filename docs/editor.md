@@ -40,6 +40,7 @@ as in its screenshots:
 | `wheel DY [X Y]` | scroll, at X Y |
 | `screenshot FILE` | the window as a PNG, once the frame is drawn |
 | `windows FILE` | each window's name, position and size, as text |
+| `place NAME X Y [W H]` | move (and size) a window, and bring it to the front |
 | `echo WORDS` | print |
 | `quit` | stop before the end |
 
@@ -160,11 +161,15 @@ to the enemies' slots: a value the game had just read from the ROM (a
 table, the enemy's moves, or an instruction's operand, *code*) is taken
 from there. Change the number there and every enemy that reads it changes:
 *Shared* says how many spawns of the scene read the same place, and a
-*code* value is read by every enemy that runs that code. Those the code
-says what they are have a name (the type, its body, frame, colour, speeds,
-its box, the hits it takes, whom it shoots at); the others are shown by
-their place in the slot. *Trace again* runs it once more (after a change,
-say). The scene has to be on the timeline.
+*code* value is read by every enemy that runs that code. Each field has
+the name the code gives it (hover over it for more): its type, flags,
+body, colour, frame, depth, animation, position and speeds, its move and
+where the move ends, the points it's worth, its box, the hits it takes,
+whom it shoots at, which way it faces and what it stands on. A long the
+game writes in halves (positions and speeds in pixels and fractions, the
+points, places in the ROM) is one row. The points (in its body's row of
+the body table) go to the player who shoots it. *Trace again* runs it
+once more (after a change, say). The scene has to be on the timeline.
 
 All of these are **PCB-compatible**: the numbers change in place in the
 program ROM, so the patch and *Export ROM files* carry them, and the

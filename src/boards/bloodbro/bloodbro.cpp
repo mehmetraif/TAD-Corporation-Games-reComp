@@ -405,7 +405,7 @@ std::vector<SlotTable> Board::slot_tables() const {
     return {{"Enemies", ram::kEnemySlots, ram::kSlotSize, ram::kEnemyCount, 0x30}};
 }
 
-const char *Board::slot_field(int table, int offset) const { return table == 0 ? enemy_field(offset) : nullptr; }
+SlotField Board::slot_field(int table, int offset) const { return table == 0 ? enemy_field(offset) : SlotField{}; }
 
 std::vector<SpriteInfo> Board::frame_sprites(u32 frame, u32 attr) const {
     return bloodbro::frame_sprites(main_rom_, {frames_, frames_alt_}, frame, attr);

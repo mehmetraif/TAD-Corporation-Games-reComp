@@ -87,7 +87,7 @@ public:
     int start_scene() const override { return start_scene_; }
     void trace_writes(u32 from, u32 to, WriteTrace fn) override;
     std::vector<SlotTable> slot_tables() const override;
-    const char *slot_field(int table, int offset) const override;
+    SlotField slot_field(int table, int offset) const override;
     std::vector<SpriteInfo> frame_sprites(u32 frame, u32 attr) const override;
     u16 map_word(int, const Cell &c) const override { return static_cast<u16>(((c.colour & 15) << 12) | (c.code & 0xfff)); }
 

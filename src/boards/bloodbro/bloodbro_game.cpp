@@ -416,29 +416,58 @@ std::vector<SpriteInfo> frame_sprites(std::span<const u8> p, const FrameTables &
     return out;
 }
 
-// Read from the code: the object draw routine (frame, attribute, position),
-// the enemy routines' init from their moves (body table: box, hits) and the
-// shot routine (whom to aim at).
-const char *enemy_field(int offset) {
+// Read from the code: the object draw routine (frame, attribute, position,
+// the depth it sorts by), the enemy routines: their moves' commands (handler
+// table 1a9fe), the body table (box, points, hits), the animation stepper,
+// the hit flash, the shot routine (whom to aim at) and the score routine.
+SlotField enemy_field(int offset) {
+    using S = SlotField::Shown;
     switch (offset) {
-    case 0x00: return "type";
-    case 0x04: return "body (its box and hits)";
-    case 0x06: return "sprite attribute";
-    case 0x07: return "colour";
-    case 0x08: return "frame";
-    case 0x18: return "x";
-    case 0x1c: return "y";
-    case 0x24: return "x speed";
-    case 0x28: return "y speed";
-    case 0x30: return "move";
-    case 0x34: return "moves (where in the ROM)";
-    case 0x44: return "box x";
-    case 0x46: return "box y";
-    case 0x48: return "box half width";
-    case 0x4a: return "box half height";
-    case 0x4c: return "hits it takes";
-    case 0x4d: return "whom it shoots at";
-    default: return nullptr;
+    case 0x00: return {"type", 0, S::Hex};
+    case 0x01:
+        return {"flags", 0, S::Hex,
+                "Bit 0: it flashes after a hit. 2: it falls when what it stands on (+50) breaks. "
+                "3: its depth (+0a) stays put as it moves. 4: it's drawn in colour 4."};
+    case 0x04: return {"body (its box, points and hits)", 0, S::Number, "A row of the body table at 1ab42."};
+    case 0x05: return {"flashes left", 0, S::Number, "Counts down every other frame after a hit."};
+    case 0x06: return {"sprite attribute"};
+    case 0x07: return {"colour"};
+    case 0x08: return {"frame"};
+    case 0x0a:
+        return {"depth (draw order)", 0, S::Number,
+                "Things are drawn from the far depth to the near one; it follows y unless flag 3 holds it. "
+                "A fall ends there."};
+    case 0x10: return {"animation flags", 0, S::Hex, "Bit 6: its animation came to its end."};
+    case 0x11: return {"frames per animation step"};
+    case 0x12: return {"frames to the next step"};
+    case 0x13: return {"animation step", 0, S::Number, "From 0, as its animation runs; it shoots at some steps."};
+    case 0x14: return {"animation (where in the ROM)", 4, S::Hex, "Its next frame number is read from there."};
+    case 0x18: return {"x", 4, S::Fixed, "In pixels, with a fraction."};
+    case 0x1c: return {"y", 4, S::Fixed, "In pixels, with a fraction."};
+    case 0x24: return {"x speed", 4, S::Fixed, "Pixels a frame. Some moves add more with the difficulty."};
+    case 0x28: return {"y speed", 4, S::Fixed, "Pixels a frame."};
+    case 0x30: return {"move", 0, S::Hex, "The command of its moves it's running (10 and up last; below 10 they're done at once)."};
+    case 0x31: return {"move flags", 0, S::Hex, "Bit 7: the move just began. 6: the move is done."};
+    case 0x32: return {"more flags", 0, S::Hex};
+    case 0x34: return {"moves (where in the ROM)", 4, S::Hex};
+    case 0x38: return {"where the move ends", 4, S::Fixed, "The move ends as it passes this x (this y, for a jump)."};
+    case 0x3c: return {"where it falls to", 0, S::Number, "The depth it falls to if what it stands on breaks."};
+    case 0x40: return {"points", 4, S::Bcd, "Added to the score of the player who shoots it (shared by its body)."};
+    case 0x44: return {"box x"};
+    case 0x46: return {"box y"};
+    case 0x48: return {"box half width"};
+    case 0x4a: return {"box half height"};
+    case 0x4c: return {"hits it takes"};
+    case 0x4d:
+        return {"whom it shoots at", 0, S::Number,
+                "0: either, by turns. 1: the nearer player. 2: the one with more lives. 3: by another of the "
+                "players' counters."};
+    case 0x4e: return {"colour as it flashes"};
+    case 0x4f: return {"facing", 0, S::Number, "3: right, 7: left."};
+    case 0x50:
+        return {"what it stands on (in work RAM)", 4, S::Hex,
+                "A flags byte of another thing: when its bit 2 is set (it broke), this one falls."};
+    default: return {};
     }
 }
 

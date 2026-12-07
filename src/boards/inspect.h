@@ -162,6 +162,16 @@ struct SlotTable {
     int origin = -1;
 };
 
+// What a field of a table's slots is.
+struct SlotField {
+    const char *name = nullptr;  // nullptr: not known
+    // 4: a long, this word and the next (the game writes it in halves);
+    // 0: as written.
+    int size = 0;
+    enum class Shown { Number, Hex, Fixed, Bcd } shown = Shown::Number;  // Fixed: 16.16 pixels
+    const char *about = nullptr;
+};
+
 struct LiveObject {
     enum class Kind { Enemy, Object };
     Kind kind = Kind::Enemy;
@@ -212,13 +222,12 @@ public:
     virtual int start_scene() const { return 0; }
     // What can hit or be hit on screen now.
     virtual std::vector<LiveObject> live_objects() const { return {}; }
-    // The slot tables, and what a field of a table's slots is (nullptr: not
-    // known).
+    // The slot tables, and what a field of a table's slots is.
     virtual std::vector<SlotTable> slot_tables() const { return {}; }
-    virtual const char *slot_field(int table, int offset) const {
+    virtual SlotField slot_field(int table, int offset) const {
         (void)table;
         (void)offset;
-        return nullptr;
+        return {};
     }
     // A frame of the game's own animations, as the sprites it puts around
     // its slot's position (0, 0) with the attribute word `attr`.
