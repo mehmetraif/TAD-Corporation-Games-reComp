@@ -114,6 +114,9 @@ public:
     // Address errors taken since construction (a sign of a runtime bug when
     // running real game code).
     u64 address_errors() const { return address_errors_; }
+    // Times run() entered native code, and the cycles spent in it.
+    u64 native_entries() const { return native_entries_; }
+    u64 native_cycles() const { return native_cycles_; }
 
 private:
     Bus &bus_;
@@ -122,6 +125,8 @@ private:
     int last_irq_level_ = 0;  // for the edge-triggered level 7
     u64 total_cycles_ = 0;
     u64 address_errors_ = 0;
+    u64 native_entries_ = 0;
+    u64 native_cycles_ = 0;
     const Program *program_ = nullptr;
     std::vector<void (*)(Native &)> native_;  // by pc / 2: the code holding the instruction at pc
 
