@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "boards/game.h"
+#include "boards/inspect.h"
 #include "cpu/m68k/m68k.h"
 #include "cpu/z80/z80.h"
 #include "machine/seibu/seibu_sound.h"
@@ -49,12 +50,15 @@ public:
     // Draws the visible picture: kWidth x kHeight XRGB8888 pixels.
     void render(const State &state, u32 *out) const;
 
+    // The tile banks this video decodes, for the editors.
+    std::vector<GfxBank> banks() const;
+
 private:
     std::vector<u8> chars_, tiles_, sprites_;
     u32 char_count_ = 0, tile_count_ = 0, sprite_count_ = 0;
 };
 
-class Board final : public Game {
+class Board final : public Game, public Inspect {
 public:
     explicit Board(romset::LoadedSet &set);
     ~Board() override;
@@ -68,6 +72,16 @@ public:
     const std::vector<DipSetting> &dip_settings() const override;
     u32 dips() const override { return dips_; }
     void set_dips(u32 value) override { dips_ = value & 0xffff; }
+
+    // Inspect: the editors' view of the board.
+    Inspect *inspect() override { return this; }
+    std::vector<GfxBank> gfx_banks() const override;
+    std::vector<u32> palette() const override;
+    void graphics_changed() override;
+    std::vector<TileLayer> tile_layers() const override;
+    Cell cell(int layer, int col, int row) const override;
+    void set_cell(int layer, int col, int row, const Cell &cell) override;
+    std::vector<SpriteInfo> sprites() const override;
     bool uses_trackball() const override { return trackball_; }
 
     static constexpr u32 kMainClock = 10'000'000;   // 20 MHz / 2
@@ -77,6 +91,7 @@ public:
     static constexpr int kVblankLine = 240;
 
 private:
+    const romset::LoadedSet *set_;  // the ROMs, for decoding edited graphics again
     struct MainBus final : m68k::Bus {
         Board &b;
         explicit MainBus(Board &board) : b(board) {}

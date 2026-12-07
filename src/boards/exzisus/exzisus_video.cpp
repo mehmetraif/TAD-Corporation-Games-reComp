@@ -31,14 +31,14 @@ void Video::decode(std::span<const u8> gfx0, std::span<const u8> gfx1, std::span
     for (int j = 0; j < 2; ++j) {
         const std::span<const u8> src = j ? gfx1 : gfx0;
         const u32 half_bits = static_cast<u32>(src.size() / 2 * 8);
-        const gfx::Layout layout = {
+        layout_[j] = {
             8, 8, 4, {half_bits, half_bits + 4, 0, 4},
             {3, 2, 1, 0, 8 + 3, 8 + 2, 8 + 1, 8 + 0},
             {0 * 16, 1 * 16, 2 * 16, 3 * 16, 4 * 16, 5 * 16, 6 * 16, 7 * 16},
             16 * 8,
         };
-        count_[j] = static_cast<u32>(src.size() / 2 * 8 / layout.increment);
-        gfx_[j] = gfx::decode(src, layout, count_[j]);
+        count_[j] = static_cast<u32>(src.size() / 2 * 8 / layout_[j].increment);
+        gfx_[j] = gfx::decode(src, layout_[j], count_[j]);
     }
     for (u32 i = 0; i < 1024; ++i) {
         auto at = [&](u32 k) -> u8 { return k < proms.size() ? proms[k] : 0; };
@@ -103,6 +103,17 @@ void Video::render(const std::array<u8, 0x2000> *vcu, bool flip, u32 *out) const
             }
         }
     }
+}
+
+std::vector<GfxBank> Video::banks() const {
+    std::vector<GfxBank> out;
+    for (int j = 0; j < 2; ++j) {
+        GfxBank b{j ? "VCU 1 tiles" : "VCU 0 tiles", j ? "bg1" : "bg0", layout_[j], 0, count_[j],
+                  static_cast<u32>(j) * 256, 16, kTransparent};
+        b.inverted = true;
+        out.push_back(std::move(b));
+    }
+    return out;
 }
 
 }  // namespace tad::exzisus

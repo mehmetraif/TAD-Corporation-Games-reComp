@@ -122,4 +122,12 @@ void Video::render(const State &s, u32 *out) const {
     for (size_t i = 0; i < pens.size(); ++i) out[i] = rgb[pens[i] & 1023];
 }
 
+std::vector<GfxBank> Video::banks() const {
+    return {
+        {"Text", "chars", kTextLayout, 0, char_count_, kTextColorBase, 64, 3},
+        {"Background tiles", "tiles", kTileLayout, 0, tile_count_, kBgColorBase, 16, -1},
+        {"Sprites", "sprites", kSpriteLayout, 0, sprite_count_, kSpriteColorBase, 16, 15},
+    };
+}
+
 }  // namespace tad::cabal

@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "boards/game.h"
+#include "boards/inspect.h"
 #include "cpu/z80/z80.h"
 #include "machine/taito/pc060ha.h"
 #include "romset/romset.h"
@@ -33,16 +34,21 @@ public:
     static constexpr int kFirstLine = 16;  // visible lines are 16..239
 
     void decode(std::span<const u8> gfx0, std::span<const u8> gfx1, std::span<const u8> proms);
+    const std::array<u32, 1024> &palette() const { return palette_; }
     // Draws both chips' objects (chip 0 first) over pen 1023.
     void render(const std::array<u8, 0x2000> *vcu, bool flip, u32 *out) const;
 
+    // The tile banks this video decodes, for the editors.
+    std::vector<GfxBank> banks() const;
+
 private:
     std::vector<u8> gfx_[2];
+    gfx::Layout layout_[2]{};  // depends on the size of the tile ROMs
     u32 count_[2] = {};
     std::array<u32, 1024> palette_{};
 };
 
-class Board final : public Game {
+class Board final : public Game, public Inspect {
 public:
     explicit Board(romset::LoadedSet &set);
     ~Board() override;
@@ -57,12 +63,23 @@ public:
     u32 dips() const override { return dips_; }
     void set_dips(u32 value) override { dips_ = value & 0xffff; }
 
+    // Inspect: the editors' view of the board.
+    Inspect *inspect() override { return this; }
+    std::vector<GfxBank> gfx_banks() const override;
+    std::vector<u32> palette() const override;
+    void graphics_changed() override;
+    std::vector<TileLayer> tile_layers() const override;
+    Cell cell(int layer, int col, int row) const override;
+    void set_cell(int layer, int col, int row, const Cell &cell) override;
+    std::vector<SpriteInfo> sprites() const override;
+
     static constexpr u32 kCpuClock = 6'000'000;    // A, B, C (unconfirmed)
     static constexpr u32 kSoundClock = 4'000'000;  // sound Z80 and YM2151 (unconfirmed)
     static constexpr int kLinesPerFrame = 256;
     static constexpr int kVblankLine = 240;
 
 private:
+    const romset::LoadedSet *set_;  // the ROMs, for decoding edited graphics again
     enum Which { kA, kB, kC };
 
     struct CpuBus final : z80::Bus {

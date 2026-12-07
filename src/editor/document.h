@@ -1,0 +1,97 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The editor's model: the running game, its tile graphics as the user edits
+// them (with undo), and the edits written out as a patch or as ROM files.
+// No UI here.
+#pragma once
+
+#include <filesystem>
+#include <map>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "boards/inspect.h"
+#include "frontend/options.h"
+
+namespace tad::editor {
+
+// Tiles of one bank edited as one picture: a sprite of several tiles, a
+// single tile, a strip of a tilemap.
+struct Block {
+    int bank = 0;
+    int w = 1, h = 1;         // in tiles
+    std::vector<u32> tiles;   // w * h codes, row by row
+    u32 colour = 0;
+
+    // w x h tiles from `first` on, row by row or (`columns`) down each column.
+    static Block run(int bank, u32 first, int w, int h, bool columns, u32 colour);
+};
+
+class Document {
+public:
+    // `session` must have been opened with its dump kept (open_session's keep_dump).
+    explicit Document(frontend::Session &session);
+
+    Game &game() { return *session_.game; }
+    Inspect &inspect() { return *inspect_; }
+    const Inspect &inspect() const { return *inspect_; }
+    const std::vector<GfxBank> &banks() const { return banks_; }
+    const romset::SetDef &set() const { return *session_.set.def; }
+    // The tile size of a bank.
+    int tile_w(int bank) const { return banks_[bank].layout.width; }
+    int tile_h(int bank) const { return banks_[bank].layout.height; }
+
+    // A tile's pens, width x height of its bank's layout. Codes past the
+    // bank read as pen 0 and aren't written.
+    void read_tile(int bank, u32 code, u8 *pens) const;
+    void write_tile(int bank, u32 code, const u8 *pens);
+
+    // A block as one picture of (w * tile width) x (h * tile height) pens.
+    std::vector<u8> read_block(const Block &block) const;
+    void write_block(const Block &block, const std::vector<u8> &pens);
+
+    // Edits between begin_edit() and end_edit() undo as one step; an edit
+    // outside them is a step of its own.
+    void begin_edit();
+    void end_edit();
+    bool can_undo() const { return !undo_.empty(); }
+    bool can_redo() const { return !redo_.empty(); }
+    bool undo();
+    bool redo();
+
+    // Hands edited graphics to the game (decodes them again); once a frame.
+    void sync();
+    // Edited since loading or the last save.
+    bool modified() const { return saved_ != static_cast<long>(undo_.size()) || pending_ != nullptr; }
+
+    // The ROMs as their files hold them, with the edits (and the patches
+    // loaded with the game).
+    romset::LoadedSet rom_files() const;
+    // The edits and the loaded patches, as one patch against the dump.
+    romset::Patch patch() const;
+    bool save_patch(const std::filesystem::path &path, std::string &error);
+    bool export_rom_files(const std::filesystem::path &dir, std::string &error) const;
+
+private:
+    struct TileEdit {
+        int bank;
+        u32 code;
+        std::vector<u8> before, after;
+    };
+    using Step = std::vector<TileEdit>;
+
+    void put_tile(int bank, u32 code, const u8 *pens);
+    void apply(const Step &step, bool forward);
+
+    frontend::Session &session_;
+    Inspect *inspect_;
+    std::vector<GfxBank> banks_;
+    std::vector<Step> undo_, redo_;
+    Step *pending_ = nullptr;
+    Step pending_step_;
+    std::map<std::pair<int, u32>, size_t> pending_index_;
+    long saved_ = 0;  // undo_.size() when saved; -1 when that state can't come back
+    bool decode_ = false;
+};
+
+}  // namespace tad::editor

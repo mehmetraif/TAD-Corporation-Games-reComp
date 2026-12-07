@@ -1,0 +1,225 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "romset/patch.h"
+
+#include <cstring>
+#include <fstream>
+#include <iterator>
+
+#include "romset/crc32.h"
+
+namespace tad::romset {
+
+namespace {
+
+constexpr char kMagic[8] = {'T', 'A', 'D', 'P', 'A', 'T', 'C', 'H'};
+constexpr u32 kVersion = 1;
+constexpr u32 kMaxName = 255;
+
+void put32(std::vector<u8> &out, u32 v) {
+    for (int i = 0; i < 4; ++i) out.push_back(static_cast<u8>(v >> (8 * i)));
+}
+void put_string(std::vector<u8> &out, const std::string &s) {
+    out.push_back(static_cast<u8>(s.size()));
+    out.push_back(static_cast<u8>(s.size() >> 8));
+    out.insert(out.end(), s.begin(), s.end());
+}
+
+struct Reader {
+    const std::vector<u8> &data;
+    size_t pos = 0;
+    bool ok = true;
+    bool need(size_t n) {
+        if (!ok || data.size() - pos < n) ok = false;
+        return ok;
+    }
+    u32 u32le() {
+        if (!need(4)) return 0;
+        u32 v = 0;
+        for (int i = 0; i < 4; ++i) v |= static_cast<u32>(data[pos++]) << (8 * i);
+        return v;
+    }
+    std::string string() {
+        if (!need(2)) return {};
+        const size_t n = data[pos] | (data[pos + 1] << 8);
+        pos += 2;
+        if (n > kMaxName || !need(n)) {
+            ok = false;
+            return {};
+        }
+        std::string s(data.begin() + static_cast<std::ptrdiff_t>(pos), data.begin() + static_cast<std::ptrdiff_t>(pos + n));
+        pos += n;
+        return s;
+    }
+};
+
+}  // namespace
+
+Patch make_patch(const LoadedSet &original, const LoadedSet &edited, u32 merge_gap) {
+    Patch patch;
+    if (edited.def) patch.set = edited.def->name;
+    for (const auto &[name, before] : original.regions) {
+        const std::span<const u8> after = edited.region(name);
+        if (after.size() != before.size()) continue;
+        RegionPatch rp{name, static_cast<u32>(before.size()), crc32(before), {}};
+        size_t i = 0;
+        while (i < before.size()) {
+            if (before[i] == after[i]) {
+                ++i;
+                continue;
+            }
+            // A run from here to the last difference no more than merge_gap
+            // bytes from the one before it.
+            size_t end = i + 1, last = i;
+            while (end < before.size() && end - last <= merge_gap) {
+                if (before[end] != after[end]) last = end;
+                ++end;
+            }
+            rp.runs.push_back({static_cast<u32>(i), std::vector<u8>(after.begin() + static_cast<std::ptrdiff_t>(i),
+                                                                     after.begin() + static_cast<std::ptrdiff_t>(last + 1))});
+            i = last + 1;
+        }
+        if (!rp.runs.empty()) patch.regions.push_back(std::move(rp));
+    }
+    return patch;
+}
+
+bool save_patch(const Patch &patch, const std::filesystem::path &path, std::string &error) {
+    std::vector<u8> out(std::begin(kMagic), std::end(kMagic));
+    put32(out, kVersion);
+    put_string(out, patch.set);
+    put32(out, static_cast<u32>(patch.regions.size()));
+    for (const RegionPatch &rp : patch.regions) {
+        put_string(out, rp.region);
+        put32(out, rp.size);
+        put32(out, rp.crc);
+        put32(out, static_cast<u32>(rp.runs.size()));
+        for (const PatchRun &run : rp.runs) {
+            put32(out, run.offset);
+            put32(out, static_cast<u32>(run.bytes.size()));
+            out.insert(out.end(), run.bytes.begin(), run.bytes.end());
+        }
+    }
+    put32(out, crc32(out));
+
+    // Written beside it first, so a failed write leaves the old file whole.
+    std::filesystem::path tmp = path;
+    tmp += ".tmp";
+    {
+        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+        f.write(reinterpret_cast<const char *>(out.data()), static_cast<std::streamsize>(out.size()));
+        if (!f) {
+            error = "couldn't write " + tmp.string();
+            return false;
+        }
+    }
+    std::error_code ec;
+    std::filesystem::rename(tmp, path, ec);
+    if (ec) {
+        error = "couldn't write " + path.string() + ": " + ec.message();
+        return false;
+    }
+    return true;
+}
+
+bool load_patch(const std::filesystem::path &path, Patch &patch, std::string &error) {
+    std::ifstream f(path, std::ios::binary);
+    if (!f) {
+        error = "couldn't open " + path.string();
+        return false;
+    }
+    const std::vector<u8> data((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    if (data.size() < sizeof kMagic + 8 || std::memcmp(data.data(), kMagic, sizeof kMagic) != 0) {
+        error = path.string() + " is not a TAD reComp patch";
+        return false;
+    }
+    const size_t body = data.size() - 4;
+    const u32 stored = data[body] | (data[body + 1] << 8) | (data[body + 2] << 16) | (static_cast<u32>(data[body + 3]) << 24);
+    if (crc32({data.data(), body}) != stored) {
+        error = path.string() + " is damaged (checksum)";
+        return false;
+    }
+    const std::vector<u8> content(data.begin(), data.begin() + static_cast<std::ptrdiff_t>(body));
+    Reader r{content, sizeof kMagic};
+    if (r.u32le() != kVersion) {
+        error = path.string() + " is from a newer version of TAD reComp";
+        return false;
+    }
+    Patch p;
+    p.set = r.string();
+    const u32 regions = r.u32le();
+    for (u32 i = 0; r.ok && i < regions; ++i) {
+        RegionPatch rp;
+        rp.region = r.string();
+        rp.size = r.u32le();
+        rp.crc = r.u32le();
+        const u32 runs = r.u32le();
+        for (u32 j = 0; r.ok && j < runs; ++j) {
+            PatchRun run;
+            run.offset = r.u32le();
+            const u32 n = r.u32le();
+            if (!r.need(n) || run.offset > rp.size || n > rp.size - run.offset) {
+                r.ok = false;
+                break;
+            }
+            run.bytes.assign(content.begin() + static_cast<std::ptrdiff_t>(r.pos),
+                             content.begin() + static_cast<std::ptrdiff_t>(r.pos + n));
+            r.pos += n;
+            rp.runs.push_back(std::move(run));
+        }
+        p.regions.push_back(std::move(rp));
+    }
+    if (!r.ok || r.pos != content.size()) {
+        error = path.string() + " is damaged";
+        return false;
+    }
+    patch = std::move(p);
+    return true;
+}
+
+bool apply_patch(LoadedSet &set, const Patch &patch, std::string &error) {
+    for (const RegionPatch &rp : patch.regions) {
+        const std::span<const u8> region = set.region(rp.region);
+        if (region.empty()) {
+            error = "the patch changes ROM region '" + rp.region + "', which this set doesn't have";
+            return false;
+        }
+        if (region.size() != rp.size || crc32(region) != rp.crc) {
+            error = "the patch was made on other ROMs than these (region '" + rp.region + "' differs)";
+            return false;
+        }
+    }
+    for (const RegionPatch &rp : patch.regions) {
+        std::vector<u8> &region = set.mutable_region(rp.region);
+        for (const PatchRun &run : rp.runs)
+            std::copy(run.bytes.begin(), run.bytes.end(), region.begin() + run.offset);
+    }
+    return true;
+}
+
+bool write_rom_files(const LoadedSet &set, const std::filesystem::path &dir, std::string &error) {
+    if (!set.def) {
+        error = "no set loaded";
+        return false;
+    }
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    for (const Rom &rom : set.def->roms) {
+        const std::span<const u8> region = set.region(rom.region);
+        const u32 step = rom.load == Load::Interleave16 ? 2 : 1;
+        std::vector<u8> data(rom.size, 0xff);
+        for (u32 i = 0; i < rom.size; ++i) {
+            const u64 at = rom.offset + static_cast<u64>(i) * step;
+            if (at < region.size()) data[i] = region[at];
+        }
+        const std::filesystem::path p = dir / rom.name;
+        std::ofstream f(p, std::ios::binary | std::ios::trunc);
+        f.write(reinterpret_cast<const char *>(data.data()), static_cast<std::streamsize>(data.size()));
+        if (!f) {
+            error = "couldn't write " + p.string();
+            return false;
+        }
+    }
+    return true;
+}
+
+}  // namespace tad::romset

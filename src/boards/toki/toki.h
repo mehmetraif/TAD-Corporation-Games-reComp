@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "boards/game.h"
+#include "boards/inspect.h"
 #include "cpu/m68k/m68k.h"
 #include "machine/seibu/seibu_opl_sound.h"
 #include "romset/romset.h"
@@ -43,12 +44,16 @@ public:
     // Draws screen line `y` (16..239) as palette indexes into `line` (kWidth).
     void draw_line(const State &state, int y, u16 *line) const;
 
+    // The tile banks this video decodes, for the editors.
+    std::vector<GfxBank> banks() const;
+
 private:
+    gfx::Layout char_layout_{};  // depends on the size of the character ROMs
     std::vector<u8> chars_, sprites_, bg_, fg_;
     u32 char_count_ = 0, sprite_count_ = 0, bg_count_ = 0, fg_count_ = 0;
 };
 
-class Board final : public Game {
+class Board final : public Game, public Inspect {
 public:
     explicit Board(romset::LoadedSet &set);
     ~Board() override;
@@ -63,6 +68,16 @@ public:
     u32 dips() const override { return dips_; }
     void set_dips(u32 value) override { dips_ = value & 0xffff; }
 
+    // Inspect: the editors' view of the board.
+    Inspect *inspect() override { return this; }
+    std::vector<GfxBank> gfx_banks() const override;
+    std::vector<u32> palette() const override;
+    void graphics_changed() override;
+    std::vector<TileLayer> tile_layers() const override;
+    Cell cell(int layer, int col, int row) const override;
+    void set_cell(int layer, int col, int row, const Cell &cell) override;
+    std::vector<SpriteInfo> sprites() const override;
+
     static constexpr u32 kMainClock = 10'000'000;   // 20 MHz / 2
     static constexpr u32 kSoundClock = 3'579'545;   // 14.31818 MHz / 4: Z80, YM3812
     static constexpr u32 kOkiClock = 1'000'000;     // 12 MHz / 12
@@ -72,6 +87,7 @@ public:
     static constexpr u32 kCyclesPerLine = 650;
 
 private:
+    const romset::LoadedSet *set_;  // the ROMs, for decoding edited graphics again
     struct MainBus final : m68k::Bus {
         Board &b;
         explicit MainBus(Board &board) : b(board) {}

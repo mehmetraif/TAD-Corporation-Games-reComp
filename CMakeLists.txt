@@ -12,6 +12,7 @@ endif()
 
 option(TADRECOMP_FRONTEND "Build the SDL3 frontend (tadrecomp)" ON)
 option(TADRECOMP_FETCH_SDL "Download and build SDL3 when it is not installed" ON)
+option(TADRECOMP_EDITOR "Build the graphics editor (tadedit; needs the frontend and Dear ImGui)" ON)
 option(TADRECOMP_TESTS "Build the test programs" ON)
 
 if(MSVC)
@@ -41,6 +42,7 @@ add_library(tadcore STATIC
   src/romset/inflate.cpp
   src/romset/zip.cpp
   src/romset/romset.cpp
+  src/romset/patch.cpp
   src/sound/msm5205.cpp
   src/sound/ym2151.cpp
   src/sound/ym3812.cpp
@@ -70,6 +72,10 @@ target_link_libraries(tadcore PUBLIC ymfm)
 add_library(tadfrontend STATIC src/frontend/options.cpp src/frontend/png.cpp)
 target_link_libraries(tadfrontend PUBLIC tadcore)
 target_compile_definitions(tadfrontend PUBLIC TADRECOMP_VERSION="${PROJECT_VERSION}")
+
+# --- editor model (no UI): tile edits, undo, patches ------------------------
+add_library(tadeditcore STATIC src/editor/document.cpp)
+target_link_libraries(tadeditcore PUBLIC tadfrontend)
 
 # --- headless runner: runs a game without a window (checks, screenshots) ---
 add_executable(tadrecomp-headless src/frontend/headless_main.cpp)
@@ -114,6 +120,32 @@ if(TADRECOMP_FRONTEND)
     target_link_libraries(${set_name} PRIVATE tadfrontend ${TADRECOMP_SDL})
     list(APPEND TADRECOMP_PROGRAMS ${set_name})
   endforeach()
+
+  # The editor: Dear ImGui (MIT) over SDL3's renderer, fetched at a fixed
+  # tag. Offline, point FETCHCONTENT_SOURCE_DIR_IMGUI at a copy of it.
+  if(TADRECOMP_EDITOR)
+    include(FetchContent)
+    FetchContent_Declare(imgui
+      GIT_REPOSITORY https://github.com/ocornut/imgui.git
+      GIT_TAG v1.93.1
+      GIT_SHALLOW TRUE)
+    FetchContent_MakeAvailable(imgui)
+    add_library(tadimgui STATIC
+      ${imgui_SOURCE_DIR}/imgui.cpp
+      ${imgui_SOURCE_DIR}/imgui_draw.cpp
+      ${imgui_SOURCE_DIR}/imgui_tables.cpp
+      ${imgui_SOURCE_DIR}/imgui_widgets.cpp
+      ${imgui_SOURCE_DIR}/backends/imgui_impl_sdl3.cpp
+      ${imgui_SOURCE_DIR}/backends/imgui_impl_sdlrenderer3.cpp)
+    target_include_directories(tadimgui PUBLIC ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends)
+    target_link_libraries(tadimgui PUBLIC ${TADRECOMP_SDL})
+    if(NOT MSVC)
+      target_compile_options(tadimgui PRIVATE -w)
+    endif()
+    add_executable(tadedit WIN32 src/editor/editor_main.cpp)
+    target_link_libraries(tadedit PRIVATE tadeditcore tadimgui ${TADRECOMP_SDL})
+    list(APPEND TADRECOMP_PROGRAMS tadedit)
+  endif()
   install(TARGETS ${TADRECOMP_PROGRAMS} tadrecomp-headless RUNTIME DESTINATION bin)
 endif()
 
@@ -148,4 +180,20 @@ if(TADRECOMP_TESTS)
     set_tests_properties(${board}_headless PROPERTIES FIXTURES_REQUIRED ${board}_set
                          PASS_REGULAR_EXPRESSION "last frame crc32 [0-9a-f]+")
   endforeach()
+
+  # The editor's model on those sets: tile edits, undo, patches, ROM files.
+  add_executable(edit_test tests/edit_test.cpp)
+  target_link_libraries(edit_test PRIVATE tadeditcore)
+  target_include_directories(edit_test PRIVATE tests)
+  add_test(NAME editor COMMAND edit_test ${CMAKE_CURRENT_BINARY_DIR}/synthetic)
+  set_tests_properties(editor PROPERTIES FIXTURES_REQUIRED "cabal_set;toki_set;bloodbro_set;exzisus_set")
+  # The editor's window, drawn off screen (Linux: SDL's offscreen driver).
+  if(TARGET tadedit AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_test(NAME editor_window COMMAND tadedit --roms ${CMAKE_CURRENT_BINARY_DIR}/synthetic/bloodbro
+             --open 3:1:2x2 --ui-test --ui-frames 30 --ui-screenshot ${CMAKE_CURRENT_BINARY_DIR}/synthetic/tadedit.png)
+    # A stroke on the canvas paints, and Ctrl+Z takes it back.
+    set_tests_properties(editor_window PROPERTIES FIXTURES_REQUIRED bloodbro_set
+                         ENVIRONMENT "SDL_VIDEO_DRIVER=offscreen;SDL_AUDIO_DRIVER=dummy"
+                         PASS_REGULAR_EXPRESSION "painted [1-9][0-9]* pixels.*after Ctrl\\+Z, 0 pixels differ")
+  endif()
 endif()
