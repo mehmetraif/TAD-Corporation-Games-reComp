@@ -34,46 +34,66 @@ const romset::SetDef *find_set(std::string_view name) {
     return nullptr;
 }
 
+// How many of the set's files (those it needs) `roms` holds, by CRC.
+static size_t files_found(const romset::SetDef &s, const std::filesystem::path &roms, const std::vector<u64> &sizes,
+                          size_t &needed) {
+    const romset::FileSource src = romset::sources_for(s, roms);
+    const std::vector<u32> crcs = src.all_crcs(&sizes);
+    const std::unordered_set<u32> have(crcs.begin(), crcs.end());
+    size_t found = 0;
+    needed = 0;
+    for (const romset::Rom &r : s.roms) {
+        if (r.optional) continue;
+        ++needed;
+        found += have.count(r.crc);
+    }
+    return found;
+}
+
 const romset::SetDef *identify_set(const std::filesystem::path &roms, std::string_view set_name) {
     if (!set_name.empty()) return find_set(set_name);
 
-    // cabalus.zip or a folder named cabalus/
-    std::filesystem::path p = roms;
-    if (!p.has_filename()) p = p.parent_path();
-    if (const romset::SetDef *s = find_set(p.stem().string())) return s;
-
-    // A folder holding <set>.zip or <set>/: the first such set.
-    std::error_code ec;
-    if (std::filesystem::is_directory(roms, ec)) {
-        for (const romset::SetDef *s : kSets) {
-            if (std::filesystem::exists(roms / (std::string(s->name) + ".zip"), ec) ||
-                std::filesystem::is_directory(roms / s->name, ec))
-                return s;
-        }
-    }
-
-    // Otherwise the first set whose files are all there, by CRC; failing
-    // that, the one with most of them (its load then reports what is missing).
     std::vector<u64> sizes;
     for (const romset::SetDef *s : kSets)
         for (const romset::Rom &r : s->roms)
             if (std::find(sizes.begin(), sizes.end(), r.size) == sizes.end()) sizes.push_back(r.size);
+
+    // cabalus.zip or a folder named cabalus/, or a folder holding <set>.zip
+    // or <set>/: that set, if its files are there. A zip named after a set
+    // can hold a clone's files (bloodbro.zip with the Japanese ROMs): then
+    // the set the files are from, found by CRC below.
+    const romset::SetDef *named = nullptr;
+    std::filesystem::path p = roms;
+    if (!p.has_filename()) p = p.parent_path();
+    named = find_set(p.stem().string());
+    std::error_code ec;
+    if (!named && std::filesystem::is_directory(roms, ec)) {
+        for (const romset::SetDef *s : kSets) {
+            if (std::filesystem::exists(roms / (std::string(s->name) + ".zip"), ec) ||
+                std::filesystem::is_directory(roms / s->name, ec)) {
+                named = s;
+                break;
+            }
+        }
+    }
+    size_t needed = 0;
+    if (named && files_found(*named, roms, sizes, needed) == needed) return named;
+
+    // Otherwise the first set whose files are all there, by CRC; failing
+    // that, the named one or the one with most of them (its load then
+    // reports what is missing).
     const romset::SetDef *best = nullptr;
     double best_score = 0;
     for (const romset::SetDef *s : kSets) {
-        const romset::FileSource src = romset::sources_for(*s, roms);
-        const std::vector<u32> crcs = src.all_crcs(&sizes);
-        const std::unordered_set<u32> have(crcs.begin(), crcs.end());
-        size_t found = 0;
-        for (const romset::Rom &r : s->roms) found += have.count(r.crc);
-        if (found == s->roms.size()) return s;
-        const double score = s->roms.empty() ? 0 : static_cast<double>(found) / s->roms.size();
+        const size_t found = files_found(*s, roms, sizes, needed);
+        if (found == needed) return s;
+        const double score = needed ? static_cast<double>(found) / static_cast<double>(needed) : 0;
         if (score > best_score) {
             best_score = score;
             best = s;
         }
     }
-    return best;
+    return named ? named : best;
 }
 
 std::unique_ptr<Game> create_game(romset::LoadedSet &set, std::string &error) {

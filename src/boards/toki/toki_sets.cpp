@@ -30,8 +30,8 @@ constexpr Region kRegions[] = {
     {"toki_bk1.cd8", 0x80000, 0xfdaa5f4b, "bgtiles", 0},                       \
     {"toki_bk2.ef8", 0x80000, 0xd86ac664, "fgtiles", 0},                       \
     {"9.m1", 0x20000, 0xae7a6b8b, "oki", 0},                                   \
-    {"prom26.b6", 0x100, 0xea6312c6, "proms", 0x000},                          \
-    {"prom27.j3", 0x100, 0xe616ae85, "proms", 0x100}
+    {"prom26.b6", 0x100, 0xea6312c6, "proms", 0x000, Load::Plain, true},                          \
+    {"prom27.j3", 0x100, 0xe616ae85, "proms", 0x100, Load::Plain, true}
 
 constexpr Rom kToki[] = {
     {"6e.m10", 0x20000, 0x94015d91, "maincpu", 0x00000, Load::Interleave16},
@@ -96,8 +96,8 @@ constexpr Rom kTokip[] = {
     {"back 2-2.rom3", 0x20000, 0x1aa9a5cf, "fgtiles", 0x40000, Load::Interleave16},
     {"back 2-3.rom4", 0x20000, 0x6759571f, "fgtiles", 0x40001, Load::Interleave16},
     {"9 1-m", 0x20000, 0xae7a6b8b, "oki", 0},
-    {"prom26.b6", 0x100, 0xea6312c6, "proms", 0x000},
-    {"prom27.j3", 0x100, 0xe616ae85, "proms", 0x100},
+    {"prom26.b6", 0x100, 0xea6312c6, "proms", 0x000, Load::Plain, true},
+    {"prom27.j3", 0x100, 0xe616ae85, "proms", 0x100, Load::Plain, true},
 };
 
 }  // namespace

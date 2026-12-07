@@ -27,8 +27,8 @@ constexpr Region kRegionsBigChars[] = {
     {"2-1s", 0x10000, 0x850406b4, "adpcm1", 0},                   \
     {"1-1u", 0x10000, 0x8b3e0789, "adpcm2", 0}
 #define CABAL_PROMS                                               \
-    {"prom05.8e", 0x100, 0xa94b18c2, "proms", 0x000},             \
-    {"prom10.4j", 0x100, 0x261c93bc, "proms", 0x100}
+    {"prom05.8e", 0x100, 0xa94b18c2, "proms", 0x000, Load::Plain, true}, \
+    {"prom10.4j", 0x100, 0x261c93bc, "proms", 0x100, Load::Plain, true}
 // The joystick boards carry the graphics on a sub-board of 64 KiB EPROMs;
 // interleaved they hold the same data as the trackball boards' mask ROMs.
 #define CABAL_SUBBOARD_GFX                                                     \
