@@ -78,7 +78,7 @@ target_link_libraries(tadfrontend PUBLIC tadcore)
 target_compile_definitions(tadfrontend PUBLIC TADRECOMP_VERSION="${PROJECT_VERSION}")
 
 # --- editor model (no UI): tile edits, undo, patches ------------------------
-add_library(tadeditcore STATIC src/editor/document.cpp)
+add_library(tadeditcore STATIC src/editor/document.cpp src/editor/timeline.cpp)
 target_link_libraries(tadeditcore PUBLIC tadfrontend)
 
 # --- the 68000 recompiler: C++ from the program in a dump -------------------
@@ -281,6 +281,14 @@ if(TADRECOMP_TESTS)
   target_link_libraries(state_test PRIVATE tadfrontend)
   add_test(NAME save_states COMMAND state_test ${CMAKE_CURRENT_BINARY_DIR}/synthetic)
   set_tests_properties(save_states PROPERTIES FIXTURES_REQUIRED "cabal_set;toki_set;bloodbro_set;exzisus_set")
+
+  # The editor's timeline: going to frames by snapshots, edited inputs.
+  add_executable(timeline_test tests/timeline_test.cpp)
+  target_link_libraries(timeline_test PRIVATE tadeditcore)
+  foreach(board IN ITEMS cabal toki bloodbro exzisus)
+    add_test(NAME ${board}_timeline COMMAND timeline_test --roms ${CMAKE_CURRENT_BINARY_DIR}/synthetic/${board})
+    set_tests_properties(${board}_timeline PROPERTIES FIXTURES_REQUIRED ${board}_set)
+  endforeach()
 
   # The editor's model on those sets: tile edits, undo, patches, ROM files.
   add_executable(edit_test tests/edit_test.cpp)

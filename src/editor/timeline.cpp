@@ -1,0 +1,243 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "editor/timeline.h"
+
+#include <algorithm>
+#include <fstream>
+#include <sstream>
+
+namespace tad::editor {
+
+const std::vector<Lane> kLanes = {
+    {"coin1", 0, kCoin},    {"start1", 0, kStart},  {"p1_up", 0, kUp},      {"p1_down", 0, kDown},
+    {"p1_left", 0, kLeft},  {"p1_right", 0, kRight}, {"p1_b1", 0, kButton1}, {"p1_b2", 0, kButton2},
+    {"p1_b3", 0, kButton3}, {"coin2", 1, kCoin},     {"start2", 1, kStart},  {"p2_up", 1, kUp},
+    {"p2_down", 1, kDown},  {"p2_left", 1, kLeft},   {"p2_right", 1, kRight}, {"p2_b1", 1, kButton1},
+    {"p2_b2", 1, kButton2}, {"p2_b3", 1, kButton3},  {"service", -1, 0},
+};
+
+bool held(const Inputs &in, const Lane &lane) {
+    return lane.player < 0 ? in.service : (in.player[lane.player] & lane.bit) != 0;
+}
+
+void hold(Inputs &in, const Lane &lane, bool on) {
+    if (lane.player < 0) in.service = on;
+    else if (on) in.player[lane.player] |= lane.bit;
+    else in.player[lane.player] &= ~lane.bit;
+}
+
+namespace {
+
+bool same_controls(const Inputs &a, const Inputs &b) {
+    return a.player[0] == b.player[0] && a.player[1] == b.player[1] && a.service == b.service;
+}
+
+bool any(const Inputs &in) { return in.player[0] || in.player[1] || in.service; }
+
+}  // namespace
+
+Timeline::Timeline(Game &game) : game_(game) {
+    game_.reset();
+    std::vector<u8> state;
+    states_ = game_.save_state(state);
+    if (states_) snapshots_[0] = std::move(state);
+}
+
+Inputs Timeline::inputs(int f) const {
+    return f >= 0 && f < length() ? inputs_[static_cast<size_t>(f)] : Inputs{};
+}
+
+bool Timeline::is_keyframe(int f) const {
+    if (f < 0 || f >= length()) return false;
+    return f == 0 ? any(inputs_[0]) : !same_controls(inputs_[static_cast<size_t>(f)], inputs_[static_cast<size_t>(f - 1)]);
+}
+
+void Timeline::run(const Inputs &in) {
+    game_.run_frame(in);
+    const int f = current_++;
+    if (states_ && current_ % kInterval == 0 && !snapshots_.count(current_)) game_.save_state(snapshots_[current_]);
+    if (is_keyframe(f) && !thumbnails_.count(f)) {
+        const VideoInfo v = game_.video();
+        std::vector<u32> &t = thumbnails_[f];
+        t.resize(static_cast<size_t>(kThumbW) * kThumbH);
+        const u32 *src = game_.frame();
+        for (int y = 0; y < kThumbH; ++y)
+            for (int x = 0; x < kThumbW; ++x)
+                t[static_cast<size_t>(y) * kThumbW + x] = src[(y * v.height / kThumbH) * v.width + x * v.width / kThumbW];
+    }
+}
+
+void Timeline::advance(const Inputs &live) {
+    if (current_ >= length()) {
+        // Past the end: what is played becomes the timeline.
+        inputs_.resize(static_cast<size_t>(current_));
+        inputs_.push_back(live);
+    }
+    run(inputs_[static_cast<size_t>(current_)]);
+}
+
+void Timeline::seek(int f) {
+    f = std::clamp(f, 0, std::max(length(), 0));
+    if (f == current_ && !stale_) return;
+    // The latest snapshot before f (at f itself only for f = 0: a frame has
+    // to run for its picture), unless running on from here is shorter.
+    auto it = snapshots_.upper_bound(f == 0 ? 0 : f - 1);
+    const int from = it == snapshots_.begin() ? 0 : std::prev(it)->first;
+    if (stale_ || current_ > f || current_ < from) {
+        if (it != snapshots_.begin() && game_.load_state(std::prev(it)->second)) {
+            current_ = from;
+        } else {
+            game_.reset();
+            current_ = 0;
+        }
+        stale_ = false;
+    }
+    while (current_ < f) run(inputs(current_));
+}
+
+void Timeline::invalidate_from(int f) {
+    snapshots_.erase(snapshots_.upper_bound(std::max(f, 0)), snapshots_.end());
+    // A keyframe at f - 1 or f can come or go, so their pictures go too.
+    thumbnails_.erase(thumbnails_.lower_bound(std::max(f - 1, 0)), thumbnails_.end());
+    if (current_ > f) stale_ = true;
+}
+
+void Timeline::cut(int f) {
+    f = std::max(f, 0);
+    if (f >= length()) return;
+    inputs_.resize(static_cast<size_t>(f));
+    invalidate_from(f);
+    seek(std::min(current_, f));
+}
+
+void Timeline::set(int lane, int from, int to, bool on) {
+    if (lane < 0 || lane >= static_cast<int>(kLanes.size())) return;
+    from = std::max(from, 0);
+    if (on && to > length()) inputs_.resize(static_cast<size_t>(to));
+    to = std::min(to, length());
+    if (from >= to) return;
+    for (int f = from; f < to; ++f) hold(inputs_[static_cast<size_t>(f)], kLanes[static_cast<size_t>(lane)], on);
+    invalidate_from(from);
+    seek(current_);
+}
+
+std::vector<Press> Timeline::presses(int lane) const {
+    std::vector<Press> out;
+    const Lane &l = kLanes[static_cast<size_t>(lane)];
+    for (int f = 0; f < length();) {
+        if (!held(inputs_[static_cast<size_t>(f)], l)) {
+            ++f;
+            continue;
+        }
+        Press p{lane, f, 0};
+        while (f < length() && held(inputs_[static_cast<size_t>(f)], l)) ++f;
+        p.length = f - p.start;
+        out.push_back(p);
+    }
+    return out;
+}
+
+void Timeline::move(const Press &press, int start) {
+    start = std::max(start, 0);
+    if (start == press.start) return;
+    const int at = std::min(start, press.start);
+    // Both edits at once, so that the game runs again only once.
+    for (int f = press.start; f < press.end() && f < length(); ++f)
+        hold(inputs_[static_cast<size_t>(f)], kLanes[static_cast<size_t>(press.lane)], false);
+    if (start + press.length > length()) inputs_.resize(static_cast<size_t>(start + press.length));
+    for (int f = start; f < start + press.length; ++f)
+        hold(inputs_[static_cast<size_t>(f)], kLanes[static_cast<size_t>(press.lane)], true);
+    invalidate_from(at);
+    seek(current_);
+}
+
+std::vector<int> Timeline::keyframes() const {
+    std::vector<int> out;
+    for (int f = 0; f < length(); ++f)
+        if (is_keyframe(f)) out.push_back(f);
+    return out;
+}
+
+Phases Timeline::phases() const {
+    Phases p;
+    for (int f = 0; f < length(); ++f) {
+        const Inputs &in = inputs_[static_cast<size_t>(f)];
+        if (p.credit < 0 && ((in.player[0] | in.player[1]) & kCoin)) p.credit = f;
+        if (p.credit >= 0 && ((in.player[0] | in.player[1]) & kStart)) {
+            p.playing = f;
+            break;
+        }
+    }
+    return p;
+}
+
+const std::vector<u32> *Timeline::thumbnail(int f) const {
+    const auto it = thumbnails_.find(f);
+    return it == thumbnails_.end() ? nullptr : &it->second;
+}
+
+size_t Timeline::snapshot_bytes() const {
+    size_t n = 0;
+    for (const auto &[f, s] : snapshots_) n += s.size();
+    return n;
+}
+
+bool Timeline::save(const std::filesystem::path &path, std::string &error) const {
+    std::ofstream out(path, std::ios::trunc);
+    if (!out) {
+        error = "can't write " + path.string();
+        return false;
+    }
+    out << "# tadedit timeline: the controls held, from reset\n";
+    out << "length " << length() << "\n";
+    for (int lane = 0; lane < static_cast<int>(kLanes.size()); ++lane)
+        for (const Press &p : presses(lane))
+            out << "press " << kLanes[static_cast<size_t>(lane)].name << " " << p.start << " " << p.length << "\n";
+    if (!out) {
+        error = "can't write " + path.string();
+        return false;
+    }
+    return true;
+}
+
+bool Timeline::load(const std::filesystem::path &path, std::string &error) {
+    std::ifstream in(path);
+    if (!in) {
+        error = "can't read " + path.string();
+        return false;
+    }
+    std::vector<Inputs> inputs;
+    std::string line;
+    int number = 0;
+    while (std::getline(in, line)) {
+        ++number;
+        line = line.substr(0, line.find('#'));
+        std::istringstream words(line);
+        std::string word;
+        if (!(words >> word)) continue;
+        if (word == "length") {
+            int n = -1;
+            if (!(words >> n) || n < 0) break;
+            if (static_cast<size_t>(n) > inputs.size()) inputs.resize(static_cast<size_t>(n));
+            continue;
+        }
+        std::string name;
+        int start = -1, count = -1;
+        if (word != "press" || !(words >> name >> start >> count) || start < 0 || count < 0) {
+            error = path.string() + ":" + std::to_string(number) + ": not a timeline line";
+            return false;
+        }
+        const auto lane = std::find_if(kLanes.begin(), kLanes.end(), [&](const Lane &l) { return name == l.name; });
+        if (lane == kLanes.end()) {
+            error = path.string() + ":" + std::to_string(number) + ": no control " + name;
+            return false;
+        }
+        if (static_cast<size_t>(start + count) > inputs.size()) inputs.resize(static_cast<size_t>(start + count));
+        for (int f = start; f < start + count; ++f) hold(inputs[static_cast<size_t>(f)], *lane, true);
+    }
+    inputs_ = std::move(inputs);
+    invalidate_from(0);
+    seek(std::min(current_, length()));
+    return true;
+}
+
+}  // namespace tad::editor
