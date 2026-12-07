@@ -60,7 +60,7 @@ There is a program per game, named after its ROM set (`cabal`, `cabalus`, `toki`
 ./tadrecomp --list                 # the sets it knows
 ```
 
-`--roms` takes a zip, a folder of the set's files, or a folder holding `<set>.zip` or `<set>/`. A clone also looks for its parent's zip beside it. Files are matched by CRC32 first and then by name. A file found by name with another CRC still loads, with a warning.
+`--roms` takes a zip, a folder of the set's files, or a folder holding `<set>.zip` or `<set>/`. A clone also looks for its parent's zip beside it. If the set's files aren't all there but another version of the same game's are (`bloodbro` with the Japanese ROMs), that version plays. Files are matched by CRC32 first and then by name. A file found by name with another CRC still loads, with a warning.
 
 | Option | |
 |--------|--|

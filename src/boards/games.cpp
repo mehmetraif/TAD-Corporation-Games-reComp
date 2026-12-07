@@ -52,12 +52,23 @@ static size_t files_found(const romset::SetDef &s, const std::filesystem::path &
 }
 
 const romset::SetDef *identify_set(const std::filesystem::path &roms, std::string_view set_name) {
-    if (!set_name.empty()) return find_set(set_name);
-
     std::vector<u64> sizes;
     for (const romset::SetDef *s : kSets)
         for (const romset::Rom &r : s->roms)
             if (std::find(sizes.begin(), sizes.end(), r.size) == sizes.end()) sizes.push_back(r.size);
+
+    // A set by name (--game, or a per-game program's name: bloodbro.exe):
+    // when its files aren't all there but another set of the same game's
+    // are (bloodbro.exe with the Japanese ROMs), that one.
+    if (!set_name.empty()) {
+        const romset::SetDef *want = find_set(set_name);
+        size_t needed = 0;
+        if (!want || files_found(*want, roms, sizes, needed) == needed) return want;
+        const auto game = [](const romset::SetDef *s) { return std::string_view(s->parent ? s->parent : s->name); };
+        for (const romset::SetDef *s : kSets)
+            if (s != want && game(s) == game(want) && files_found(*s, roms, sizes, needed) == needed) return s;
+        return want;
+    }
 
     // cabalus.zip or a folder named cabalus/, or a folder holding <set>.zip
     // or <set>/: that set, if its files are there. A zip named after a set
