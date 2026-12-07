@@ -9,11 +9,13 @@
 #include <SDL3/SDL_main.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <fstream>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -29,6 +31,7 @@
 #include "frontend/options.h"
 #include "frontend/png.h"
 #include "imgui.h"
+#include "imgui_internal.h"  // the windows, for a script's "windows" dump
 #include "imgui_impl_sdl3.h"
 #include "imgui_impl_sdlrenderer3.h"
 
@@ -165,6 +168,10 @@ public:
     void open_scenes_tab(int tab) { scenes_tab_ = tab; }
     // Picks a spawn step (SpawnStep::at) for the Enemy window.
     void pick_step(u32 at) { hot_step_ = at; }
+    // Drives the UI from a script of mouse, key and text input (one line a
+    // command, see script_step()), for tests and for trying it out without
+    // a person at it. The editor quits at its end.
+    bool load_script(const fs::path &path, std::string &error);
     // Opens tiles from the start: "BANK:CODE[:WxH]" (bank by number, code in hex).
     bool open_at_start(const std::string &what);
     // Loads a timeline (.tadtimeline), runs through it and stops at frame
@@ -215,6 +222,11 @@ private:
     // Changes a number in the program ROM (an edit of scene `scene`): the
     // timeline runs again from where that scene first comes.
     void set_rom(const RomValue &v, int value, int scene);
+    bool script_step();  // false: quit
+    void push_mouse(float x, float y);
+    void push_button(float x, float y, bool down, bool right, int clicks);
+    void push_key(const std::string &name, const std::vector<std::string> &mods, bool down);
+    void dump_windows(const fs::path &path) const;
 
     const Options &o_;
     Session &session_;
@@ -336,6 +348,19 @@ private:
 
     std::string status_;
     u64 status_until_ = 0;
+
+    // A UI script (--ui-script).
+    struct ScriptLine {
+        int line = 0;
+        std::vector<std::string> words;
+    };
+    std::vector<ScriptLine> script_;
+    size_t script_at_ = 0;
+    int script_phase_ = 0;  // frames into the line
+    int script_wait_ = 0;   // frames to wait before the next line
+    std::string script_text_;          // a text event's characters (kept while SDL reads them)
+    std::vector<SDL_Scancode> script_held_;  // keys the script holds down, for the game too
+    fs::path script_shot_, script_dump_;     // to write once the frame is drawn
 };
 
 App::~App() {
@@ -519,7 +544,7 @@ void App::run_game() {
     if (game_focus_ && !ImGui::GetIO().WantTextInput) {
         const bool *keys = SDL_GetKeyboardState(nullptr);
         for (const auto &[control, sc] : kKeys)
-            if (keys[sc]) press(in, control);
+            if (keys[sc] || std::find(script_held_.begin(), script_held_.end(), sc) != script_held_.end()) press(in, control);
     }
     timeline_.advance(in);
     push_audio();
@@ -543,6 +568,7 @@ void App::run(int frames, const fs::path &screenshot) {
     u64 next = SDL_GetTicksNS();
     bool running = true;
     for (int frame = 0; running; ++frame) {
+        if (!script_.empty() && !script_step()) running = false;
         SDL_Event e;
         while (SDL_PollEvent(&e)) {
             ImGui_ImplSDL3_ProcessEvent(&e);
@@ -582,6 +608,14 @@ void App::run(int frames, const fs::path &screenshot) {
         SDL_SetRenderDrawColor(renderer_, 24, 24, 28, 255);
         SDL_RenderClear(renderer_);
         ImGui_ImplSDLRenderer3_RenderDrawData(ImGui::GetDrawData(), renderer_);
+        if (!script_shot_.empty()) {
+            save_screenshot(script_shot_);
+            script_shot_.clear();
+        }
+        if (!script_dump_.empty()) {
+            dump_windows(script_dump_);
+            script_dump_.clear();
+        }
         if (frames && frame + 1 >= frames) {
             if (!screenshot.empty()) save_screenshot(screenshot);
             running = false;
@@ -593,6 +627,204 @@ void App::run(int frames, const fs::path &screenshot) {
         if (now < next) SDL_DelayNS(next - now);
         else if (now - next > 4 * period) next = now;
     }
+}
+
+// ---------------------------------------------------------------------------
+// UI scripts (--ui-script): input as a person would give it, line by line.
+// ---------------------------------------------------------------------------
+
+bool App::load_script(const fs::path &path, std::string &error) {
+    std::ifstream in(path);
+    if (!in) {
+        error = "can't read " + path.string();
+        return false;
+    }
+    std::string text;
+    for (int n = 1; std::getline(in, text); ++n) {
+        ScriptLine l;
+        l.line = n;
+        for (size_t i = 0; i < text.size();) {
+            if (std::isspace(static_cast<unsigned char>(text[i]))) {
+                ++i;
+            } else if (text[i] == '#') {
+                break;
+            } else if (text[i] == '"') {
+                const size_t end = text.find('"', i + 1);
+                l.words.push_back(text.substr(i + 1, end == std::string::npos ? std::string::npos : end - i - 1));
+                i = end == std::string::npos ? text.size() : end + 1;
+            } else {
+                size_t end = i;
+                while (end < text.size() && !std::isspace(static_cast<unsigned char>(text[end]))) ++end;
+                l.words.push_back(text.substr(i, end - i));
+                i = end;
+            }
+        }
+        if (!l.words.empty()) script_.push_back(std::move(l));
+    }
+    if (script_.empty()) {
+        error = path.string() + ": no commands";
+        return false;
+    }
+    return true;
+}
+
+void App::push_mouse(float x, float y) {
+    SDL_Event e{};
+    e.type = SDL_EVENT_MOUSE_MOTION;
+    e.motion.windowID = SDL_GetWindowID(window_);
+    e.motion.x = x;
+    e.motion.y = y;
+    SDL_PushEvent(&e);
+}
+
+void App::push_button(float x, float y, bool down, bool right, int clicks) {
+    SDL_Event e{};
+    e.type = down ? SDL_EVENT_MOUSE_BUTTON_DOWN : SDL_EVENT_MOUSE_BUTTON_UP;
+    e.button.windowID = SDL_GetWindowID(window_);
+    e.button.button = static_cast<Uint8>(right ? SDL_BUTTON_RIGHT : SDL_BUTTON_LEFT);
+    e.button.down = down;
+    e.button.clicks = static_cast<Uint8>(clicks);
+    e.button.x = x;
+    e.button.y = y;
+    SDL_PushEvent(&e);
+}
+
+void App::push_key(const std::string &name, const std::vector<std::string> &mods, bool down) {
+    const SDL_Scancode sc = SDL_GetScancodeFromName(name.c_str());
+    if (sc == SDL_SCANCODE_UNKNOWN) {
+        std::fprintf(stderr, "script: no key named %s\n", name.c_str());
+        return;
+    }
+    SDL_Keymod mod = SDL_KMOD_NONE;
+    for (const std::string &m : mods) {
+        if (m == "ctrl") mod |= SDL_KMOD_LCTRL;
+        else if (m == "shift") mod |= SDL_KMOD_LSHIFT;
+        else if (m == "alt") mod |= SDL_KMOD_LALT;
+    }
+    SDL_Event e{};
+    e.type = down ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP;
+    e.key.windowID = SDL_GetWindowID(window_);
+    e.key.scancode = sc;
+    e.key.key = SDL_GetKeyFromScancode(sc, mod, false);
+    e.key.mod = mod;
+    e.key.down = down;
+    SDL_PushEvent(&e);
+    // The game reads the keyboard's state, which pushed events don't change.
+    std::erase(script_held_, sc);
+    if (down) script_held_.push_back(sc);
+}
+
+// One frame of the script. Commands (coordinates in the window's pixels, as
+// in its screenshots):
+//   wait N                     let N frames pass
+//   move X Y                   the mouse goes to X Y
+//   click X Y [right] [double]
+//   drag X1 Y1 X2 Y2 [right] [steps N]
+//   key NAME [ctrl] [shift] [alt]   press and let go (SDL key names: A, Return, F5, Left...)
+//   hold NAME FRAMES           hold a key (the game's keys reach it once the game was clicked)
+//   text "STRING"              type
+//   wheel DY [X Y]             scroll (at X Y)
+//   screenshot FILE            the window as a PNG, once this frame is drawn
+//   windows FILE               each window's name, position and size, as text
+//   echo WORDS                 print
+//   quit
+bool App::script_step() {
+    if (script_wait_ > 0) {
+        --script_wait_;
+        return true;
+    }
+    if (script_at_ >= script_.size()) return false;
+    const ScriptLine &l = script_[script_at_];
+    const std::vector<std::string> &w = l.words;
+    const std::string &op = w[0];
+    const auto num = [&](size_t i) { return i < w.size() ? std::strtof(w[i].c_str(), nullptr) : 0.0f; };
+    const auto has = [&](const char *word) { return std::find(w.begin() + 1, w.end(), word) != w.end(); };
+    int &ph = script_phase_;
+    if (ph == 0) {
+        std::string all;
+        for (const std::string &x : w) all += (all.empty() ? "" : " ") + x;
+        std::printf("script %d: %s\n", l.line, all.c_str());
+        std::fflush(stdout);
+    }
+    bool done = true;
+    if (op == "wait") {
+        script_wait_ = std::max(static_cast<int>(num(1)), 1) - 1;
+    } else if (op == "move") {
+        push_mouse(num(1), num(2));
+    } else if (op == "click") {
+        const bool right = has("right"), twice = has("double");
+        const float x = num(1), y = num(2);
+        if (ph == 0) push_mouse(x, y);
+        else push_button(x, y, ph % 2 == 1, right, ph >= 3 ? 2 : 1);
+        done = ph == (twice ? 4 : 2);
+    } else if (op == "drag") {
+        int steps = 10;
+        for (size_t i = 5; i + 1 < w.size(); ++i)
+            if (w[i] == "steps") steps = std::max(1, std::atoi(w[i + 1].c_str()));
+        const bool right = has("right");
+        const float x1 = num(1), y1 = num(2), x2 = num(3), y2 = num(4);
+        if (ph == 0) {
+            push_mouse(x1, y1);
+        } else if (ph == 1) {
+            push_button(x1, y1, true, right, 1);
+        } else if (ph <= steps + 1) {
+            const float t = static_cast<float>(ph - 1) / static_cast<float>(steps);
+            push_mouse(x1 + (x2 - x1) * t, y1 + (y2 - y1) * t);
+        } else {
+            push_button(x2, y2, false, right, 1);
+        }
+        done = ph == steps + 2;
+    } else if (op == "key") {
+        const std::vector<std::string> mods(w.begin() + std::min<size_t>(2, w.size()), w.end());
+        push_key(w.size() > 1 ? w[1] : "", mods, ph == 0);
+        done = ph == 1;
+    } else if (op == "hold") {
+        push_key(w.size() > 1 ? w[1] : "", {}, ph == 0);
+        if (ph == 0) script_wait_ = std::max(static_cast<int>(num(2)), 1) - 1;
+        done = ph == 1;
+    } else if (op == "text") {
+        script_text_ = w.size() > 1 ? w[1] : "";
+        SDL_Event e{};
+        e.type = SDL_EVENT_TEXT_INPUT;
+        e.text.windowID = SDL_GetWindowID(window_);
+        e.text.text = script_text_.c_str();
+        SDL_PushEvent(&e);
+    } else if (op == "wheel") {
+        if (w.size() >= 4) push_mouse(num(2), num(3));
+        SDL_Event e{};
+        e.type = SDL_EVENT_MOUSE_WHEEL;
+        e.wheel.windowID = SDL_GetWindowID(window_);
+        e.wheel.y = num(1);
+        SDL_PushEvent(&e);
+    } else if (op == "screenshot" && w.size() > 1) {
+        script_shot_ = w[1];
+    } else if (op == "windows" && w.size() > 1) {
+        script_dump_ = w[1];
+    } else if (op == "echo") {
+    } else if (op == "quit") {
+        return false;
+    } else {
+        std::fprintf(stderr, "script %d: no such command, or missing words: %s\n", l.line, op.c_str());
+        return false;
+    }
+    if (done) {
+        ++script_at_;
+        ph = 0;
+    } else {
+        ++ph;
+    }
+    return true;
+}
+
+void App::dump_windows(const fs::path &path) const {
+    FILE *f = std::fopen(path.string().c_str(), "w");
+    if (!f) return;
+    for (const ImGuiWindow *w : GImGui->Windows) {
+        if (!w->WasActive || w->Hidden || (w->Flags & ImGuiWindowFlags_ChildWindow)) continue;
+        std::fprintf(f, "%s\t%.0f %.0f %.0f %.0f%s\n", w->Name, w->Pos.x, w->Pos.y, w->Size.x, w->Size.y,
+                     w->Collapsed ? "\tcollapsed" : "");
+    }
+    std::fclose(f);
 }
 
 void App::save_screenshot(const fs::path &path) {
@@ -2553,6 +2785,7 @@ int main(int argc, char **argv) {
     bool self_test = false;
     int scenes_tab = -1;
     u32 pick_step = 0;
+    fs::path script;
     std::vector<char *> args{argv[0]};
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
@@ -2564,6 +2797,7 @@ int main(int argc, char **argv) {
         else if (a == "--ui-test") self_test = true;
         else if (a == "--ui-scenes-tab" && i + 1 < argc) scenes_tab = std::atoi(argv[++i]);
         else if (a == "--ui-pick-step" && i + 1 < argc) pick_step = static_cast<u32>(std::strtoul(argv[++i], nullptr, 16));
+        else if (a == "--ui-script" && i + 1 < argc) script = argv[++i];
         else args.push_back(argv[i]);
     }
     Options o;
@@ -2581,7 +2815,8 @@ int main(int argc, char **argv) {
                     "  --ui-frames N        run N frames and quit (tests)\n"
                     "  --ui-screenshot FILE then write the window as PNG\n"
                     "  --ui-scenes-tab N    open the Scenes window's tab N (1 Enemies, 2 Objects)\n"
-                    "  --ui-pick-step HEX   pick the spawn step at HEX for the Enemy window\n",
+                    "  --ui-pick-step HEX   pick the spawn step at HEX for the Enemy window\n"
+                    "  --ui-script FILE     drive the UI from FILE (see docs/editor.md), then quit\n",
                     usage(argv[0], false).c_str());
         return 0;
     }
@@ -2613,6 +2848,10 @@ int main(int argc, char **argv) {
     if (self_test) app.self_test();
     if (scenes_tab >= 0) app.open_scenes_tab(scenes_tab);
     if (pick_step) app.pick_step(pick_step);
+    if (!script.empty() && !app.load_script(script, error)) {
+        std::fprintf(stderr, "%s\n", error.c_str());
+        return 1;
+    }
     app.run(frames, screenshot);
     return 0;
 }

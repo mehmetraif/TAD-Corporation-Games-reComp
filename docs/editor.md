@@ -22,6 +22,29 @@ opens tiles at the start: the bank's number in the Tiles list, the first
 tile's code in hex, the block's size, and `c` if its tiles go down columns.
 `--timeline FILE` loads a timeline, and `--at N` stops it at frame N.
 
+`--ui-script FILE` drives the editor from a text file of input, as a person
+would give it, then quits: for tests, and for trying the editor out without
+anyone at it (`SDL_VIDEO_DRIVER=offscreen` runs it with no screen). One
+command a line, `#` starts a comment, coordinates are the window's pixels
+as in its screenshots:
+
+| Command | |
+|---------|--|
+| `wait N` | let N frames pass |
+| `move X Y` | the mouse goes to X Y |
+| `click X Y [right] [double]` | click there |
+| `drag X1 Y1 X2 Y2 [right] [steps N]` | press at the first point, move to the second over N frames (10), let go |
+| `key NAME [ctrl] [shift] [alt]` | press a key and let go (SDL's names: `A`, `Return`, `F5`, `Left`, `PageUp`...) |
+| `hold NAME FRAMES` | hold a key: the game gets it too, once the game was clicked |
+| `text "STRING"` | type |
+| `wheel DY [X Y]` | scroll, at X Y |
+| `screenshot FILE` | the window as a PNG, once the frame is drawn |
+| `windows FILE` | each window's name, position and size, as text |
+| `echo WORDS` | print |
+| `quit` | stop before the end |
+
+Each command is printed as it starts, with its line.
+
 ![tadedit with Blood Bros.' sprite tiles: a 2x2 sprite open in the editor](images/tadedit.png)
 
 The screenshots show a demo set drawn for this project
