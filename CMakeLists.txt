@@ -300,9 +300,10 @@ if(TADRECOMP_TESTS)
   if(TARGET tadedit AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_test(NAME editor_window COMMAND tadedit --roms ${CMAKE_CURRENT_BINARY_DIR}/synthetic/bloodbro
              --open 3:1:2x2 --ui-test --ui-frames 30 --ui-screenshot ${CMAKE_CURRENT_BINARY_DIR}/synthetic/tadedit.png)
-    # A stroke on the canvas paints, and Ctrl+Z takes it back.
+    # A stroke on the canvas paints, and Ctrl+Z takes it back; a click on the
+    # timeline's coin lane adds a press there.
     set_tests_properties(editor_window PROPERTIES FIXTURES_REQUIRED bloodbro_set
                          ENVIRONMENT "SDL_VIDEO_DRIVER=offscreen;SDL_AUDIO_DRIVER=dummy"
-                         PASS_REGULAR_EXPRESSION "painted [1-9][0-9]* pixels.*after Ctrl\\+Z, 0 pixels differ")
+                         PASS_REGULAR_EXPRESSION "painted [1-9][0-9]* pixels.*after Ctrl\\+Z, 0 pixels differ.*timeline: coin1 held at 3 for 8,")
   endif()
 endif()

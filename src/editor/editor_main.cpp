@@ -22,6 +22,7 @@
 
 #include "boards/games.h"
 #include "editor/document.h"
+#include "editor/timeline.h"
 #include "frontend/controls.h"
 #include "frontend/options.h"
 #include "frontend/png.h"
@@ -93,11 +94,42 @@ private:
     int w_ = 0, h_ = 0;
 };
 
-enum class PathAction { None, SavePatch, ExportRoms, ExportPng, ImportPng };
+enum class PathAction { None, SavePatch, ExportRoms, ExportPng, ImportPng, SaveTimeline, LoadTimeline };
+
+// What changes at frame f of a timeline: "coin1 down, p1_b1 up".
+std::string changes_at(const Timeline &t, int f) {
+    const Inputs before = t.inputs(f - 1), now = t.inputs(f);
+    std::string out;
+    for (const Lane &lane : kLanes) {
+        if (held(before, lane) == held(now, lane)) continue;
+        if (!out.empty()) out += ", ";
+        out += std::string(lane.name) + (held(now, lane) ? " down" : " up");
+    }
+    return out;
+}
+
+// Frames as the time since reset: "1:02.35".
+std::string frame_time(int f, double hz) {
+    const double s = f / hz;
+    const int m = static_cast<int>(s / 60);
+    char buf[32];
+    std::snprintf(buf, sizeof buf, "%d:%05.2f", m, s - m * 60.0);
+    return buf;
+}
+
+// Lanes by kind: coins, starts, the stick, buttons, service.
+ImU32 lane_colour(const Lane &lane) {
+    const std::string n = lane.name;
+    if (n.starts_with("coin")) return IM_COL32(230, 180, 40, 255);
+    if (n.starts_with("start")) return IM_COL32(80, 200, 100, 255);
+    if (n.find("_b") != std::string::npos) return IM_COL32(230, 90, 150, 255);
+    if (n == "service") return IM_COL32(160, 160, 160, 255);
+    return IM_COL32(90, 150, 240, 255);
+}
 
 class App {
 public:
-    App(const Options &o, Session &session) : o_(o), session_(session), doc_(session) {}
+    App(const Options &o, Session &session) : o_(o), session_(session), doc_(session), timeline_(doc_.game()) {}
     ~App();
     bool init(std::string &error);
     // Runs until the window closes, or for `frames` frames if not 0 (then
@@ -108,6 +140,9 @@ public:
     void self_test() { self_test_ = true; }
     // Opens tiles from the start: "BANK:CODE[:WxH]" (bank by number, code in hex).
     bool open_at_start(const std::string &what);
+    // Loads a timeline (.tadtimeline), runs through it and stops at frame
+    // `at` (at least 1: a frame drawn).
+    bool load_timeline(const fs::path &path, int at = 1);
 
 private:
     // Frame.
@@ -122,6 +157,7 @@ private:
     void palette_window();
     void tilemap_window();
     void sprites_window();
+    void timeline_window();
     void path_popup();
     void status_bar();
 
@@ -138,10 +174,14 @@ private:
     std::string block_name() const;
     void save_screenshot(const fs::path &path);
     void self_test_step(int frame);
+    void set_hidden_layers(u32 mask);
 
     const Options &o_;
     Session &session_;
     Document doc_;
+    // The game since reset: the game runs through it, and records what is
+    // played at its end.
+    Timeline timeline_;
 
     SDL_Window *window_ = nullptr;
     SDL_Renderer *renderer_ = nullptr;
@@ -159,10 +199,27 @@ private:
     int hot_sprite_ = -1;  // SpriteInfo::index of the open sprite
     std::vector<SpriteInfo> sprites_;
     std::vector<u32> palette_;
+    std::vector<std::string> layers_;  // the board's, back to front
+    u32 hidden_layers_ = 0;            // bit n: layers_[n] not drawn
 
     // Windows.
     bool show_game_ = true, show_tiles_ = true, show_editor_ = true, show_palette_ = true, show_tilemap_ = true,
-         show_sprites_ = true;
+         show_sprites_ = true, show_timeline_ = true;
+
+    // Timeline window.
+    float tl_zoom_ = 3.0f;    // pixels a frame (before the display's scale)
+    bool tl_p2_ = false;      // player 2's lanes, also when empty
+    int tl_new_length_ = 8;   // frames a new press holds
+    int tl_drag_ = 0;         // a press dragged: 1 moved, 2 made longer or shorter
+    Press tl_press_;
+    float tl_drag_x_ = 0;
+    bool tl_scrub_ = false;   // going along the ruler with the mouse held
+    bool tl_show_now_ = true; // scroll the line of now into view (once)
+    Texture thumb_tex_;
+    std::vector<u32> thumb_px_;
+    fs::path timeline_path_;
+    ImVec2 tl_lane0_{};       // the left of frame 0 in the first lane, on screen (tests)
+    float tl_px_ = 1, tl_lane_h_ = 1;
 
     // Tile browser.
     int bank_ = 0;
@@ -275,7 +332,30 @@ bool App::init(std::string &error) {
     for (size_t i = 0; i < doc_.banks().size(); ++i)
         if (doc_.banks()[i].name.find("Sprite") != std::string::npos) bank_ = static_cast<int>(i);
     palette_ = doc_.inspect().palette();
+    layers_ = doc_.inspect().layers();
+    timeline_path_ = work_dir() / (std::string(session_.set.def->name) + ".tadtimeline");
     return true;
+}
+
+bool App::load_timeline(const fs::path &path, int at) {
+    std::string error;
+    if (!timeline_.load(path, error)) {
+        std::fprintf(stderr, "%s\n", error.c_str());
+        return false;
+    }
+    timeline_path_ = path;
+    paused_ = true;
+    // Through it once, for the pictures at its keyframes; then frame `at`.
+    timeline_.seek(timeline_.length());
+    timeline_.seek(std::clamp(at, std::min(1, timeline_.length()), timeline_.length()));
+    tl_show_now_ = true;
+    return true;
+}
+
+void App::set_hidden_layers(u32 mask) {
+    hidden_layers_ = mask;
+    doc_.inspect().set_hidden_layers(mask);
+    if (paused_) timeline_.redraw();  // else the next frame shows it
 }
 
 fs::path App::work_dir() const {
@@ -372,7 +452,7 @@ void App::run_game() {
         for (const auto &[control, sc] : kKeys)
             if (keys[sc]) press(in, control);
     }
-    doc_.game().run_frame(in);
+    timeline_.advance(in);
     push_audio();
 }
 
@@ -492,6 +572,20 @@ void App::self_test_step(int frame) {
     } else if (frame == 20) {
         std::printf("ui test: after Ctrl+Z, %d pixels differ\n", differ());
         std::fflush(stdout);
+        // A click on the timeline's first lane (coin1), at frame 3.
+        io.AddMousePosEvent(tl_lane0_.x + 3.5f * tl_px_, tl_lane0_.y + tl_lane_h_ * 0.5f);
+    } else if (frame == 21) {
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+    } else if (frame == 22) {
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+    } else if (frame == 24) {
+        const std::vector<Press> p = timeline_.presses(0);
+        std::printf("ui test: timeline: %s", kLanes[0].name);
+        for (const Press &press : p) std::printf(" held at %d for %d", press.start, press.length);
+        std::printf(", %d frames, %zu keyframes\n", timeline_.length(), timeline_.keyframes().size());
+        // Every layer hidden but the last.
+        if (!layers_.empty()) set_hidden_layers(((1u << layers_.size()) - 1) & ~(1u << (layers_.size() - 1)));
+        std::fflush(stdout);
     }
 }
 
@@ -508,6 +602,7 @@ void App::draw_ui() {
     if (show_palette_) palette_window();
     if (show_tilemap_) tilemap_window();
     if (show_sprites_) sprites_window();
+    if (show_timeline_) timeline_window();
     path_popup();
     status_bar();
 }
@@ -520,7 +615,7 @@ void App::shortcuts() {
         ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_Z))
         doc_.redo();
     if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_S)) do_path(PathAction::SavePatch, patch_path_);
-    if (ImGui::IsKeyPressed(ImGuiKey_F3)) doc_.game().reset();
+    if (ImGui::IsKeyPressed(ImGuiKey_F3)) timeline_.seek(0);
     if (ImGui::IsKeyPressed(ImGuiKey_F5)) paused_ = !paused_;
     if (ImGui::IsKeyPressed(ImGuiKey_F6)) {
         paused_ = true;
@@ -557,7 +652,12 @@ void App::menu_bar() {
             paused_ = true;
             step_ = true;
         }
-        if (ImGui::MenuItem("Reset", "F3")) doc_.game().reset();
+        if (ImGui::MenuItem("Reset", "F3")) timeline_.seek(0);
+        ImGui::Separator();
+        if (ImGui::MenuItem("Save timeline..."))
+            ask_path(PathAction::SaveTimeline, "Save the timeline's inputs (.tadtimeline)", timeline_path_);
+        if (ImGui::MenuItem("Load timeline..."))
+            ask_path(PathAction::LoadTimeline, "Load a timeline (.tadtimeline)", timeline_path_);
         ImGui::MenuItem("Sound", nullptr, &sound_, audio_ != nullptr);
         ImGui::EndMenu();
     }
@@ -568,6 +668,7 @@ void App::menu_bar() {
         ImGui::MenuItem("Palette", nullptr, &show_palette_);
         ImGui::MenuItem("Tilemaps", nullptr, &show_tilemap_);
         ImGui::MenuItem("Sprites", nullptr, &show_sprites_);
+        ImGui::MenuItem("Timeline", nullptr, &show_timeline_);
         ImGui::EndMenu();
     }
     ImGui::Separator();
@@ -591,7 +692,7 @@ void App::status_bar() {
 // The game, with the sprites outlined; clicking one opens it in the editor.
 void App::game_window() {
     ImGui::SetNextWindowPos(ImVec2(8 * scale_, 30 * scale_), ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSize(ImVec2(540 * scale_, 520 * scale_), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(540 * scale_, 552 * scale_), ImGuiCond_FirstUseEver);
     if (!ImGui::Begin("Game", &show_game_)) {
         game_focus_ = false;
         ImGui::End();
@@ -607,11 +708,27 @@ void App::game_window() {
         step_ = true;
     }
     ImGui::SameLine();
-    if (ImGui::Button("Reset")) game.reset();
+    if (ImGui::Button("Reset")) timeline_.seek(0);
     ImGui::SameLine();
     ImGui::Checkbox("Sprite boxes", &sprite_boxes_);
     ImGui::SameLine();
     ImGui::TextDisabled(game_focus_ ? "keys go to the game" : "click here to play");
+    // The layers drawn; right-click one to see it alone (again: all).
+    if (!layers_.empty()) {
+        ImGui::TextDisabled("Layers");
+        u32 mask = hidden_layers_;
+        const u32 all = (1u << layers_.size()) - 1;
+        for (size_t i = 0; i < layers_.size(); ++i) {
+            ImGui::SameLine();
+            ImGui::PushID(static_cast<int>(i));
+            bool on = !(mask & (1u << i));
+            if (ImGui::Checkbox(layers_[i].c_str(), &on)) mask ^= 1u << i;
+            if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) mask = mask == (all & ~(1u << i)) ? 0 : all & ~(1u << i);
+            ImGui::SetItemTooltip("right-click: this layer alone");
+            ImGui::PopID();
+        }
+        if (mask != hidden_layers_) set_hidden_layers(mask);
+    }
 
     game_tex_.update(renderer_, v.width, v.height, game.frame());
     const ImVec2 avail = ImGui::GetContentRegionAvail();
@@ -669,7 +786,7 @@ void App::game_window() {
 // block of tiles from it) in the editor.
 void App::tiles_window() {
     ImGui::SetNextWindowPos(ImVec2(556 * scale_, 30 * scale_), ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSize(ImVec2(420 * scale_, 860 * scale_), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(420 * scale_, 300 * scale_), ImGuiCond_FirstUseEver);
     if (!ImGui::Begin("Tiles", &show_tiles_)) {
         ImGui::End();
         return;
@@ -800,7 +917,7 @@ void flood(std::vector<u8> &pens, int w, int h, int x, int y, u8 pen) {
 // The open block as one picture, its pens, and the tools.
 void App::editor_window() {
     ImGui::SetNextWindowPos(ImVec2(984 * scale_, 30 * scale_), ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSize(ImVec2(608 * scale_, 560 * scale_), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(608 * scale_, 552 * scale_), ImGuiCond_FirstUseEver);
     if (!ImGui::Begin("Editor", &show_editor_)) {
         ImGui::End();
         return;
@@ -965,8 +1082,8 @@ void App::editor_window() {
 }
 
 void App::palette_window() {
-    ImGui::SetNextWindowPos(ImVec2(1290 * scale_, 600 * scale_), ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSize(ImVec2(302 * scale_, 290 * scale_), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowPos(ImVec2(1290 * scale_, 590 * scale_), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(302 * scale_, 300 * scale_), ImGuiCond_FirstUseEver);
     if (!ImGui::Begin("Palette", &show_palette_)) {
         ImGui::End();
         return;
@@ -1014,8 +1131,8 @@ void App::palette_window() {
 // A tilemap in video RAM, drawn whole. Pick a cell's tile to edit it, or
 // paint the open tile into cells (video RAM only: the game redraws it).
 void App::tilemap_window() {
-    ImGui::SetNextWindowPos(ImVec2(8 * scale_, 560 * scale_), ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSize(ImVec2(540 * scale_, 330 * scale_), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowPos(ImVec2(556 * scale_, 338 * scale_), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(420 * scale_, 244 * scale_), ImGuiCond_FirstUseEver);
     if (!ImGui::Begin("Tilemaps", &show_tilemap_)) {
         ImGui::End();
         return;
@@ -1093,8 +1210,8 @@ void App::tilemap_window() {
 }
 
 void App::sprites_window() {
-    ImGui::SetNextWindowPos(ImVec2(984 * scale_, 600 * scale_), ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSize(ImVec2(300 * scale_, 290 * scale_), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowPos(ImVec2(984 * scale_, 590 * scale_), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(300 * scale_, 300 * scale_), ImGuiCond_FirstUseEver);
     if (!ImGui::Begin("Sprites", &show_sprites_)) {
         ImGui::End();
         return;
@@ -1143,6 +1260,319 @@ void App::sprites_window() {
 // Files
 // ---------------------------------------------------------------------------
 
+// The game since reset, frame by frame: the phases the controls put it in
+// (the attract mode with its demo, a credit, playing), a picture at each
+// keyframe (where a control changes), and a lane of presses for each
+// control. Clicking the ruler or a picture goes there; clicking a lane adds
+// a press, dragging one moves it (by its right end: longer or shorter), and
+// right-clicking takes it away. The game runs again from the change.
+void App::timeline_window() {
+    ImGui::SetNextWindowPos(ImVec2(8 * scale_, 590 * scale_), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(968 * scale_, 300 * scale_), ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin("Timeline", &show_timeline_)) {
+        ImGui::End();
+        return;
+    }
+    Timeline &t = timeline_;
+    const double hz = doc_.game().video().refresh_hz;
+    const std::vector<int> keys = t.keyframes();
+    const int shown = t.current() - 1;  // the frame on screen
+    auto go = [&](int f) {
+        paused_ = true;
+        t.seek(f);
+        tl_show_now_ = !tl_scrub_;
+    };
+    auto prev_key = [&] {
+        int k = 0;
+        for (int key : keys)
+            if (key < shown) k = key;
+        return k;
+    };
+    auto next_key = [&] {
+        for (int key : keys)
+            if (key > shown) return key;
+        return t.length() - 1;
+    };
+
+    // Going along it.
+    const bool window_keys = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && !ImGui::GetIO().WantTextInput;
+    ImGui::BeginDisabled(t.current() == 0);
+    if (ImGui::Button("|<") || (window_keys && ImGui::IsKeyPressed(ImGuiKey_Home))) go(0);
+    ImGui::SetItemTooltip("the start (reset)  [Home]");
+    ImGui::SameLine();
+    if (ImGui::Button("<<") || (window_keys && ImGui::IsKeyPressed(ImGuiKey_PageUp))) go(prev_key() + 1);
+    ImGui::SetItemTooltip("the keyframe before  [Page Up]");
+    ImGui::SameLine();
+    if (ImGui::Button("<") || (window_keys && ImGui::IsKeyPressed(ImGuiKey_Comma))) go(t.current() - 1);
+    ImGui::SetItemTooltip("a frame back  [,]");
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    if (ImGui::Button(paused_ ? "Play" : "Pause")) paused_ = !paused_;
+    ImGui::SameLine();
+    if (ImGui::Button(">") || (window_keys && ImGui::IsKeyPressed(ImGuiKey_Period))) {
+        paused_ = true;
+        step_ = true;
+    }
+    ImGui::SetItemTooltip("a frame on  [.]");
+    ImGui::SameLine();
+    ImGui::BeginDisabled(t.current() >= t.length());
+    if (ImGui::Button(">>") || (window_keys && ImGui::IsKeyPressed(ImGuiKey_PageDown))) go(next_key() + 1);
+    ImGui::SetItemTooltip("the keyframe after  [Page Down]");
+    ImGui::SameLine();
+    if (ImGui::Button(">|") || (window_keys && ImGui::IsKeyPressed(ImGuiKey_End))) go(t.length());
+    ImGui::SetItemTooltip("the end, where what you play is recorded  [End]");
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    ImGui::Text("frame %d of %d  %s", std::max(shown, 0), t.length(), frame_time(std::max(shown, 0), hz).c_str());
+    ImGui::SameLine();
+    if (t.current() < t.length()) ImGui::TextDisabled("playing the timeline back");
+    else ImGui::TextColored(ImVec4(1.0f, 0.35f, 0.3f, 1.0f), paused_ ? "at the end: playing records" : "recording");
+
+    if (ImGui::Button("Record from here")) t.cut(t.current());
+    ImGui::SetItemTooltip("Throws the inputs after this frame away: what you play from here is recorded");
+    ImGui::SameLine();
+    if (ImGui::Button("Save..."))
+        ask_path(PathAction::SaveTimeline, "Save the timeline's inputs (.tadtimeline)", timeline_path_);
+    ImGui::SameLine();
+    if (ImGui::Button("Load...")) ask_path(PathAction::LoadTimeline, "Load a timeline (.tadtimeline)", timeline_path_);
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(110 * scale_);
+    ImGui::SliderFloat("Zoom", &tl_zoom_, 0.1f, 16.0f, "%.1f px", ImGuiSliderFlags_Logarithmic);
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(90 * scale_);
+    ImGui::SliderInt("New press", &tl_new_length_, 1, 60, "%d frames");
+    ImGui::SameLine();
+    ImGui::Checkbox("Player 2", &tl_p2_);
+    ImGui::SameLine();
+    ImGui::TextDisabled("%zu snapshots, %zu KiB", t.snapshot_count(), t.snapshot_bytes() / 1024);
+
+    // The lanes shown: player 2's when asked for or used.
+    std::vector<int> lanes;
+    std::vector<std::vector<Press>> presses;
+    for (size_t i = 0; i < kLanes.size(); ++i) {
+        std::vector<Press> p = t.presses(static_cast<int>(i));
+        if (kLanes[i].player == 1 && !tl_p2_ && p.empty()) continue;
+        lanes.push_back(static_cast<int>(i));
+        presses.push_back(std::move(p));
+    }
+
+    const float s = scale_;
+    const float label_w = 64 * s, ruler_h = 18 * s, phase_h = 16 * s, thumb_h = Timeline::kThumbH * s,
+                thumb_w = Timeline::kThumbW * s, lane_h = 15 * s;
+    const float px = tl_zoom_ * s;
+    const int frames = t.length() + static_cast<int>(hz * 20);  // and room to record into
+    const float content_w = label_w + frames * px;
+    const float y_off_lanes = ruler_h + phase_h + thumb_h + 6 * s;
+    const float content_h = y_off_lanes + lanes.size() * lane_h + 4 * s;
+
+    ImGui::BeginChild("lanes", ImVec2(0, 0), ImGuiChildFlags_Borders, ImGuiWindowFlags_HorizontalScrollbar);
+    const ImVec2 o = ImGui::GetCursorScreenPos();
+    ImGui::InvisibleButton("canvas", ImVec2(content_w, content_h),
+                           ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight);
+    const bool hovered = ImGui::IsItemHovered();
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    const ImVec2 clip_min = dl->GetClipRectMin(), clip_max = dl->GetClipRectMax();
+    const float left = clip_min.x + label_w;  // frames show right of the labels
+    auto fx = [&](int f) { return o.x + label_w + static_cast<float>(f) * px; };
+    auto frame_at = [&](float x) { return static_cast<int>(std::floor((x - o.x - label_w) / px)); };
+    const int first = std::max(0, frame_at(left)), last = std::min(frames, frame_at(clip_max.x) + 1);
+    const float y_phase = o.y + ruler_h, y_thumb = y_phase + phase_h, y_lanes = o.y + y_off_lanes;
+    const float bottom = o.y + content_h;
+    tl_lane0_ = ImVec2(fx(0), y_lanes);
+    tl_px_ = px;
+    tl_lane_h_ = lane_h;
+    const ImU32 text = ImGui::GetColorU32(ImGuiCol_Text), dim = ImGui::GetColorU32(ImGuiCol_TextDisabled);
+
+    // Ruler: a frame number every 56 pixels or more.
+    static const int kSteps[] = {1, 2, 5, 10, 20, 30, 60, 120, 300, 600, 1200, 3000, 6000, 12000, 30000, 60000};
+    int step = kSteps[std::size(kSteps) - 1];
+    for (int st : kSteps)
+        if (st * px >= 56 * s) {
+            step = st;
+            break;
+        }
+    for (int f = first / step * step; f <= last; f += step) {
+        const float x = fx(f);
+        dl->AddLine(ImVec2(x, o.y + ruler_h * 0.45f), ImVec2(x, o.y + ruler_h), dim);
+        dl->AddText(ImVec2(x + 3 * s, o.y), dim, std::to_string(f).c_str());
+    }
+    if (px >= 3 * s)
+        for (int f = first; f <= last; ++f) {
+            const float x = fx(f);
+            dl->AddLine(ImVec2(x, o.y + ruler_h * 0.8f), ImVec2(x, o.y + ruler_h), dim);
+        }
+
+    // Phases, from the controls.
+    const Phases ph = t.phases();
+    const int end = t.length();
+    auto band = [&](int a, int b, ImU32 colour, const char *name) {
+        if (a < 0 || b <= a) return;
+        const float x0 = std::max(fx(a), left), x1 = std::min(fx(b), clip_max.x);
+        if (x1 <= x0) return;
+        dl->AddRectFilled(ImVec2(x0, y_phase + 1), ImVec2(x1, y_phase + phase_h - 1), colour, 2 * s);
+        dl->PushClipRect(ImVec2(x0, y_phase), ImVec2(x1, y_phase + phase_h), true);
+        dl->AddText(ImVec2(x0 + 4 * s, y_phase + 1 * s), IM_COL32(255, 255, 255, 230), name);
+        dl->PopClipRect();
+    };
+    band(0, ph.credit >= 0 ? ph.credit : end, IM_COL32(70, 80, 150, 255), "attract mode, demo");
+    if (ph.credit >= 0) band(ph.credit, ph.playing >= 0 ? ph.playing : end, IM_COL32(160, 115, 30, 255), "credit");
+    if (ph.playing >= 0) band(ph.playing, end, IM_COL32(40, 125, 65, 255), "playing");
+
+    // Keyframes: a mark across the lanes, and its picture where there's room.
+    struct Thumb {
+        int frame;
+        float x;
+        const std::vector<u32> *px;
+    };
+    std::vector<Thumb> thumbs;
+    float room = -1e9f;
+    for (int k : keys) {
+        const float x = fx(k);
+        if (x < left - thumb_w || x > clip_max.x) continue;
+        dl->AddLine(ImVec2(x, y_thumb), ImVec2(x, bottom), IM_COL32(255, 255, 255, 40));
+        if (x >= room) {
+            thumbs.push_back({k, x, t.thumbnail(k)});
+            room = x + thumb_w + 3 * s;
+        }
+    }
+    if (!thumbs.empty()) {
+        constexpr int tw = Timeline::kThumbW, th = Timeline::kThumbH;
+        const int n = static_cast<int>(thumbs.size());
+        thumb_px_.assign(static_cast<size_t>(tw) * n * th, 0xff000000u);
+        for (int i = 0; i < n; ++i)
+            if (thumbs[static_cast<size_t>(i)].px)
+                for (int y = 0; y < th; ++y)
+                    std::memcpy(&thumb_px_[static_cast<size_t>(y) * tw * n + static_cast<size_t>(i) * tw],
+                                thumbs[static_cast<size_t>(i)].px->data() + static_cast<size_t>(y) * tw, tw * 4);
+        thumb_tex_.update(renderer_, tw * n, th, thumb_px_.data());
+        const ImGuiPlatformIO &pio = ImGui::GetPlatformIO();
+        if (pio.DrawCallback_SetSamplerNearest) dl->AddCallback(pio.DrawCallback_SetSamplerNearest, nullptr);
+        for (int i = 0; i < n; ++i) {
+            const Thumb &th_ = thumbs[static_cast<size_t>(i)];
+            const ImVec2 a(th_.x + 1, y_thumb + 2 * s), b(th_.x + 1 + thumb_w, y_thumb + 2 * s + thumb_h);
+            if (th_.px) {
+                dl->AddImage(thumb_tex_.id(), a, b, ImVec2(static_cast<float>(i) / n, 0),
+                             ImVec2(static_cast<float>(i + 1) / n, 1));
+            } else {  // not run through since it changed: going there draws it
+                dl->AddRectFilled(a, b, IM_COL32(40, 40, 48, 255));
+                dl->AddText(ImVec2(a.x + 4 * s, a.y + 4 * s), dim, "?");
+            }
+            dl->AddRect(a, b, th_.frame == shown ? IM_COL32(255, 220, 0, 255) : IM_COL32(255, 255, 255, 60));
+        }
+        if (pio.DrawCallback_SetSamplerLinear) dl->AddCallback(pio.DrawCallback_SetSamplerLinear, nullptr);
+    }
+
+    // Lanes.
+    const ImVec2 m = ImGui::GetIO().MousePos;
+    const int drag_by = tl_drag_ ? static_cast<int>(std::lround((m.x - tl_drag_x_) / px)) : 0;
+    for (size_t r = 0; r < lanes.size(); ++r) {
+        const float y = y_lanes + static_cast<float>(r) * lane_h;
+        if (r % 2) dl->AddRectFilled(ImVec2(left, y), ImVec2(clip_max.x, y + lane_h), IM_COL32(255, 255, 255, 8));
+        const Lane &lane = kLanes[static_cast<size_t>(lanes[r])];
+        const ImU32 colour = lane_colour(lane);
+        for (Press p : presses[r]) {
+            const bool dragged = tl_drag_ && p.lane == tl_press_.lane && p.start == tl_press_.start;
+            if (dragged && tl_drag_ == 1) p.start = std::max(0, p.start + drag_by);
+            if (dragged && tl_drag_ == 2) p.length = std::max(1, p.length + drag_by);
+            if (p.end() < first || p.start > last) continue;
+            const float x0 = fx(p.start), x1 = std::max(fx(p.end()), x0 + 2 * s);
+            dl->AddRectFilled(ImVec2(x0, y + 2 * s), ImVec2(x1, y + lane_h - 2 * s), dragged ? (colour & 0x80ffffffu) : colour,
+                              2 * s);
+            if (dragged) dl->AddRect(ImVec2(x0, y + 2 * s), ImVec2(x1, y + lane_h - 2 * s), IM_COL32(255, 255, 255, 255), 2 * s);
+        }
+    }
+
+    // Now: the frames left of the line have run.
+    const float now_x = fx(t.current());
+    dl->AddLine(ImVec2(now_x, o.y), ImVec2(now_x, bottom), IM_COL32(255, 70, 60, 255), 2 * s);
+    if (t.length() > 0) dl->AddLine(ImVec2(fx(end), y_phase), ImVec2(fx(end), bottom), IM_COL32(255, 255, 255, 90), 1);
+
+    // Labels, over the frames scrolled under them.
+    dl->AddRectFilled(clip_min, ImVec2(left, clip_max.y), IM_COL32(30, 30, 36, 255));
+    dl->AddText(ImVec2(clip_min.x + 4 * s, o.y), dim, "frame");
+    dl->AddText(ImVec2(clip_min.x + 4 * s, y_phase), dim, "phase");
+    dl->AddText(ImVec2(clip_min.x + 4 * s, y_thumb + 2 * s), dim, "keys");
+    for (size_t r = 0; r < lanes.size(); ++r)
+        dl->AddText(ImVec2(clip_min.x + 4 * s, y_lanes + static_cast<float>(r) * lane_h), text,
+                    kLanes[static_cast<size_t>(lanes[r])].name);
+
+    // The mouse.
+    const int mf = frame_at(m.x);
+    if (hovered && m.x >= left && mf >= 0) {
+        if (m.y < y_lanes) {
+            // Ruler, phases, pictures: go there.
+            const char *phase = ph.playing >= 0 && mf >= ph.playing ? "playing"
+                                : ph.credit >= 0 && mf >= ph.credit ? "credit"
+                                                                    : "attract mode";
+            const Thumb *thumb = nullptr;
+            for (const Thumb &th_ : thumbs)
+                if (m.y >= y_thumb && m.x >= th_.x && m.x < th_.x + thumb_w) thumb = &th_;
+            if (thumb) {
+                const std::string what = changes_at(t, thumb->frame);
+                ImGui::SetTooltip("keyframe %d (%s): %s\nclick to go there", thumb->frame,
+                                  frame_time(thumb->frame, hz).c_str(), what.c_str());
+                if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) go(thumb->frame + 1);
+            } else {
+                ImGui::SetTooltip("frame %d (%s), %s", mf, frame_time(mf, hz).c_str(), phase);
+                if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) tl_scrub_ = true;
+            }
+        } else if (!tl_drag_) {
+            const size_t r = static_cast<size_t>((m.y - y_lanes) / lane_h);
+            if (r < lanes.size()) {
+                const Press *hit = nullptr;
+                for (const Press &p : presses[r])
+                    if (m.x >= fx(p.start) && m.x < std::max(fx(p.end()), fx(p.start) + 2 * s) + 2 * s) hit = &p;
+                const Lane &lane = kLanes[static_cast<size_t>(lanes[r])];
+                if (hit) {
+                    const bool at_end = std::max(fx(hit->end()), fx(hit->start) + 2 * s) - m.x < 5 * s;
+                    ImGui::SetTooltip("%s held from frame %d for %d\ndrag: move%s; right-click: take away", lane.name,
+                                      hit->start, hit->length, at_end ? " the end" : "");
+                    if (at_end) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+                    if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+                        tl_drag_ = at_end ? 2 : 1;
+                        tl_press_ = *hit;
+                        tl_drag_x_ = m.x;
+                    } else if (ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
+                        t.remove(*hit);
+                    }
+                } else {
+                    ImGui::SetTooltip("frame %d: click to hold %s for %d frames", mf, lane.name, tl_new_length_);
+                    if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) t.set(lanes[r], mf, mf + tl_new_length_, true);
+                }
+            }
+        }
+    }
+    if (tl_scrub_) {
+        if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) go(std::clamp(mf + 1, 0, t.length()));
+        else tl_scrub_ = false;
+    }
+    if (tl_drag_ && !ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+        if (drag_by != 0) {
+            if (tl_drag_ == 1) {
+                t.move(tl_press_, std::max(0, tl_press_.start + drag_by));
+            } else {
+                const int to = std::max(tl_press_.start + 1, tl_press_.end() + drag_by);
+                if (to > tl_press_.end()) t.set(tl_press_.lane, tl_press_.end(), to, true);
+                else t.set(tl_press_.lane, to, tl_press_.end(), false);
+            }
+        }
+        tl_drag_ = 0;
+    }
+    // Ctrl + wheel: zoom about the mouse.
+    if (hovered && ImGui::GetIO().KeyCtrl && ImGui::GetIO().MouseWheel != 0) {
+        ImGui::SetItemKeyOwner(ImGuiKey_MouseWheelY);
+        const float at = (m.x - o.x - label_w) / px;
+        tl_zoom_ = std::clamp(tl_zoom_ * std::pow(1.25f, ImGui::GetIO().MouseWheel), 0.1f, 16.0f);
+        ImGui::SetScrollX(at * tl_zoom_ * s - (m.x - left));
+    } else if ((!paused_ || tl_show_now_) && !tl_drag_ && !tl_scrub_ && (now_x > clip_max.x - 8 * s || now_x < left)) {
+        // Playing, or gone somewhere: the line in view.
+        ImGui::SetScrollX(std::max(0.0f, t.current() * px - (clip_max.x - left) * 0.2f));
+    }
+    tl_show_now_ = false;
+    ImGui::EndChild();
+    ImGui::End();
+}
+
 void App::ask_path(PathAction action, const std::string &title, fs::path suggestion) {
     path_action_ = action;
     path_title_ = title;
@@ -1173,9 +1603,15 @@ void App::path_popup() {
         } else {
             static const SDL_DialogFileFilter kPatch[] = {{"TAD reComp patch", "tadpatch"}};
             static const SDL_DialogFileFilter kPng[] = {{"PNG picture", "png"}};
-            const SDL_DialogFileFilter *filters = path_action_ == PathAction::SavePatch ? kPatch : kPng;
-            if (path_action_ == PathAction::ImportPng) SDL_ShowOpenFileDialog(callback, this, window_, filters, 1, where.c_str(), false);
-            else SDL_ShowSaveFileDialog(callback, this, window_, filters, 1, where.c_str());
+            static const SDL_DialogFileFilter kTimeline[] = {{"TAD reComp timeline", "tadtimeline"}};
+            const SDL_DialogFileFilter *filters = path_action_ == PathAction::SavePatch ? kPatch
+                                                  : path_action_ == PathAction::SaveTimeline || path_action_ == PathAction::LoadTimeline
+                                                      ? kTimeline
+                                                      : kPng;
+            if (path_action_ == PathAction::ImportPng || path_action_ == PathAction::LoadTimeline)
+                SDL_ShowOpenFileDialog(callback, this, window_, filters, 1, where.c_str(), false);
+            else
+                SDL_ShowSaveFileDialog(callback, this, window_, filters, 1, where.c_str());
         }
     }
     ImGui::SameLine();
@@ -1267,6 +1703,18 @@ void App::do_path(PathAction action, const fs::path &path) {
         message("read " + path.string());
         break;
     }
+    case PathAction::SaveTimeline:
+        if (timeline_.save(path, error)) {
+            timeline_path_ = path;
+            message("saved " + path.string() + " (" + std::to_string(timeline_.length()) + " frames)");
+        } else {
+            message("not saved: " + error);
+        }
+        break;
+    case PathAction::LoadTimeline:
+        if (load_timeline(path, timeline_.current())) message("loaded " + path.string() + " (" + std::to_string(timeline_.length()) + " frames)");
+        else message("not loaded: " + path.string());
+        break;
     case PathAction::None: break;
     }
 }
@@ -1279,6 +1727,8 @@ int main(int argc, char **argv) {
     int frames = 0;
     fs::path screenshot;
     std::string open;
+    fs::path timeline;
+    int at = 1;
     bool self_test = false;
     std::vector<char *> args{argv[0]};
     for (int i = 1; i < argc; ++i) {
@@ -1286,6 +1736,8 @@ int main(int argc, char **argv) {
         if (a == "--ui-frames" && i + 1 < argc) frames = std::max(1, std::atoi(argv[++i]));
         else if (a == "--ui-screenshot" && i + 1 < argc) screenshot = argv[++i];
         else if (a == "--open" && i + 1 < argc) open = argv[++i];
+        else if (a == "--timeline" && i + 1 < argc) timeline = argv[++i];
+        else if (a == "--at" && i + 1 < argc) at = std::atoi(argv[++i]);
         else if (a == "--ui-test") self_test = true;
         else args.push_back(argv[i]);
     }
@@ -1299,6 +1751,8 @@ int main(int argc, char **argv) {
         std::printf("tadedit: plays a game and edits its graphics while it runs.\n%s"
                     "  --open B:CODE[:WxH[c]] open tiles from the start: bank number, code in hex;\n"
                     "                       c: the block's tiles go down columns\n"
+                    "  --timeline FILE      load a timeline (.tadtimeline) and stop at its start\n"
+                    "  --at N               ... or at frame N of it\n"
                     "  --ui-frames N        run N frames and quit (tests)\n"
                     "  --ui-screenshot FILE then write the window as PNG\n",
                     usage(argv[0], false).c_str());
@@ -1328,6 +1782,7 @@ int main(int argc, char **argv) {
         return 1;
     }
     if (!open.empty() && !app.open_at_start(open)) std::fprintf(stderr, "--open %s: no such tiles\n", open.c_str());
+    if (!timeline.empty() && !app.load_timeline(timeline, at)) return 1;
     if (self_test) app.self_test();
     app.run(frames, screenshot);
     return 0;

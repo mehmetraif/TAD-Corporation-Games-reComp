@@ -69,6 +69,13 @@ public:
     void cut(int f);
     // Drops every snapshot (the DIP switches changed, say).
     void invalidate() { invalidate_from(0); }
+    // Runs the frame on screen again, for a picture drawn differently (the
+    // editor hid a layer).
+    void redraw() {
+        if (current_ == 0) return;
+        stale_ = true;
+        seek(current_);
+    }
 
     // Holds (or lets go of) a lane's control over frames [from, to).
     void set(int lane, int from, int to, bool on);
