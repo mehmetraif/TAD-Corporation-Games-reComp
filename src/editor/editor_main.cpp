@@ -1227,15 +1227,24 @@ void App::dock_space() {
 }
 
 void App::shortcuts() {
-    const ImGuiIO &io = ImGui::GetIO();
+    ImGuiIO &io = ImGui::GetIO();
+    // While the game has the keys, the arrows, Space and Alt are its
+    // controls, not the UI's: no moving between buttons, pressing one or
+    // going to the menus with them.
+    if (game_focus_) io.ConfigFlags &= ~ImGuiConfigFlags_NavEnableKeyboard;
+    else io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
     if (io.WantTextInput) return;
-    if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_Z)) doc_.undo();
-    if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_Y) ||
-        ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_Z))
-        doc_.redo();
+    // Left Ctrl and Z both fire: no undo or redo while the game has the keys.
+    if (!game_focus_) {
+        if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_Z)) doc_.undo();
+        if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_Y) ||
+            ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_Z))
+            doc_.redo();
+    }
     if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_S)) do_path(PathAction::SavePatch, patch_path_);
     if (ImGui::IsKeyPressed(ImGuiKey_F3)) timeline_.seek(0);
-    if (ImGui::IsKeyPressed(ImGuiKey_F5)) paused_ = !paused_;
+    // P as in tadrecomp, for keyboards whose F keys need Fn.
+    if (ImGui::IsKeyPressed(ImGuiKey_F5) || (game_focus_ && ImGui::IsKeyPressed(ImGuiKey_P, false))) paused_ = !paused_;
     if (ImGui::IsKeyPressed(ImGuiKey_F6)) {
         paused_ = true;
         step_ = true;
@@ -1282,7 +1291,7 @@ void App::menu_bar() {
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("Game")) {
-        ImGui::MenuItem("Pause", "F5", &paused_);
+        ImGui::MenuItem("Pause", "F5, P", &paused_);
         if (ImGui::MenuItem("Step a frame", "F6")) {
             paused_ = true;
             step_ = true;
@@ -1357,7 +1366,14 @@ void App::game_window() {
     ImGui::SameLine();
     ImGui::Checkbox("Sprite boxes", &sprite_boxes_);
     ImGui::SameLine();
-    ImGui::TextDisabled(game_focus_ ? "keys go to the game" : "click here to play");
+    // Played back, the keys come in where nothing more was played; until
+    // then, say so (it looks as if the keys did nothing).
+    if (game_focus_ && timeline_.played_from(timeline_.current())) {
+        ImGui::TextColored(ImVec4(1.0f, 0.7f, 0.3f, 1.0f), "playing the timeline back: keys come in at its end");
+        ImGui::SetItemTooltip("Or Timeline > Record from here, to play from this frame on.");
+    } else {
+        ImGui::TextDisabled(game_focus_ ? "keys go to the game" : "click here to play");
+    }
     // The layers drawn; right-click one to see it alone (again: all).
     if (!layers_.empty()) {
         ImGui::TextDisabled("Layers");

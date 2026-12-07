@@ -58,7 +58,7 @@ games' own graphics. `scripts/editor-screenshots.sh` takes them again.
 
 | Window | |
 |--------|--|
-| Game | The game, running. Click it to give it the keyboard (the same keys as `tadrecomp`). With *Sprite boxes*, each sprite on screen is outlined. Click a sprite to open its tiles in the editor; Ctrl+click adds it to the sprite group (see PNG in and out). *Layers* hides layers of the picture; right-click one to see it alone. On Blood Bros., *Hit boxes* and *Scene layout* (see below). F5 pauses, F6 steps a frame, F3 goes back to reset. |
+| Game | The game, running. Click it to give it the keyboard (the same keys as `tadrecomp`). With *Sprite boxes*, each sprite on screen is outlined. Click a sprite to open its tiles in the editor; Ctrl+click adds it to the sprite group (see PNG in and out). *Layers* hides layers of the picture; right-click one to see it alone. On Blood Bros., *Hit boxes* and *Scene layout* (see below). F5 (or P, while the game has the keys) pauses, F6 steps a frame, F3 goes back to reset. While the game has the keys, the arrows, Space and Alt are its controls only, and Ctrl+Z (Left Ctrl and Z both fire) doesn't undo. |
 | Tiles | Every tile of a bank (text, background, foreground, sprites; each board has its own), in the colour you choose. Click a tile to open it. *W* and *H* open a block of several tiles as one picture. *Down columns* numbers the block's tiles down each column, as Blood Bros.' sprites do. *Sheet PNG out* and *in* take the whole bank as one picture. |
 | Editor | The open tiles as one picture. Pencil, fill and picker tools: the left button uses one pen and the right button the other; X swaps them. It also has flip, copy/paste and clear, and PNG out and in. |
 | Palette | The palette as the game has it at this moment. Click a colour of the bank you're on to draw in it. *Save* and *Load* write it out and read it back into the ROMs (see Colours). |
@@ -86,7 +86,9 @@ an edit runs the frame on screen again.
 
 The game always runs on the timeline. At its end, what you play is
 recorded; before its end, the game plays the timeline back, and the keys
-do nothing. Going to a frame loads a save state from before it and runs
+do nothing (the Game window says so), unless nothing more was played to
+its end: after F3 with no coin or button on the timeline, say, the first
+key pressed records from there. Going to a frame loads a save state from before it and runs
 the frames in between with their inputs, so the game comes out the same
 every time. The timeline keeps those states every 60 frames; they are
 only there to go back quickly, not keyframes, and the timeline doesn't

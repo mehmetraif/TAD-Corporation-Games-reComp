@@ -144,6 +144,21 @@ int main(int argc, char **argv) {
     t.advance(Inputs{});
     expect(t.length() == 251, "playing on adds to it");
 
+    // Played back, a control held doesn't change what was played...
+    t.set(fire, 244, t.length(), false);  // fire, held from 210 (above), ends at 244
+    Inputs fire_held;
+    fire_held.player[0] = kButton1;
+    t.seek(240);
+    t.advance(fire_held);
+    expect(t.length() == 251 && t.played_from(241), "a control held where more was played is ignored");
+    // ...but where nothing was played to the end, it takes over from there.
+    t.seek(245);
+    expect(!t.played_from(245), "nothing played after 244");
+    t.advance(fire_held);
+    expect(t.length() == 246 && t.current() == 246 && editor::held(t.inputs(245), editor::kLanes[static_cast<size_t>(fire)]),
+           "a control held where nothing more was played records from there");
+    expect(picture(game) == truth(check, t, 246), "the game goes on with it");
+
     std::printf("%s: %d frames, %zu snapshots (%zu KiB): %s\n", roms.string().c_str(), frames, t.snapshot_count(),
                 t.snapshot_bytes() / 1024, failures ? "FAILED" : "ok");
     return failures ? 1 : 0;

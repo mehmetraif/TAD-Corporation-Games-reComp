@@ -115,7 +115,14 @@ const std::vector<u32> *Timeline::section_picture(int start) const {
     return it == section_pictures_.end() ? nullptr : &it->second;
 }
 
+bool Timeline::played_from(int f) const {
+    for (int i = std::max(f, 0); i < length(); ++i)
+        if (any(inputs_[static_cast<size_t>(i)])) return true;
+    return false;
+}
+
 void Timeline::advance(const Inputs &live) {
+    if (current_ < length() && any(live) && !played_from(current_)) cut(current_);
     if (current_ >= length()) {
         // Past the end: what is played becomes the timeline.
         inputs_.resize(static_cast<size_t>(current_));

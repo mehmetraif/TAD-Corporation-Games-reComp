@@ -80,8 +80,12 @@ public:
     Inputs inputs(int f) const;
 
     // Runs the next frame. On the timeline, with its inputs; at its end,
-    // with `live`, which then become the timeline's.
+    // with `live`, which then become the timeline's. Where nothing is played
+    // from here to its end (after a reset, say), a control held in `live`
+    // cuts it here: what is played from then on is recorded.
     void advance(const Inputs &live);
+    // Whether a control is held on any frame from `f` to the end.
+    bool played_from(int f) const;
     // Goes to `f` frames since reset.
     void seek(int f);
     // Throws away the inputs from `f` on: the game goes on from there with
