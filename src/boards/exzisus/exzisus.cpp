@@ -317,6 +317,16 @@ std::vector<u32> Board::palette() const {
     return {video_.palette().begin(), video_.palette().end()};
 }
 
+PaletteSource Board::palette_source() const {
+    PaletteSource s;
+    s.kind = PaletteSource::Kind::Proms;
+    s.region = "proms";
+    s.green = 0x400;
+    s.blue = 0x800;
+    for (int i = 0; i < 16; ++i) s.levels[i] = Video::prom_level(static_cast<u8>(i));
+    return s;
+}
+
 void Board::graphics_changed() { video_.decode(set_->region("bg0"), set_->region("bg1"), set_->region("proms")); }
 
 std::vector<TileLayer> Board::tile_layers() const {

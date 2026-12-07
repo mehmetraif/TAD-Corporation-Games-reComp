@@ -17,6 +17,7 @@
 #include <cstring>
 #include <deque>
 #include <fstream>
+#include <iterator>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -26,6 +27,7 @@
 
 #include "boards/games.h"
 #include "editor/document.h"
+#include "editor/picture.h"
 #include "editor/scene_trace.h"
 #include "editor/timeline.h"
 #include "frontend/controls.h"
@@ -125,7 +127,22 @@ const SceneMap *scene_map(const std::vector<SceneInfo> &scenes, int scene, int l
     return own(o);
 }
 
-enum class PathAction { None, SavePatch, ExportRoms, SaveRomZip, ExportPng, ImportPng, SaveTimeline, LoadTimeline };
+enum class PathAction {
+    None,
+    SavePatch,
+    ExportRoms,
+    SaveRomZip,
+    ExportPng,
+    ImportPng,
+    ExportSheet,
+    ImportSheet,
+    ExportSprites,
+    ImportSprites,
+    ExportPalette,
+    ImportPalette,
+    SaveTimeline,
+    LoadTimeline
+};
 
 // What changes at frame f of a timeline: "coin1 down, p1_b1 up".
 std::string changes_at(const Timeline &t, int f) {
@@ -207,6 +224,18 @@ private:
     bool scene_frames(int scene, int *from, int *to) const;
     void trace_scene(int scene);
     void frame_preview(u32 frame, u32 attr, float zoom);
+    // PNG out and in of sprites put together: `sprites` are kept for the
+    // path asked for; `name` suggests the file.
+    void sprites_png_buttons(const std::vector<SpriteInfo> &sprites, const std::string &name);
+    // Clicking a sprite: open it, or (`add`, Ctrl held) add it to the group
+    // or take it out.
+    void pick_sprite(const SpriteInfo &s, bool add);
+    bool in_group(int index) const;
+    // The pen colours the editor shows (Grey too), for pictures.
+    PenColour pens() const;
+    bool read_picture(const fs::path &path, Picture &picture);
+    void write_picture(const fs::path &path, const Picture &picture);
+    void report_put(const fs::path &path, const PutResult &r);
     void path_popup();
     void mod_popup();
     void quit_popup();
@@ -271,6 +300,8 @@ private:
     bool sprite_boxes_ = true;
     int hot_sprite_ = -1;  // SpriteInfo::index of the open sprite
     std::vector<SpriteInfo> sprites_;
+    std::vector<SpriteInfo> sprite_group_;    // picked with Ctrl+click, as they were then
+    std::vector<SpriteInfo> picture_sprites_;  // for the PNG out or in asked for
     std::vector<u32> palette_;
     std::vector<std::string> layers_;  // the board's, back to front
     u32 hidden_layers_ = 0;            // bit n: layers_[n] not drawn
@@ -568,6 +599,77 @@ std::string App::block_name() const {
     std::snprintf(buf, sizeof buf, "%s-%s-%05x", session_.set.def->name,
                   doc_.banks()[static_cast<size_t>(block_.bank)].region.c_str(), block_.tiles.front());
     return buf;
+}
+
+PenColour App::pens() const {
+    return [this](const GfxBank &bank, u32 colour, int pen) { return pen_colour(bank, colour, pen); };
+}
+
+bool App::read_picture(const fs::path &path, Picture &picture) {
+    std::string error;
+    if (read_png(path, picture.w, picture.h, picture.px, error)) return true;
+    message("not read: " + error);
+    return false;
+}
+
+void App::write_picture(const fs::path &path, const Picture &picture) {
+    if (write_png(path, picture.w, picture.h, picture.px.data(), true))
+        message("written " + path.string() + " (" + std::to_string(picture.w) + "x" + std::to_string(picture.h) + ")");
+    else
+        message("couldn't write " + path.string());
+}
+
+void App::report_put(const fs::path &path, const PutResult &r) {
+    std::string text = "read " + path.string() + ": ";
+    text += r.pixels ? std::to_string(r.pixels) + " pixels changed in " + std::to_string(r.tiles) + (r.tiles == 1 ? " tile" : " tiles")
+                     : "nothing changed";
+    if (r.outside) text += "; " + std::to_string(r.outside) + " pixels off the tiles left out";
+    if (r.clashes) text += "; " + std::to_string(r.clashes) + " pixels of a tile shown twice disagreed (the first kept)";
+    message(text);
+}
+
+void App::sprites_png_buttons(const std::vector<SpriteInfo> &sprites, const std::string &name) {
+    ImGui::BeginDisabled(sprites.empty());
+    if (ImGui::Button("PNG out...")) {
+        picture_sprites_ = sprites;
+        ask_path(PathAction::ExportSprites, "Write the sprites as one PNG, put together as the game draws them",
+                 work_dir() / (name + ".png"));
+    }
+    ImGui::SetItemTooltip("Transparent pixels get alpha 0");
+    ImGui::SameLine();
+    if (ImGui::Button("PNG in...")) {
+        picture_sprites_ = sprites;
+        ask_path(PathAction::ImportSprites, "Read a PNG of the same size back into the sprites' tiles",
+                 work_dir() / (name + ".png"));
+    }
+    ImGui::SetItemTooltip("Each pixel goes to the sprite that shows it, as the nearest pen of its colour");
+    ImGui::EndDisabled();
+}
+
+bool App::in_group(int index) const {
+    return std::any_of(sprite_group_.begin(), sprite_group_.end(), [&](const SpriteInfo &g) { return g.index == index; });
+}
+
+void App::pick_sprite(const SpriteInfo &s, bool add) {
+    if (add) {
+        const auto it = std::find_if(sprite_group_.begin(), sprite_group_.end(),
+                                     [&](const SpriteInfo &g) { return g.index == s.index; });
+        if (it != sprite_group_.end()) {
+            sprite_group_.erase(it);
+        } else {
+            sprite_group_.push_back(s);
+            // The board's order: the first is drawn on top.
+            std::sort(sprite_group_.begin(), sprite_group_.end(),
+                      [](const SpriteInfo &a, const SpriteInfo &b) { return a.index < b.index; });
+        }
+        return;
+    }
+    sprite_group_ = {s};
+    bank_ = s.bank;
+    colour_ = s.colour % std::max(1u, doc_.banks()[static_cast<size_t>(s.bank)].colours);
+    hot_sprite_ = s.index;
+    open_block({s.bank, s.w, s.h, s.tiles, colour_});
+    if (!s.tiles.empty()) scroll_to_ = s.tiles.front();
 }
 
 bool App::open_at_start(const std::string &what) {
@@ -1227,11 +1329,12 @@ void App::game_window() {
     const ImVec2 mouse = ImGui::GetIO().MousePos;
     const SpriteInfo *hovered = nullptr;
     for (const SpriteInfo &s : sprites_) {
-        const bool hot = s.index == hot_sprite_;
-        if (!sprite_boxes_ && !hot) continue;
+        const bool hot = s.index == hot_sprite_, grouped = in_group(s.index);
+        if (!sprite_boxes_ && !hot && !grouped) continue;
         const ImVec2 a(origin.x + s.x * sx, origin.y + s.y * sy);
         const ImVec2 b(a.x + s.w * doc_.tile_w(s.bank) * sx, a.y + s.h * doc_.tile_h(s.bank) * sy);
-        dl->AddRect(a, b, hot ? IM_COL32(255, 220, 0, 255) : IM_COL32(255, 64, 160, 200), 0, 0, hot ? 2.0f : 1.0f);
+        const ImU32 c = hot ? IM_COL32(255, 220, 0, 255) : grouped ? IM_COL32(60, 220, 255, 230) : IM_COL32(255, 64, 160, 200);
+        dl->AddRect(a, b, c, 0, 0, hot || grouped ? 2.0f : 1.0f);
     }
     if (hit_boxes_ && !scenes.empty()) {
         for (const LiveObject &o : doc_.inspect().live_objects()) {
@@ -1267,16 +1370,10 @@ void App::game_window() {
         }
     }
     if (hovered) {
-        ImGui::SetTooltip("sprite %d: %dx%d tiles from %05x, colour %u, at %d,%d\nclick to edit it", hovered->index,
-                          hovered->w, hovered->h, hovered->tiles.empty() ? 0 : hovered->tiles.front(), hovered->colour,
-                          hovered->x, hovered->y);
-        if (ImGui::IsItemClicked(ImGuiMouseButton_Left)) {
-            bank_ = hovered->bank;
-            colour_ = hovered->colour % std::max(1u, doc_.banks()[static_cast<size_t>(hovered->bank)].colours);
-            hot_sprite_ = hovered->index;
-            open_block({hovered->bank, hovered->w, hovered->h, hovered->tiles, colour_});
-            if (!hovered->tiles.empty()) scroll_to_ = hovered->tiles.front();
-        }
+        ImGui::SetTooltip("sprite %d: %dx%d tiles from %05x, colour %u, at %d,%d\nclick to edit it, Ctrl+click to group it",
+                          hovered->index, hovered->w, hovered->h, hovered->tiles.empty() ? 0 : hovered->tiles.front(),
+                          hovered->colour, hovered->x, hovered->y);
+        if (ImGui::IsItemClicked(ImGuiMouseButton_Left)) pick_sprite(*hovered, ImGui::GetIO().KeyCtrl);
     }
     ImGui::End();
 }
@@ -1328,6 +1425,20 @@ void App::tiles_window() {
     if (ImGui::InputScalar("Go to", ImGuiDataType_U32, &goto_code_, nullptr, nullptr, "%05X",
                            ImGuiInputTextFlags_CharsHexadecimal | ImGuiInputTextFlags_EnterReturnsTrue))
         select_tile(bank_, std::min(goto_code_, bank.count ? bank.count - 1 : 0), colour_);
+    ImGui::SameLine();
+    {
+        char name[96];
+        std::snprintf(name, sizeof name, "%s-%s-sheet-c%u.png", session_.set.def->name, bank.region.c_str(), colour_);
+        if (ImGui::Button("Sheet PNG out..."))
+            ask_path(PathAction::ExportSheet, "Write every tile of " + bank.name + " as one PNG, in colour " +
+                     std::to_string(colour_) + ", " + std::to_string(columns_) + " a row", work_dir() / name);
+        ImGui::SetItemTooltip("The whole bank as one picture, as the sheet shows it (Colour, Per row)");
+        ImGui::SameLine();
+        if (ImGui::Button("Sheet PNG in..."))
+            ask_path(PathAction::ImportSheet, "Read a sheet of " + bank.name + " back (the same Colour and Per row as written)",
+                     work_dir() / name);
+        ImGui::SetItemTooltip("Colours go to the nearest pen of the colour; only tiles that change are written");
+    }
 
     const int tw = bank.layout.width, th = bank.layout.height, z = sheet_zoom_;
     const int rows = static_cast<int>((bank.count + static_cast<u32>(columns_) - 1) / static_cast<u32>(columns_));
@@ -1593,6 +1704,23 @@ void App::palette_window() {
         return;
     }
     ImGui::TextDisabled("As the game has it now; click a colour of the open bank to use it");
+    {
+        const std::string stem = std::string(session_.set.def->name) + "-palette";
+        if (ImGui::Button("Save..."))
+            ask_path(PathAction::ExportPalette, "Write the palette as it is now: a .png of 16 squares a row, or a .gpl",
+                     work_dir() / (stem + ".png"));
+        ImGui::SetItemTooltip("A .gpl is a GIMP palette (GIMP, Aseprite, Krita)");
+        ImGui::SameLine();
+        const bool can = doc_.inspect().palette_source().kind != PaletteSource::Kind::None;
+        ImGui::BeginDisabled(!can);
+        if (ImGui::Button("Load..."))
+            ask_path(PathAction::ImportPalette,
+                     "Read a palette (.png or .gpl) into the ROMs, at the frame it was saved at", work_dir() / (stem + ".png"));
+        ImGui::EndDisabled();
+        ImGui::SetItemTooltip("%s", can ? "Colours that differ from the palette now are written where the ROMs keep them; "
+                                          "load it at the frame you saved it at (the palette changes with the scene)"
+                                        : "This board's palette can't be changed in its ROMs");
+    }
     const GfxBank &bank = doc_.banks()[static_cast<size_t>(bank_)];
     const u32 per = 1u << bank.layout.planes;
     ImGui::BeginChild("pens", ImVec2(0, 0), ImGuiChildFlags_None);
@@ -1764,7 +1892,41 @@ void App::sprites_window() {
         ImGui::End();
         return;
     }
-    ImGui::TextDisabled("%zu on screen; click one to edit its tiles", sprites_.size());
+    ImGui::TextDisabled("%zu on screen; click one to edit its tiles, Ctrl+click to group several", sprites_.size());
+    ImGui::AlignTextToFramePadding();
+    ImGui::Text("Group: %zu", sprite_group_.size());
+    ImGui::SameLine();
+    ImGui::BeginDisabled(sprite_group_.empty());
+    if (ImGui::Button("Add touching")) {
+        auto touch = [&](const SpriteInfo &a, const SpriteInfo &b) {
+            const int aw = a.w * doc_.tile_w(a.bank), ah = a.h * doc_.tile_h(a.bank);
+            const int bw = b.w * doc_.tile_w(b.bank), bh = b.h * doc_.tile_h(b.bank);
+            return a.x <= b.x + bw && b.x <= a.x + aw && a.y <= b.y + bh && b.y <= a.y + ah;
+        };
+        for (bool grew = true; grew;) {
+            grew = false;
+            for (const SpriteInfo &s : sprites_)
+                if (!in_group(s.index) && std::any_of(sprite_group_.begin(), sprite_group_.end(),
+                                                      [&](const SpriteInfo &g) { return touch(g, s); })) {
+                    sprite_group_.push_back(s);
+                    grew = true;
+                }
+        }
+        std::sort(sprite_group_.begin(), sprite_group_.end(),
+                  [](const SpriteInfo &a, const SpriteInfo &b) { return a.index < b.index; });
+    }
+    ImGui::SetItemTooltip("Adds the sprites on screen that touch the group's, and those touching them: "
+                          "a character made of several sprites");
+    ImGui::SameLine();
+    if (ImGui::Button("Clear")) sprite_group_.clear();
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    {
+        char name[64];
+        std::snprintf(name, sizeof name, "%s-sprites-%05x", session_.set.def->name,
+                      sprite_group_.empty() || sprite_group_.front().tiles.empty() ? 0 : sprite_group_.front().tiles.front());
+        sprites_png_buttons(sprite_group_, name);
+    }
     if (ImGui::BeginTable("list", 5, ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_BordersInnerV)) {
         ImGui::TableSetupScrollFreeze(0, 1);
         ImGui::TableSetupColumn("#");
@@ -1782,13 +1944,8 @@ void App::sprites_window() {
                 ImGui::TableNextColumn();
                 char label[16];
                 std::snprintf(label, sizeof label, "%d", s.index);
-                if (ImGui::Selectable(label, s.index == hot_sprite_, ImGuiSelectableFlags_SpanAllColumns)) {
-                    bank_ = s.bank;
-                    colour_ = s.colour % std::max(1u, doc_.banks()[static_cast<size_t>(s.bank)].colours);
-                    hot_sprite_ = s.index;
-                    open_block({s.bank, s.w, s.h, s.tiles, colour_});
-                    if (!s.tiles.empty()) scroll_to_ = s.tiles.front();
-                }
+                if (ImGui::Selectable(label, s.index == hot_sprite_ || in_group(s.index), ImGuiSelectableFlags_SpanAllColumns))
+                    pick_sprite(s, ImGui::GetIO().KeyCtrl);
                 ImGui::TableNextColumn();
                 ImGui::Text("%d,%d", s.x, s.y);
                 ImGui::TableNextColumn();
@@ -2890,7 +3047,12 @@ void App::enemy_window() {
     if (attr_w) attr = attr_w->size == 2 ? attr_w->value : attr_w->value << 8;
     if (colour && (!attr_w || attr_w->size == 1)) attr |= colour->value;
     ImGui::BeginGroup();
-    if (frame) frame_preview(frame->value, attr, 2.0f);
+    if (frame) {
+        frame_preview(frame->value, attr, 2.0f);
+        char name[64];
+        std::snprintf(name, sizeof name, "%s-frame-%04x", session_.set.def->name, frame->value);
+        sprites_png_buttons(doc_.inspect().frame_sprites(frame->value, attr), name);
+    }
     ImGui::EndGroup();
     ImGui::SameLine();
     ImGui::BeginGroup();
@@ -3103,12 +3265,15 @@ void App::path_popup() {
             static const SDL_DialogFileFilter kPng[] = {{"PNG picture", "png"}};
             static const SDL_DialogFileFilter kTimeline[] = {{"TAD reComp timeline", "tadtimeline"}};
             static const SDL_DialogFileFilter kZip[] = {{"Zip archive", "zip"}};
-            const SDL_DialogFileFilter *filters = path_action_ == PathAction::SavePatch ? kPatch
-                                                  : path_action_ == PathAction::SaveRomZip ? kZip
-                                                  : path_action_ == PathAction::SaveTimeline || path_action_ == PathAction::LoadTimeline
-                                                      ? kTimeline
-                                                      : kPng;
-            if (path_action_ == PathAction::ImportPng || path_action_ == PathAction::LoadTimeline)
+            static const SDL_DialogFileFilter kPalette[] = {{"PNG picture or GIMP palette", "png;gpl"}};
+            const PathAction a = path_action_;
+            const SDL_DialogFileFilter *filters = a == PathAction::SavePatch                                    ? kPatch
+                                                  : a == PathAction::SaveRomZip                                 ? kZip
+                                                  : a == PathAction::SaveTimeline || a == PathAction::LoadTimeline ? kTimeline
+                                                  : a == PathAction::ExportPalette || a == PathAction::ImportPalette ? kPalette
+                                                                                                                   : kPng;
+            if (a == PathAction::ImportPng || a == PathAction::ImportSheet || a == PathAction::ImportSprites ||
+                a == PathAction::ImportPalette || a == PathAction::LoadTimeline)
                 SDL_ShowOpenFileDialog(callback, this, window_, filters, 1, where.c_str(), false);
             else
                 SDL_ShowSaveFileDialog(callback, this, window_, filters, 1, where.c_str());
@@ -3158,58 +3323,95 @@ void App::do_path(PathAction action, const fs::path &path) {
         else if (doc_.save_rom_zip(path, error)) message("written " + path.string() + "; play it with --roms " + path.string());
         else message("not written: " + error);
         break;
-    case PathAction::ExportPng: {
-        if (block_.tiles.empty()) break;
-        const GfxBank &bank = doc_.banks()[static_cast<size_t>(block_.bank)];
-        const std::vector<u8> pens = doc_.read_block(block_);
-        std::vector<u32> px(pens.size());
-        for (size_t i = 0; i < pens.size(); ++i)
-            px[i] = pens[i] == bank.transparent ? 0u : pen_colour(bank, block_.colour, pens[i]);
-        if (write_png(path, block_.w * bank.layout.width, block_.h * bank.layout.height, px.data(), true))
-            message("written " + path.string());
-        else
-            message("couldn't write " + path.string());
+    case PathAction::ExportPng:
+        if (!block_.tiles.empty()) write_picture(path, block_picture(doc_, block_, pens()));
+        break;
+    case PathAction::ImportPng: {
+        Picture picture;
+        PutResult r;
+        if (block_.tiles.empty() || !read_picture(path, picture)) break;
+        if (put_block_picture(doc_, block_, picture, pens(), r, error)) report_put(path, r);
+        else message("not read: " + error);
         break;
     }
-    case PathAction::ImportPng: {
-        if (block_.tiles.empty()) break;
-        const GfxBank &bank = doc_.banks()[static_cast<size_t>(block_.bank)];
-        const int bw = block_.w * bank.layout.width, bh = block_.h * bank.layout.height;
-        int w = 0, h = 0;
-        std::vector<u32> px;
-        if (!read_png(path, w, h, px, error)) {
-            message(error);
+    case PathAction::ExportSheet: {
+        const GfxBank &bank = doc_.banks()[static_cast<size_t>(bank_)];
+        write_picture(path, sheet_picture(doc_, bank_, 0, bank.count, columns_, colour_, pens()));
+        break;
+    }
+    case PathAction::ImportSheet: {
+        const GfxBank &bank = doc_.banks()[static_cast<size_t>(bank_)];
+        Picture picture;
+        PutResult r;
+        if (!read_picture(path, picture)) break;
+        if (put_sheet_picture(doc_, bank_, 0, bank.count, columns_, colour_, picture, pens(), r, error)) report_put(path, r);
+        else message("not read: " + error + " (" + bank.name + ", " + std::to_string(columns_) + " tiles a row)");
+        break;
+    }
+    case PathAction::ExportSprites: {
+        const SpritesPicture p = sprites_picture(doc_, picture_sprites_, pens());
+        if (p.picture.px.empty()) message("nothing to write");
+        else write_picture(path, p.picture);
+        break;
+    }
+    case PathAction::ImportSprites: {
+        Picture picture;
+        PutResult r;
+        if (!read_picture(path, picture)) break;
+        if (put_sprites_picture(doc_, picture_sprites_, picture, pens(), r, error)) report_put(path, r);
+        else message("not read: " + error);
+        break;
+    }
+    case PathAction::ExportPalette: {
+        const std::vector<u32> pal = doc_.inspect().palette();
+        if (path.extension() == ".gpl") {
+            std::ofstream out(path, std::ios::binary);
+            out << palette_gpl(pal, std::string(session_.set.def->name) + " palette");
+            message(out ? "written " + path.string() : "couldn't write " + path.string());
+        } else {
+            write_picture(path, palette_picture(pal, 8));
+        }
+        break;
+    }
+    case PathAction::ImportPalette: {
+        std::vector<u32> colours;
+        if (path.extension() == ".gpl") {
+            std::ifstream in(path, std::ios::binary);
+            const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+            if (!in && text.empty()) {
+                message("couldn't read " + path.string());
+                break;
+            }
+            if (!palette_from_gpl(text, colours, error)) {
+                message("not read: " + error);
+                break;
+            }
+        } else {
+            Picture picture;
+            if (!read_picture(path, picture)) break;
+            if (!palette_from_picture(picture, doc_.inspect().palette().size(), colours, error)) {
+                message("not read: " + error);
+                break;
+            }
+        }
+        PaletteResult r;
+        if (!put_palette(doc_, colours, r, error)) {
+            message("not read: " + error);
             break;
         }
-        if (w != bw || h != bh) {
-            message(path.string() + " is " + std::to_string(w) + "x" + std::to_string(h) + "; the block is " +
-                    std::to_string(bw) + "x" + std::to_string(bh));
-            break;
-        }
-        // Each pixel to the nearest pen of the colour; see-through ones to
-        // the transparent pen.
-        const int n = 1 << bank.layout.planes;
-        std::vector<u8> pens(px.size());
-        for (size_t i = 0; i < px.size(); ++i) {
-            if ((px[i] >> 24) < 128 && bank.transparent >= 0) {
-                pens[i] = static_cast<u8>(bank.transparent);
-                continue;
+        std::string text = "read " + path.string() + ": ";
+        if (!r.pens) {
+            text += "no colour changed";
+        } else {
+            text += std::to_string(r.pens) + " pens changed, " + std::to_string(r.written) + " of them written in " +
+                    std::to_string(r.places) + (r.places == 1 ? " place" : " places") + " of the ROMs";
+            if (!r.missed.empty()) {
+                text += "; " + std::to_string(r.missed.size()) + " not found there as they are now (in a fade? pause where the scene shows): pen";
+                for (size_t i = 0; i < r.missed.size() && i < 8; ++i) text += " " + std::to_string(r.missed[i]);
+                if (r.missed.size() > 8) text += "...";
             }
-            int best = 0;
-            long best_d = -1;
-            for (int p = 0; p < n; ++p) {
-                if (p == bank.transparent) continue;
-                const u32 c = pen_colour(bank, block_.colour, p);
-                const long dr = static_cast<long>((c >> 16) & 0xff) - static_cast<long>((px[i] >> 16) & 0xff);
-                const long dg = static_cast<long>((c >> 8) & 0xff) - static_cast<long>((px[i] >> 8) & 0xff);
-                const long db = static_cast<long>(c & 0xff) - static_cast<long>(px[i] & 0xff);
-                const long d = dr * dr + dg * dg + db * db;
-                if (best_d < 0 || d < best_d) best_d = d, best = p;
-            }
-            pens[i] = static_cast<u8>(best);
         }
-        doc_.write_block(block_, pens);
-        message("read " + path.string());
+        message(text);
         break;
     }
     case PathAction::SaveTimeline:

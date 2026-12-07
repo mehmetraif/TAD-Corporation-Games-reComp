@@ -41,6 +41,8 @@ bool register_program(const Program *program);
 // The program generated from `rom` (by size and CRC-32), or nullptr: none
 // matches, or native code is off.
 const Program *find_program(std::span<const u8> rom);
+// Whether `program` was generated from `rom` as it is now.
+bool program_matches(const Program &program, std::span<const u8> rom);
 // Native code on (the default) or off (everything interpreted).
 void set_native_enabled(bool on);
 bool native_enabled();

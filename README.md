@@ -132,10 +132,11 @@ The programs then say `68000: native code generated from …` at start; `--inter
 | Window | |
 |--------|--|
 | Game | the game, running; click a sprite to open its tiles |
-| Tiles | every tile of a bank, in the colours the game uses now |
+| Tiles | every tile of a bank, in the colours the game uses now; the whole bank as one PNG, out and in |
 | Editor | pencil, fill, picker, flip, copy/paste, undo; PNG out and in |
 | Tilemaps | the tilemaps in video RAM, to pick tiles from or paint (not saved yet) |
-| Sprites, Palette | the sprite list and the palette, as the game has them |
+| Sprites | the sprite list; a character's sprites as one PNG, out and in |
+| Palette | the palette as the game has it; out as PNG or GIMP palette, and back into the ROMs |
 
 Stage layouts can't be saved yet: they come from level data in the program ROMs, and finding it is the next step. The pictures show a demo set drawn for this project (`tests/editor_demo_set.cpp`) running on the Blood Bros. board, not the games' own graphics. More in [docs/editor.md](docs/editor.md).
 

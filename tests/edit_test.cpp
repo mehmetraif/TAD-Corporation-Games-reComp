@@ -4,13 +4,16 @@
 // every board's tile banks, tilemaps and sprites as the editor sees them,
 // tile edits with undo, program ROM bytes, patches saved, loaded and applied
 // at start (with the mod's name and version), ROM files written back out
-// (inverted ones too, and in a zip), and PNG pictures in and out.
+// (inverted ones too, and in a zip), PNG pictures in and out, and pictures
+// of blocks, sheets, sprites and the palette written back (the palette into
+// the ROMs: a table the demo set's program copies, an instruction, PROMs).
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
 
 #include "editor/document.h"
+#include "editor/picture.h"
 #include "frontend/png.h"
 #include "romset/crc32.h"
 #include "romset/patch.h"
@@ -292,6 +295,157 @@ void exzisus(const fs::path &roms, const fs::path &tmp) {
     check(pixel(*patched.game, 105, 90) == 0x000000, "and draws it (pen 3: black)");
 }
 
+// Pens as greys (pen n: 16n), pens 1 and 2 alike.
+u32 grey(const GfxBank &, u32, int pen) {
+    const u32 v = static_cast<u32>(pen == 2 ? 1 : pen) * 16;
+    return v << 16 | v << 8 | v;
+}
+u32 opaque(int pen) { return 0xff000000u | grey({}, 0, pen); }
+
+void pictures(const fs::path &sets) {
+    std::printf("pictures: blocks, sheets, sprites put together\n");
+    frontend::Session s;
+    if (!open(sets / "bloodbro", s)) return check(false, "set opens");
+    Document doc(s);
+    // Sprite tiles 100 and 101: 100 has its top right quarter transparent
+    // and pens 1 and 2 (alike) about.
+    std::vector<u8> t100(256), t101(256), back(256);
+    for (int y = 0; y < 16; ++y)
+        for (int x = 0; x < 16; ++x) {
+            t100[static_cast<size_t>(y * 16 + x)] = x >= 8 && y < 8 ? 15 : static_cast<u8>((x + y) % 14);
+            t101[static_cast<size_t>(y * 16 + x)] = static_cast<u8>((x * 3 + y) % 14);
+        }
+    doc.write_tile(3, 100, t100.data());
+    doc.write_tile(3, 101, t101.data());
+    const PenColour pen = grey;
+    std::string error;
+    PutResult r;
+
+    const Block block{3, 2, 1, {100, 101}, 0};
+    Picture p = block_picture(doc, block, pen);
+    check(p.w == 32 && p.h == 16 && p.px[0] == opaque(0) && p.px[9] == 0 && p.px[16] == opaque(t101[0]),
+          "a block's picture: its tiles side by side, the transparent pen as alpha 0");
+    check(put_block_picture(doc, block, p, pen, r, error) && r.pixels == 0 && r.tiles == 0,
+          "written back as it was, nothing changes (pen 2 stays, though pen 1 is the same colour)");
+    p.px[4 * 32 + 3] = opaque(11);
+    p.px[1 * 32 + 1] = 0;
+    check(put_block_picture(doc, block, p, pen, r, error) && r.pixels == 2 && r.tiles == 1, "two pixels changed: one tile");
+    doc.read_tile(3, 100, back.data());
+    check(back[4 * 16 + 3] == 11 && back[1 * 16 + 1] == 15, "to the pen of the colour, and alpha 0 to the transparent pen");
+    doc.undo();
+    doc.read_tile(3, 100, back.data());
+    check(back == t100, "undone as one step");
+    p.w = 31;
+    check(!put_block_picture(doc, block, p, pen, r, error), "a picture of another size: refused");
+
+    p = sheet_picture(doc, 3, 96, 10, 4, 0, pen);
+    check(p.w == 64 && p.h == 48 && p.px[(2 * 16) * 64 + 2 * 16] == 0,
+          "a sheet: 10 tiles 4 a row, the cells past the end transparent");
+    p.px[(1 * 16 + 5) * 64 + 1 * 16 + 6] = opaque(12);  // tile 101: cell 5
+    p.px[(2 * 16 + 3) * 64 + 3 * 16 + 3] = opaque(9);  // cell 11: past the end
+    check(put_sheet_picture(doc, 3, 96, 10, 4, 0, p, pen, r, error) && r.pixels == 1 && r.tiles == 1 && r.outside == 1,
+          "a pixel changed in one cell: that tile only; one past the end left out");
+    doc.read_tile(3, 101, back.data());
+    check(back[5 * 16 + 6] == 12, "the sheet's cell is its tile");
+    doc.undo();
+
+    // Sprite 0 on top; sprite 1 flipped, half under it; sprite 2 tile 100 again.
+    std::vector<SpriteInfo> sprites(3);
+    sprites[0] = {0, 3, 0, 0, 0, 1, 1, false, false, {100}};
+    sprites[1] = {1, 3, 0, 8, 0, 1, 1, true, false, {101}};
+    sprites[2] = {2, 3, 0, 0, 20, 1, 1, false, false, {100}};
+    SpritesPicture sp = sprites_picture(doc, sprites, pen);
+    p = sp.picture;
+    check(sp.x == 0 && sp.y == 0 && p.w == 24 && p.h == 36, "sprites put together: their tiles' box");
+    check(p.px[3 * 24 + 10] == opaque(t101[3 * 16 + 13]) && p.px[12 * 24 + 10] == opaque(t100[12 * 16 + 10]) &&
+              p.px[30 * 24 + 20] == 0,
+          "the first on top where it isn't transparent, the one under it (flipped) where it is");
+    p.px[3 * 24 + 10] = opaque(9);    // shows sprite 1's tile at (13, 3)
+    p.px[1 * 24 + 1] = opaque(5);     // sprite 0's tile 100 at (1, 1); sprite 2 shows it unchanged
+    p.px[30 * 24 + 20] = opaque(5);   // on no sprite
+    check(put_sprites_picture(doc, sprites, p, pen, r, error) && r.pixels == 2 && r.tiles == 2 && r.outside == 1 &&
+              !r.clashes,
+          "each pixel to the sprite that shows it; a tile shown twice takes the change; off the sprites left out");
+    doc.read_tile(3, 101, back.data());
+    const bool flipped = back[3 * 16 + 13] == 9;
+    doc.read_tile(3, 100, back.data());
+    check(flipped && back[1 * 16 + 1] == 5 && back[3 * 16 + 10] == 15, "the flip undone; the top sprite's clear pixel stays clear");
+    p.px[1 * 24 + 1] = opaque(3);   // tile 100 at (1, 1) through sprite 0, and
+    p.px[21 * 24 + 1] = opaque(6);  // through sprite 2: two other pens
+    check(put_sprites_picture(doc, sprites, p, pen, r, error) && r.clashes == 1, "two changes to one pixel: a clash");
+}
+
+void palettes(const fs::path &sets, const fs::path &tmp) {
+    std::printf("palettes: files, and into the ROMs\n");
+    std::string error;
+    {
+        std::vector<u32> pal(40), back;
+        for (size_t i = 0; i < pal.size(); ++i) pal[i] = static_cast<u32>(i * 0x050307);
+        check(palette_from_picture(palette_picture(pal, 8), pal.size(), back, error) && back == pal,
+              "a palette's picture reads back the same");
+        Picture small = palette_picture(pal, 1);
+        check(palette_from_picture(small, pal.size(), back, error) && back == pal, "with squares of any size");
+        check(!palette_from_picture(small, 64, back, error), "a picture of too few rows: refused");
+        check(palette_from_gpl(palette_gpl(pal, "test"), back, error) && back == pal, "a GIMP palette reads back the same");
+        check(!palette_from_gpl("JASC-PAL\n", back, error), "not a GIMP palette: refused");
+    }
+    {
+        // The synthetic program sets background pen 1040 with move.w #$00ff, $8f020.
+        frontend::Session s;
+        if (!open(sets / "bloodbro", s)) return check(false, "bloodbro opens");
+        Document doc(s);
+        run(doc.game(), 16);
+        std::vector<u32> colours = doc.inspect().palette();
+        check((colours[1040] & 0xffffff) == 0xffff00, "background pen 1040 yellow");
+        colours[1040] = 0x00ff00;
+        colours[5] = 0x808080;  // black, set by nothing
+        PaletteResult r;
+        check(put_palette(doc, colours, r, error) && r.pens == 2 && r.written == 1 && r.places == 1 &&
+                  r.missed == std::vector<int>{5},
+              "a pen set by an instruction is found there; one set by nothing is missed");
+        doc.game().reset();
+        run(doc.game(), 16);
+        check((doc.inspect().palette()[1040] & 0xffffff) == 0x00ff00, "the game sets it green now");
+    }
+    if (fs::exists(sets / "demo")) {
+        // The demo program copies its palette from a table.
+        frontend::Session s;
+        if (!open(sets / "demo", s)) return check(false, "the demo set opens");
+        Document doc(s);
+        run(doc.game(), 10);
+        std::vector<u32> colours = doc.inspect().palette();
+        const u32 was = colours[3] & 0xffffff;
+        colours[3] = 0x11ee77;  // rounds to 0x11ee77 in 4 bits a channel
+        PaletteResult r;
+        check(put_palette(doc, colours, r, error) && r.pens == 1 && r.written == 1 && r.places >= 1 && r.missed.empty(),
+              "a pen of a row the program copies from a table: the table changes");
+        doc.game().reset();
+        run(doc.game(), 10);
+        check(was != 0x11ee77 && (doc.inspect().palette()[3] & 0xffffff) == 0x11ee77, "the game copies the new colour");
+        const fs::path file = tmp / "palette.gpl";
+        std::ofstream(file) << palette_gpl(doc.inspect().palette(), "demo");
+        doc.undo();
+        doc.game().reset();
+        run(doc.game(), 10);
+        check((doc.inspect().palette()[3] & 0xffffff) == was, "undone as one step");
+    }
+    {
+        frontend::Session s;
+        if (!open(sets / "exzisus", s)) return check(false, "exzisus opens");
+        Document doc(s);
+        std::vector<u32> colours = doc.inspect().palette();
+        const u8 lv[16] = {0x00, 0x0e, 0x1f, 0x2d, 0x43, 0x51, 0x62, 0x70, 0x8f, 0x9d, 0xae, 0xbc, 0xd2, 0xe0, 0xf1, 0xff};
+        colours[10] = 0xffffffu & (static_cast<u32>(lv[15]) << 16 | static_cast<u32>(lv[2]) << 8 | lv[9]);
+        PaletteResult r;
+        const bool ok = put_palette(doc, colours, r, error);
+        doc.sync();
+        check(ok && r.pens == 1 && r.written == 1 && (s.set.region("proms")[10] & 15) == 15 &&
+                  (s.set.region("proms")[0x40a] & 15) == 2 && (s.set.region("proms")[0x80a] & 15) == 9,
+              "a PROM palette: each colour's 4 bits in its PROM");
+        check((doc.inspect().palette()[10] & 0xffffff) == (colours[10] & 0xffffff), "and the board shows it at once");
+    }
+}
+
 void png(const fs::path &tmp) {
     std::printf("png\n");
     const u32 px[6] = {0xffff0000, 0x00000000, 0x8000ff00, 0xff0000ff, 0xffffffff, 0x00123456};
@@ -324,6 +478,8 @@ int main(int argc, char **argv) {
     program_bytes(sets / "bloodbro");
     exzisus(sets / "exzisus", tmp);
     png(tmp);
+    pictures(sets);
+    palettes(sets, tmp);
     std::printf("%s\n", failures ? "FAILED" : "all passed");
     return failures ? 1 : 0;
 }

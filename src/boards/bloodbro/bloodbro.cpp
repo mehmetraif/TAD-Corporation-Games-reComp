@@ -329,8 +329,22 @@ std::vector<u32> Board::palette() const {
     return rgb;
 }
 
+PaletteSource Board::palette_source() const {
+    PaletteSource s;
+    s.kind = PaletteSource::Kind::Program;
+    s.region = "maincpu";
+    s.address = 0x80000 + kPalette * 2;
+    return s;
+}
+
+std::vector<u16> Board::palette_words() const { return {ram_.begin() + kPalette, ram_.begin() + kPalette + 2048}; }
+
 void Board::graphics_changed() {
     video_.decode(set_->region("txtiles"), set_->region("bgtiles"), set_->region("sprites"));
+    // The program edited (an instruction's operand, say): code generated from
+    // the dump would run the dump's, so it's interpreted until it's back.
+    if (!trace_ && (!main_.program() || !m68k::program_matches(*main_.program(), main_rom_)))
+        main_.attach(m68k::find_program(main_rom_));
     scenes_ = find_scenes(main_rom_);
     const FrameTables ft = find_frame_tables(main_rom_);
     frames_ = ft.main;

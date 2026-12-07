@@ -35,6 +35,8 @@ public:
 
     void decode(std::span<const u8> gfx0, std::span<const u8> gfx1, std::span<const u8> proms);
     const std::array<u32, 1024> &palette() const { return palette_; }
+    // A PROM's 4 bits as the level (0-255) its resistors give.
+    static u8 prom_level(u8 bits);
     // Draws both chips' objects (chip 0 first) over pen 1023.
     // hidden: the editor's hidden layers, bit 2j VCU j's tilemap columns,
     // bit 2j+1 its sprites.
@@ -69,6 +71,7 @@ public:
     Inspect *inspect() override { return this; }
     std::vector<GfxBank> gfx_banks() const override;
     std::vector<u32> palette() const override;
+    PaletteSource palette_source() const override;
     void graphics_changed() override;
     std::vector<TileLayer> tile_layers() const override;
     Cell cell(int layer, int col, int row) const override;
