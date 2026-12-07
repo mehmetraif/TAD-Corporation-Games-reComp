@@ -79,7 +79,7 @@ target_link_libraries(tadfrontend PUBLIC tadcore)
 target_compile_definitions(tadfrontend PUBLIC TADRECOMP_VERSION="${PROJECT_VERSION}")
 
 # --- editor model (no UI): tile edits, undo, patches ------------------------
-add_library(tadeditcore STATIC src/editor/document.cpp src/editor/timeline.cpp)
+add_library(tadeditcore STATIC src/editor/document.cpp src/editor/scene_trace.cpp src/editor/timeline.cpp)
 target_link_libraries(tadeditcore PUBLIC tadfrontend)
 
 # --- the 68000 recompiler: C++ from the program in a dump -------------------
@@ -285,6 +285,11 @@ if(TADRECOMP_TESTS)
                        PASS_REGULAR_EXPRESSION "last frame crc32 [0-9a-f]+")
 
   # Save states on every board: saved, loaded into the same and a new game.
+  add_executable(trace_test tests/trace_test.cpp)
+  target_link_libraries(trace_test PRIVATE tadfrontend)
+  add_test(NAME write_trace COMMAND trace_test ${CMAKE_CURRENT_BINARY_DIR}/synthetic)
+  set_tests_properties(write_trace PROPERTIES FIXTURES_REQUIRED bloodbro_set)
+
   add_executable(state_test tests/state_test.cpp)
   target_link_libraries(state_test PRIVATE tadfrontend)
   add_test(NAME save_states COMMAND state_test ${CMAKE_CURRENT_BINARY_DIR}/synthetic)

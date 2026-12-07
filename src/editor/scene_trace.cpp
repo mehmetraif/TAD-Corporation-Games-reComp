@@ -1,0 +1,97 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "editor/scene_trace.h"
+
+#include <algorithm>
+
+namespace tad::editor {
+
+const TracedField *SlotLife::field(int offset) const {
+    for (const TracedField &f : fields)
+        if (f.offset == offset) return &f;
+    return nullptr;
+}
+
+std::vector<SlotLife> trace_slots(Game &game, Timeline &timeline, int from, int to) {
+    std::vector<SlotLife> lives;
+    Inspect *ins = game.inspect();
+    if (!ins || from >= to) return lives;
+    const std::vector<SlotTable> tables = ins->slot_tables();
+    if (tables.empty()) return lives;
+    u32 lo = ~0u, hi = 0;
+    for (const SlotTable &t : tables) {
+        lo = std::min(lo, t.base);
+        hi = std::max(hi, t.base + t.stride * static_cast<u32>(t.count));
+    }
+
+    const int back = timeline.current();
+    timeline.seek(from);
+    std::vector<u8> start;
+    if (!game.save_state(start)) return lives;
+
+    std::map<std::pair<int, int>, size_t> open;  // (table, slot) -> its life
+    int frame = from;
+    auto begin = [&](int t, int slot, int type) {
+        SlotLife l;
+        l.table = t;
+        l.slot = slot;
+        l.type = type;
+        l.first = frame;
+        open[{t, slot}] = lives.size();
+        lives.push_back(std::move(l));
+    };
+    auto end = [&](int t, int slot) {
+        auto it = open.find({t, slot});
+        if (it == open.end()) return;
+        lives[it->second].last = frame;
+        open.erase(it);
+    };
+    ins->trace_writes(lo, hi, [&](const TracedWrite &w) {
+        for (size_t ti = 0; ti < tables.size(); ++ti) {
+            const SlotTable &t = tables[ti];
+            if (w.address < t.base || w.address >= t.base + t.stride * static_cast<u32>(t.count)) continue;
+            const int tn = static_cast<int>(ti);
+            const int slot = static_cast<int>((w.address - t.base) / t.stride);
+            const int off = static_cast<int>((w.address - t.base) % t.stride);
+            if (off == 0) {
+                const int type = static_cast<int>(w.size == 2 ? w.value >> 8 : w.value);
+                auto it = open.find({tn, slot});
+                if (type == 0) {
+                    end(tn, slot);
+                } else if (it == open.end() || lives[it->second].type != type) {
+                    end(tn, slot);
+                    begin(tn, slot, type);
+                }
+            }
+            auto it = open.find({tn, slot});
+            if (it == open.end()) return;
+            SlotLife &l = lives[it->second];
+            auto f = std::find_if(l.fields.begin(), l.fields.end(), [&](const TracedField &x) { return x.offset == off; });
+            if (f == l.fields.end()) {
+                TracedField n;
+                n.offset = off;
+                n.size = w.size;
+                n.value = w.value;
+                n.found = w.found;
+                n.rom = w.rom;
+                n.immediate = w.immediate;
+                n.writes = 1;
+                l.fields.push_back(n);
+                if (off == t.origin && w.found) l.origin = w.rom;
+            } else {
+                ++f->writes;
+                if (w.found && (!f->found || w.rom != f->rom) && !f->later.count(w.rom)) f->later[w.rom] = frame - l.first;
+            }
+            return;
+        }
+    });
+    for (; frame < to; ++frame) game.run_frame(timeline.inputs(frame));
+    ins->trace_writes(0, 0, {});
+    for (SlotLife &l : lives)
+        std::sort(l.fields.begin(), l.fields.end(), [](const TracedField &a, const TracedField &b) { return a.offset < b.offset; });
+
+    game.load_state(start);  // the game is at `from` again, where the timeline thinks it is
+    timeline.seek(back);
+    return lives;
+}
+
+}  // namespace tad::editor

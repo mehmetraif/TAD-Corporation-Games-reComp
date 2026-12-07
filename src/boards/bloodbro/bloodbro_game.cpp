@@ -370,4 +370,76 @@ std::vector<LiveObject> live_objects(const RamView &ram, const std::vector<Scene
     return out;
 }
 
+// The routine that puts an object's frame in the sprite list:
+//   andi.w #$3ff,d0; lea alt,a1; bra ...; andi.w #$fff,d0; lea main,a1; lsl.w #2,d0; movea.l (a1,d0.w),a1
+FrameTables find_frame_tables(std::span<const u8> p) {
+    FrameTables t;
+    for (size_t a = 0; a + 14 <= p.size(); a += 2) {
+        if (word_at(p, a) != 0x0240 || word_at(p, a + 2) != 0x0fff || word_at(p, a + 4) != 0x43f9 ||
+            word_at(p, a + 10) != 0xe548 || word_at(p, a + 12) != 0x2271)
+            continue;
+        t.main = long_at(p, a + 6);
+        for (size_t b = a >= 0x20 ? a - 0x20 : 0; b + 10 <= a; b += 2)
+            if (word_at(p, b) == 0x0240 && word_at(p, b + 2) == 0x03ff && word_at(p, b + 4) == 0x43f9) t.alt = long_at(p, b + 6);
+        break;
+    }
+    if (t.main + 4 * 0x1000 > p.size()) t.main = 0;
+    if (t.alt + 4 * 0x400 > p.size()) t.alt = 0;
+    return t;
+}
+
+// A frame is a list of sprites of 4 words: dx, dy, attribute (bit 12: the
+// last), tile. The attribute is or-ed with the slot's (its colour...).
+std::vector<SpriteInfo> frame_sprites(std::span<const u8> p, const FrameTables &t, u32 frame, u32 attr) {
+    std::vector<SpriteInfo> out;
+    const u32 table = (frame & 0x1000) ? t.alt : t.main;
+    if (!table) return out;
+    u32 at = long_at(p, table + 4 * ((frame & 0x1000) ? (frame & 0x3ff) : (frame & 0xfff)));
+    for (int n = 0; n < 64 && at + 8 <= p.size(); ++n, at += 8) {
+        const u16 a = static_cast<u16>(word_at(p, at + 4) | attr);
+        SpriteInfo s;
+        s.index = n;
+        s.bank = 3;
+        s.colour = a & 15;
+        s.flip_y = a & 0x4000;
+        s.flip_x = a & 0x2000;
+        s.w = ((a >> 7) & 7) + 1;
+        s.h = ((a >> 4) & 7) + 1;
+        s.x = static_cast<s16>(word_at(p, at));
+        s.y = static_cast<s16>(word_at(p, at + 2));
+        const u32 code = word_at(p, at + 6) & 0x1fff;
+        for (int r = 0; r < s.h; ++r)
+            for (int c = 0; c < s.w; ++c) s.tiles.push_back(code + static_cast<u32>(c * s.h + r));
+        if (code || n) out.push_back(std::move(s));
+        if (word_at(p, at + 4) & 0x1000) break;
+    }
+    return out;
+}
+
+// Read from the code: the object draw routine (frame, attribute, position),
+// the enemy routines' init from their moves (body table: box, hits) and the
+// shot routine (whom to aim at).
+const char *enemy_field(int offset) {
+    switch (offset) {
+    case 0x00: return "type";
+    case 0x04: return "body (its box and hits)";
+    case 0x06: return "sprite attribute";
+    case 0x07: return "colour";
+    case 0x08: return "frame";
+    case 0x18: return "x";
+    case 0x1c: return "y";
+    case 0x24: return "x speed";
+    case 0x28: return "y speed";
+    case 0x30: return "move";
+    case 0x34: return "moves (where in the ROM)";
+    case 0x44: return "box x";
+    case 0x46: return "box y";
+    case 0x48: return "box half width";
+    case 0x4a: return "box half height";
+    case 0x4c: return "hits it takes";
+    case 0x4d: return "whom it shoots at";
+    default: return nullptr;
+    }
+}
+
 }  // namespace tad::bloodbro

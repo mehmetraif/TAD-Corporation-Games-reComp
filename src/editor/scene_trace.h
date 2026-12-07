@@ -1,0 +1,46 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// What the game's slots (Inspect::slot_tables) held over a run of the
+// timeline, and where in the program ROM each value came from: each life of
+// a slot (from the frame its type was set to the frame it was cleared), its
+// fields' values and their ROM sources. The editor shows them per enemy and
+// edits the ROM there.
+#pragma once
+
+#include <map>
+#include <vector>
+
+#include "boards/game.h"
+#include "boards/inspect.h"
+#include "editor/timeline.h"
+
+namespace tad::editor {
+
+struct TracedField {
+    int offset = 0;
+    int size = 1;
+    u32 value = 0;  // the first value written, in the frame the life began
+    bool found = false;  // value came from the ROM, at:
+    u32 rom = 0;
+    bool immediate = false;
+    int writes = 0;  // over the life
+    // Other ROM places it took values from later (offset in the ROM ->
+    // the frame since the life began).
+    std::map<u32, int> later;
+};
+
+struct SlotLife {
+    int table = 0, slot = 0;
+    int type = 0;
+    int first = 0;       // timeline frame it began
+    int last = -1;       // and ended (-1: still on at the end of the run)
+    u32 origin = 0;      // the ROM the first move came from (an enemy's moves: SpawnStep::moves)
+    std::vector<TracedField> fields;  // by offset
+    const TracedField *field(int offset) const;
+};
+
+// Runs the game over timeline frames [from, to), interpreted, tracing the
+// slot tables, then puts it back where the timeline has it. `from` must have
+// been run (it has a snapshot or is reached by seeking).
+std::vector<SlotLife> trace_slots(Game &game, Timeline &timeline, int from, int to);
+
+}  // namespace tad::editor
