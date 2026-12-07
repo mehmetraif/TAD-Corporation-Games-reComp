@@ -322,7 +322,7 @@ void Board::state(State &s) {
     s(scroll_);
     s(main_base_);
     s(lines_);
-    s(in_);
+    in_.state(s);
 }
 
 }  // namespace tad::toki

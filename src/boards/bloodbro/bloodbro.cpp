@@ -334,7 +334,7 @@ void Board::state(State &s) {
     s(crtc_);
     s(main_base_);
     s(lines_);
-    s(in_);
+    in_.state(s);
 }
 
 }  // namespace tad::bloodbro

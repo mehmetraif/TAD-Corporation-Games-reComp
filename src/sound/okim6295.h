@@ -31,7 +31,10 @@ public:
     void state(State &s) {
         s.tag(state_tag("6295"));
         s(command_);
-        s(voices_);
+        for (Voice &v : voices_) {
+            s(v.playing), s(v.base), s(v.sample), s(v.count);
+            s(v.volume), s(v.signal), s(v.step);
+        }
     }
 
 private:

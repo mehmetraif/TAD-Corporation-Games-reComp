@@ -394,7 +394,7 @@ void Board::state(State &s) {
     s(ym_irq_);
     s(nmi_line_);
     s(sound_held_);
-    s(in_);
+    in_.state(s);
 }
 
 }  // namespace tad::exzisus

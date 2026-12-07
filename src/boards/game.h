@@ -34,6 +34,14 @@ struct Inputs {
     // Trackball movement since the last frame (trackball cabinets).
     int trackball_x[2] = {};
     int trackball_y[2] = {};
+
+    // Member by member: the padding after `service` isn't the state.
+    void state(State &s) {
+        s(player);
+        s(service);
+        s(trackball_x);
+        s(trackball_y);
+    }
 };
 
 struct VideoInfo {
@@ -108,7 +116,7 @@ public:
     }
 
 protected:
-    static constexpr u32 kStateVersion = 1;
+    static constexpr u32 kStateVersion = 2;
     virtual bool has_state() const { return false; }
     // Lists the board's state, for saving and restoring (common/state.h).
     virtual void state(State &s) { (void)s; }

@@ -509,7 +509,7 @@ void Board::state(State &s) {
     s(lines_);
     s(ym_phase_);
     s(msm_phase_);
-    s(in_);
+    in_.state(s);
     s(prev_coin_);
     s(coin_timer_);
     s(counter_x_);

@@ -44,6 +44,14 @@ struct Registers {
     bool stopped = false;  // STOP: waiting for an interrupt
     bool halted = false;   // double bus fault
 
+    // Member by member, without the padding at the end.
+    void state(State &st) {
+        st(d), st(a), st(other_sp), st(pc);
+        st(t), st(s), st(ipl_mask);
+        st(x), st(n), st(z), st(v), st(c);
+        st(stopped), st(halted);
+    }
+
     u16 sr() const {
         return static_cast<u16>((t << 15) | (s << 13) | (ipl_mask << 8) | (x << 4) | (n << 3) | (z << 2) |
                                 (v << 1) | c);
@@ -99,7 +107,7 @@ public:
     // Its state (common/state.h): registers, IPL pins, cycles.
     void state(State &s) {
         s.tag(state_tag("M68K"));
-        s(r_);
+        r_.state(s);
         s(irq_level_);
         s(last_irq_level_);
         s(total_cycles_);
