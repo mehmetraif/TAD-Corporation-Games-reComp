@@ -58,7 +58,7 @@ games' own graphics. `scripts/editor-screenshots.sh` takes them again.
 
 | Window | |
 |--------|--|
-| Game | The game, running. Click it to give it the keyboard (the same keys as `tadrecomp`). With *Sprite boxes*, each sprite on screen is outlined. Click a sprite to open its tiles in the editor; Ctrl+click adds it to the sprite group (see PNG in and out). Right-click for a menu of everything under the mouse, front to back: the sprites behind the one on top and, on Blood Bros., the enemy or object there and the scene layout's objects and marks; pick one there. *Layers* hides layers of the picture; right-click one to see it alone. On Blood Bros., *Hit boxes* and *Scene layout* (see below). F5 (or P, while the game has the keys) pauses, F6 steps a frame, F3 goes back to reset. While the game has the keys, the arrows, Space and Alt are its controls only, and Ctrl+Z (Left Ctrl and Z both fire) doesn't undo. |
+| Game | The game, running, in a white frame with a dark margin a tenth of the picture wide around it, where marks and boxes off the picture show. Click it to give it the keyboard (the same keys as `tadrecomp`). With *Sprite boxes*, each sprite on screen is outlined. Click a sprite to open its tiles in the editor; Ctrl+click adds it to the sprite group (see PNG in and out). Right-click for a menu of everything under the mouse, front to back: the sprites behind the one on top and, on Blood Bros., the enemy or object there and the scene layout's objects and marks; pick one there. *Layers* hides layers of the picture; right-click one to see it alone. On Blood Bros., *Hit boxes* and *Scene layout* (see below). F5 (or P, while the game has the keys) pauses, F6 steps a frame, F3 goes back to reset. While the game has the keys, the arrows, Space and Alt are its controls only, and Ctrl+Z (Left Ctrl and Z both fire) doesn't undo. |
 | Tiles | Every tile of a bank (text, background, foreground, sprites; each board has its own), in the colour you choose. Click a tile to open it. *W* and *H* open a block of several tiles as one picture. *Down columns* numbers the block's tiles down each column, as Blood Bros.' sprites do. *Sheet PNG out* and *in* take the whole bank as one picture. |
 | Editor | The open tiles as one picture. Pencil, fill and picker tools: the left button uses one pen and the right button the other; X swaps them. It also has flip, copy/paste and clear, and PNG out and in. |
 | Palette | The palette as the game has it at this moment. Click a colour of the bank you're on to draw in it. *Save* and *Load* write it out and read it back into the ROMs (see Colours). |
@@ -144,7 +144,10 @@ script begins (the first scene of a stage has the stage's card before),
 where the timeline plays it; where it doesn't, a new game that begins there
 is put on the timeline (a coin and start, as a player would) and runs on to
 it. That throws away what was played on the timeline, so it asks first,
-unless the timeline holds nothing but such a game. *New games begin at* makes the
+unless the timeline holds nothing but such a game. **Edit scene** (beside
+*New games begin at*) does that for the scene picked there, and stops the
+game paused on the scene's first lit frame of play, the frame its enemy
+script begins on once the picture has faded in. *New games begin at* makes the
 game start at any scene, so you can get to *4-4* without playing there. It
 changes only where a game starts, not the ROMs, and the timeline saves it
 (`start-scene N`).
@@ -172,7 +175,7 @@ On the Game window, **Hit boxes** draws what can hit or be hit, as the game
 has it now: enemies red, objects yellow with the hits left, broken ones
 grey. **Scene layout** draws the scene's objects as the ROM has them (blue)
 and a mark where each enemy comes in (an arrow for those that walk in from
-outside the picture). Drag a box or a mark to move it; hover over one to
+outside the picture, in the margin around it). Drag a box or a mark to move it; hover over one to
 see which it is. A drag is one undo step. Clicking an object opens the
 Objects tab at it, and clicking a mark the Enemies tab at its step; the
 object picked is drawn thick, here and among the hit boxes.

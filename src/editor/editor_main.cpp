@@ -65,6 +65,13 @@ const std::pair<const char *, SDL_Scancode> kKeys[] = {
 
 constexpr u32 kBackdrop = 0xff302030;  // behind transparent pens
 
+// The Game window shows this much past each edge of the picture (a part of
+// its size), where enemies come in from outside it.
+constexpr float kGameMargin = 0.10f;
+// The game's pixels shown past the picture's edges: [-x, width + x).
+int margin_x(const VideoInfo &v) { return static_cast<int>(v.width * kGameMargin); }
+int margin_y(const VideoInfo &v) { return static_cast<int>(v.height * kGameMargin); }
+
 // A new game at a scene (Blood Bros.'s Scenes window): a coin and start as a
 // player would put them in after reset, and how long after the start the
 // scene may take to come.
@@ -72,6 +79,9 @@ constexpr int kSceneCoinAt = 60, kSceneStartAt = 200, kSceneWithin = 1200;
 // A scene is shown a second after its enemy script begins: before, it fades
 // in from black, and the first scene of a stage has the stage's card.
 constexpr int kSceneShownAfter = 60;
+// Edit scene stops at the scene's first frame of play as light as the first
+// frames after it get (it fades in): looked for over this many.
+constexpr int kSceneFadeIn = 90;
 
 ImU32 im_colour(u32 argb) {
     return IM_COL32((argb >> 16) & 0xff, (argb >> 8) & 0xff, argb & 0xff, 0xff);
@@ -232,8 +242,10 @@ private:
     void scenes_window();
     void scene_list(const std::vector<SceneInfo> &scenes, const GameState &g, int shown);
     void go_to_scene(int scene);
-    int scene_shown_at(const Section &x) const;
-    void new_game_at(int scene);
+    int scene_shown_at(const Section &x, int after = kSceneShownAfter) const;
+    void new_game_at(int scene, int after = kSceneShownAfter);
+    void edit_scene(int scene);
+    bool timeline_has_only_a_new_game() const;
     bool reach_scene();
     void enemies_tab(const std::vector<SceneInfo> &scenes, const GameState &g, int scene);
     void objects_tab(const std::vector<SceneInfo> &scenes, int scene);
@@ -415,7 +427,11 @@ private:
     // Scenes window and the scene's layout on the game (Blood Bros.).
     int scene_pick_ = -1;     // the scene its tabs show; -1: the one on screen
     int scene_goal_ = -1;     // a new game runs on to this scene (reach_scene())
+    int scene_goal_after_ = 0; // and stops this many frames after its script begins (0: its first frame of play)
+    std::vector<int> scene_light_;  // the picture's light from the script's first frame on (picture_light())
+    int picture_light();
     int scene_ask_ = -1;      // a new game at this scene, once asked (the timeline has presses)
+    int scene_ask_after_ = 0;
     int scenes_tab_ = -1;     // a tab to open (open_scenes_tab()), once
     u32 hot_step_ = 0;        // SpawnStep::at picked (in the window or on the game)
     // Bring a window to the front (its tab, docked) the next time it's drawn.
@@ -1446,20 +1462,26 @@ void App::game_window() {
 
     game_tex_.update(renderer_, v.width, v.height, game.frame());
     const ImVec2 avail = ImGui::GetContentRegionAvail();
-    // The cabinet's shape, as large as fits.
-    float w = avail.x, h = static_cast<float>(avail.x / v.aspect);
-    if (h > avail.y) {
-        h = avail.y;
-        w = static_cast<float>(avail.y * v.aspect);
+    // The cabinet's shape, as large as fits with the margin round it (where
+    // what is outside the picture shows), the picture framed.
+    const float grow_x = 1.0f + 2.0f * static_cast<float>(margin_x(v)) / static_cast<float>(v.width);
+    const float grow_y = 1.0f + 2.0f * static_cast<float>(margin_y(v)) / static_cast<float>(v.height);
+    float w = avail.x / grow_x, h = static_cast<float>(w / v.aspect);
+    if (h * grow_y > avail.y) {
+        h = avail.y / grow_y;
+        w = static_cast<float>(h * v.aspect);
     }
     if (w < 16 || h < 16) {
         ImGui::End();
         return;
     }
-    const ImVec2 origin = ImGui::GetCursorScreenPos();
-    ImGui::InvisibleButton("screen", ImVec2(w, h));
+    const ImVec2 corner = ImGui::GetCursorScreenPos();
+    ImGui::InvisibleButton("screen", ImVec2(w * grow_x, h * grow_y));
+    const ImVec2 origin(corner.x + (w * grow_x - w) / 2, corner.y + (h * grow_y - h) / 2);
     ImDrawList *dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(corner, ImVec2(corner.x + w * grow_x, corner.y + h * grow_y), IM_COL32(12, 12, 16, 255));
     add_pixels(dl, game_tex_.id(), origin, ImVec2(origin.x + w, origin.y + h));
+    dl->AddRect(ImVec2(origin.x - 1, origin.y - 1), ImVec2(origin.x + w + 1, origin.y + h + 1), IM_COL32(255, 255, 255, 160));
     const float sx = w / v.width, sy = h / v.height;
     const ImVec2 mouse = ImGui::GetIO().MousePos;
     const SpriteInfo *hovered = nullptr;
@@ -1590,8 +1612,8 @@ void App::collect_game_picks(ImVec2 origin, float sx, float sy, ImVec2 mouse) {
     const float r = 7.0f * scale_;
     for (const SpawnStep &st : sc.steps) {
         if (st.kind != SpawnStep::Kind::Spawn || !st.x) continue;
-        const float x = static_cast<float>(std::clamp(st.x.value, 2, v.width - 3));
-        const float y = static_cast<float>(std::clamp(st.y.value + st.screen_dy, 2, v.height - 3));
+        const float x = static_cast<float>(std::clamp(st.x.value, 2 - margin_x(v), v.width + margin_x(v) - 3));
+        const float y = static_cast<float>(std::clamp(st.y.value + st.screen_dy, 2 - margin_y(v), v.height + margin_y(v) - 3));
         if (std::fabs(mouse.x - (origin.x + x * sx)) > r || std::fabs(mouse.y - (origin.y + y * sy)) > r) continue;
         std::snprintf(buf, sizeof buf, "enemy %02x comes in here (step %05x)", st.type.value, st.at);
         const u32 at = st.at;
@@ -2689,7 +2711,8 @@ void App::scene_layout(const std::vector<SceneInfo> &scenes, int scene, ImVec2 o
     for (const SpawnStep &st : sc.steps)
         if (st.kind == SpawnStep::Kind::Spawn && st.x) points[{st.x.value, st.y.value + st.screen_dy}].push_back(&st);
     for (const auto &[pos, list] : points) {
-        const int x = std::clamp(pos.first, 2, v.width - 3), y = std::clamp(pos.second, 2, v.height - 3);
+        const int x = std::clamp(pos.first, 2 - margin_x(v), v.width + margin_x(v) - 3);
+        const int y = std::clamp(pos.second, 2 - margin_y(v), v.height + margin_y(v) - 3);
         const auto hot = std::find_if(list.begin(), list.end(), [&](const SpawnStep *st) { return st->at == hot_step_; });
         const ImVec2 c = at(x, y);
         const float r = (hot != list.end() ? 5.0f : 3.5f) * scale_;
@@ -2777,6 +2800,14 @@ void App::scenes_window() {
     // The scene the Enemies and Objects tabs show.
     if (scene_pick_ >= static_cast<int>(scenes.size())) scene_pick_ = -1;
     const int shown = scene_pick_ >= 0 ? scene_pick_ : g.scene;
+    ImGui::SameLine();
+    ImGui::BeginDisabled(shown < 0);
+    char edit[40];
+    std::snprintf(edit, sizeof edit, "Edit scene %s", shown >= 0 ? scenes[static_cast<size_t>(shown)].name.c_str() : "");
+    if (ImGui::Button(edit)) edit_scene(shown);
+    ImGui::EndDisabled();
+    ImGui::SetItemTooltip("A new game that begins at the scene: a coin and start go in, and the game\n"
+                          "stops at the scene's first frame of play, where its enemy script begins.");
     const auto opens = [&](int tab) { return scenes_tab_ == tab ? ImGuiTabItemFlags_SetSelected : 0; };
     if (ImGui::BeginTabBar("scene tabs")) {
         if (ImGui::BeginTabItem("Scenes", nullptr, opens(0))) {
@@ -2805,7 +2836,7 @@ void App::scenes_window() {
                     "on the timeline, and it can't come back (save the timeline first to keep it).",
                     scenes[static_cast<size_t>(ask)].name.c_str());
         if (ImGui::Button("New game there")) {
-            new_game_at(ask);
+            new_game_at(ask, scene_ask_after_);
             scene_ask_ = -1;
             ImGui::CloseCurrentPopup();
         }
@@ -2821,14 +2852,26 @@ void App::scenes_window() {
 
 // The scene on the game: where the timeline first plays it, else a new game
 // that begins there.
-// The frame a scene on the timeline is shown at (kSceneShownAfter), or -1
-// while its script hasn't begun.
-int App::scene_shown_at(const Section &x) const {
+// The frame a scene on the timeline is shown at: `after` frames after its
+// enemy script begins, or -1 while it hasn't.
+int App::scene_shown_at(const Section &x, int after) const {
     for (int f = x.start; f < x.end; ++f) {
         const FrameState *st = timeline_.state_at(f);
-        if (st && st->script) return f + kSceneShownAfter;
+        if (st && st->script) return f + after;
     }
     return -1;
+}
+
+// Edit scene: a new game that begins at the scene, stopped at its first
+// frame of play (its enemy script's first step), whether the timeline has
+// played it or not.
+void App::edit_scene(int scene) {
+    if (timeline_has_only_a_new_game()) {
+        new_game_at(scene, 0);
+    } else {
+        scene_ask_ = scene;
+        scene_ask_after_ = 0;
+    }
 }
 
 void App::go_to_scene(int scene) {
@@ -2842,20 +2885,29 @@ void App::go_to_scene(int scene) {
             return;
         }
     // Asked unless the timeline holds no more than a new game's coin and start.
-    bool only_new_game = true;
-    for (size_t l = 0; l < kLanes.size() && only_new_game; ++l) {
+    if (timeline_has_only_a_new_game()) {
+        new_game_at(scene);
+    } else {
+        scene_ask_ = scene;
+        scene_ask_after_ = kSceneShownAfter;
+    }
+}
+
+// Whether the timeline holds nothing played but a new game's coin and start
+// (new_game_at()), so a new game throws nothing away.
+bool App::timeline_has_only_a_new_game() const {
+    for (size_t l = 0; l < kLanes.size(); ++l) {
         const std::vector<Press> p = timeline_.presses(static_cast<int>(l));
         const std::string_view name = kLanes[l].name;
         const int at = name == "coin1" ? kSceneCoinAt : name == "start1" ? kSceneStartAt : -1;
-        only_new_game = p.empty() || (at >= 0 && p.size() == 1 && p[0].start == at && p[0].length == 6);
+        if (!p.empty() && !(at >= 0 && p.size() == 1 && p[0].start == at && p[0].length == 6)) return false;
     }
-    if (only_new_game) new_game_at(scene);
-    else scene_ask_ = scene;
+    return true;
 }
 
 // A new game set to begin at `scene`: a coin and start on the timeline, as a
 // player would put them in, then reach_scene() runs it on to the scene.
-void App::new_game_at(int scene) {
+void App::new_game_at(int scene, int after) {
     doc_.inspect().set_start_scene(scene);
     timeline_.cut(0);
     timeline_.invalidate();
@@ -2868,6 +2920,8 @@ void App::new_game_at(int scene) {
     timeline_.set(lane("coin1"), kSceneCoinAt, kSceneCoinAt + 6, true);
     timeline_.set(lane("start1"), kSceneStartAt, kSceneStartAt + 6, true);
     scene_goal_ = scene;
+    scene_goal_after_ = after;
+    scene_light_.clear();
     paused_ = false;
 }
 
@@ -2875,24 +2929,50 @@ void App::new_game_at(int scene) {
 // stops there. False when there's none to reach.
 bool App::reach_scene() {
     if (scene_goal_ < 0) return false;
+    const auto stop = [&](int at) {
+        if (at >= 0) timeline_.seek(at);
+        scene_goal_ = -1;
+        paused_ = true;
+        tl_show_now_ = true;
+        return true;
+    };
     for (int n = 0; n < 12; ++n) {
         timeline_.advance(Inputs{});
-        for (const Section &x : timeline_.sections())
-            if (x.scene == scene_goal_ && !x.name.starts_with("demo") && scene_shown_at(x) >= 0 &&
-                timeline_.current() >= scene_shown_at(x)) {
-                scene_goal_ = -1;
-                paused_ = true;
-                tl_show_now_ = true;
-                return true;
+        for (const Section &x : timeline_.sections()) {
+            if (x.scene != scene_goal_ || x.name.starts_with("demo")) continue;
+            const int begins = scene_shown_at(x, 0);  // its script's first frame
+            if (begins < 0) continue;
+            if (scene_goal_after_ > 0) {
+                if (timeline_.current() >= begins + scene_goal_after_) return stop(-1);
+                continue;
             }
+            // Its first frame of play that shows it: the picture fades in as
+            // the scene begins, so the first as light as the scene gets then.
+            const int f = timeline_.current() - 1;
+            if (f >= begins) scene_light_.push_back(picture_light());
+            if (f < begins + kSceneFadeIn) continue;
+            const int most = *std::max_element(scene_light_.begin(), scene_light_.end());
+            int at = 0;
+            while (at + 1 < static_cast<int>(scene_light_.size()) && scene_light_[static_cast<size_t>(at)] * 10 < most * 9) ++at;
+            return stop(begins + at + 1);
+        }
         if (timeline_.current() > kSceneStartAt + kSceneWithin) {
             message("The game didn't get to the scene: play to it, or set New games begin at.");
-            scene_goal_ = -1;
-            paused_ = true;
-            return true;
+            return stop(-1);
         }
     }
     return true;
+}
+
+// How light the game's picture is: its pixels' mean of red, green and blue.
+int App::picture_light() {
+    const Game &game = doc_.game();
+    const VideoInfo v = game.video();
+    const u32 *px = game.frame();
+    const size_t n = static_cast<size_t>(v.width) * static_cast<size_t>(v.height);
+    u64 sum = 0;
+    for (size_t i = 0; i < n; i += 3) sum += ((px[i] >> 16) & 255) + ((px[i] >> 8) & 255) + (px[i] & 255);
+    return static_cast<int>(sum / std::max<size_t>(n / 3, 1) / 3);
 }
 
 void App::scene_list(const std::vector<SceneInfo> &scenes, const GameState &g, int shown) {
