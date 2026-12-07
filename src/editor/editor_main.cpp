@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -40,6 +41,10 @@ using namespace tad::frontend;
 using namespace tad::editor;
 
 namespace fs = std::filesystem;
+
+// Droid Sans, built in (tadedit_font.cpp, made by CMake).
+extern const unsigned char kExtraFont[];
+extern const std::size_t kExtraFontSize;
 
 namespace {
 
@@ -120,7 +125,7 @@ const SceneMap *scene_map(const std::vector<SceneInfo> &scenes, int scene, int l
     return own(o);
 }
 
-enum class PathAction { None, SavePatch, ExportRoms, ExportPng, ImportPng, SaveTimeline, LoadTimeline };
+enum class PathAction { None, SavePatch, ExportRoms, SaveRomZip, ExportPng, ImportPng, SaveTimeline, LoadTimeline };
 
 // What changes at frame f of a timeline: "coin1 down, p1_b1 up".
 std::string changes_at(const Timeline &t, int f) {
@@ -203,7 +208,12 @@ private:
     void trace_scene(int scene);
     void frame_preview(u32 frame, u32 attr, float zoom);
     void path_popup();
+    void mod_popup();
     void quit_popup();
+    // The suggested zip for Save as ROM, from the mod's name and version as typed.
+    fs::path zip_suggestion() const;
+    // Whether `path` is where the game's ROMs were loaded from.
+    bool is_source_rom(const fs::path &path) const;
     bool ask_quit_ = false, quit_now_ = false;
     void status_bar();
 
@@ -368,6 +378,11 @@ private:
     std::string path_title_;
     char path_buf_[1024] = {};
     bool open_path_popup_ = false;
+    // The mod's name and version as typed (Save as ROM, File > Mod), and
+    // the zip name last suggested from them.
+    char mod_name_buf_[96] = {}, mod_version_buf_[32] = {};
+    std::string zip_suggested_;
+    bool open_mod_popup_ = false;
     std::mutex dialog_mutex_;
     std::optional<std::string> dialog_result_;
     fs::path patch_path_;
@@ -432,6 +447,13 @@ bool App::init(std::string &error) {
     } else {
         io.IniFilename = nullptr;
     }
+    // The default font, and the letters it lacks (Turkish ones...) from
+    // another merged into it.
+    io.Fonts->AddFontDefault();
+    ImFontConfig extra;
+    extra.MergeMode = true;
+    extra.FontDataOwnedByAtlas = false;
+    io.Fonts->AddFontFromMemoryTTF(const_cast<unsigned char *>(kExtraFont), static_cast<int>(kExtraFontSize), 0.0f, &extra);
     ImGui::StyleColorsDark();
     ImGuiStyle &style = ImGui::GetStyle();
     style.FrameRounding = 2.0f;
@@ -968,6 +990,7 @@ void App::draw_ui() {
     if (show_scenes_) scenes_window();
     if (show_enemy_) enemy_window();
     path_popup();
+    mod_popup();
     quit_popup();
 }
 
@@ -1040,10 +1063,26 @@ void App::menu_bar() {
     if (ImGui::BeginMenu("File")) {
         if (ImGui::MenuItem("Save patch", "Ctrl+S")) do_path(PathAction::SavePatch, patch_path_);
         if (ImGui::MenuItem("Save patch as..."))
-            ask_path(PathAction::SavePatch, "Save the edits as a patch (.tadpatch)", patch_path_);
+            ask_path(PathAction::SavePatch, "Save the edits as a patch (.tadpatch)",
+                     doc_.mod_name().empty() ? patch_path_
+                                             : patch_path_.parent_path() / (doc_.mod_file_stem() + ".tadpatch"));
+        if (ImGui::MenuItem("Save as ROM...")) {
+            std::snprintf(mod_name_buf_, sizeof mod_name_buf_, "%s", doc_.mod_name().c_str());
+            std::snprintf(mod_version_buf_, sizeof mod_version_buf_, "%s", doc_.mod_version().c_str());
+            const fs::path zip = zip_suggestion();
+            zip_suggested_ = zip.filename().string();
+            ask_path(PathAction::SaveRomZip, "Write the ROMs, with the edits, into a zip that plays on its own", zip);
+        }
         if (ImGui::MenuItem("Export ROM files..."))
             ask_path(PathAction::ExportRoms, "Write the set's ROM files, with the edits, into the folder",
-                     work_dir() / (std::string(session_.set.def->name) + "-edited"));
+                     work_dir() / (doc_.mod_name().empty() ? std::string(session_.set.def->name) + "-edited"
+                                                           : doc_.mod_file_stem()));
+        ImGui::Separator();
+        if (ImGui::MenuItem("Mod name and version...")) {
+            std::snprintf(mod_name_buf_, sizeof mod_name_buf_, "%s", doc_.mod_name().c_str());
+            std::snprintf(mod_version_buf_, sizeof mod_version_buf_, "%s", doc_.mod_version().c_str());
+            open_mod_popup_ = true;
+        }
         ImGui::Separator();
         if (ImGui::MenuItem("Quit")) {
             SDL_Event quit{};
@@ -1087,6 +1126,10 @@ void App::menu_bar() {
         ImGui::EndMenu();
     }
     ImGui::Separator();
+    if (!doc_.mod_name().empty()) {
+        ImGui::TextUnformatted((doc_.mod_name() + (doc_.mod_version().empty() ? "" : " " + doc_.mod_version())).c_str());
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("The mod's name and version (File > Mod name and version)");
+    }
     ImGui::TextDisabled("%s%s", patch_path_.filename().string().c_str(), doc_.modified() ? " (modified)" : "");
     status_bar();
     ImGui::EndMainMenuBar();
@@ -2976,6 +3019,46 @@ void App::ask_path(PathAction action, const std::string &title, fs::path suggest
     open_path_popup_ = true;
 }
 
+fs::path App::zip_suggestion() const {
+    const fs::path now(path_buf_);
+    const fs::path dir = path_action_ == PathAction::SaveRomZip && now.has_parent_path() ? now.parent_path() : work_dir();
+    return dir / (doc_.mod_file_stem(mod_name_buf_, mod_version_buf_) + ".zip");
+}
+
+bool App::is_source_rom(const fs::path &path) const {
+    std::error_code ec;
+    const auto same = [&](const fs::path &p) { return fs::exists(p, ec) && fs::equivalent(path, p, ec); };
+    if (!fs::exists(path, ec)) return false;
+    if (same(o_.roms)) return true;
+    // A folder of sets: the set's zip, or its parent's.
+    const romset::SetDef &set = *session_.set.def;
+    if (same(o_.roms / (std::string(set.name) + ".zip"))) return true;
+    return set.parent && same(o_.roms / (std::string(set.parent) + ".zip"));
+}
+
+// File > Mod name and version: what the patch and Save as ROM carry.
+void App::mod_popup() {
+    if (open_mod_popup_) {
+        ImGui::OpenPopup("Mod");
+        open_mod_popup_ = false;
+    }
+    if (!ImGui::BeginPopupModal("Mod", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) return;
+    ImGui::TextUnformatted("The mod's name and version: the patch keeps them, and Save as ROM ends the zip's name with them.");
+    ImGui::SetNextItemWidth(280 * scale_);
+    bool enter = ImGui::InputText("Mod name", mod_name_buf_, sizeof mod_name_buf_, ImGuiInputTextFlags_EnterReturnsTrue);
+    ImGui::SetNextItemWidth(120 * scale_);
+    enter |= ImGui::InputText("Version", mod_version_buf_, sizeof mod_version_buf_, ImGuiInputTextFlags_EnterReturnsTrue);
+    ImGui::TextDisabled("Files: %s.zip, %s.tadpatch", doc_.mod_file_stem(mod_name_buf_, mod_version_buf_).c_str(),
+                        doc_.mod_file_stem(mod_name_buf_, mod_version_buf_).c_str());
+    if (ImGui::Button("OK") || enter) {
+        doc_.set_mod(mod_name_buf_, mod_version_buf_);
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Cancel") || ImGui::IsKeyPressed(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
+}
+
 void App::path_popup() {
     if (open_path_popup_) {
         ImGui::OpenPopup("File");
@@ -2984,8 +3067,27 @@ void App::path_popup() {
     ImGui::SetNextWindowSize(ImVec2(640 * scale_, 0), ImGuiCond_Appearing);
     if (!ImGui::BeginPopupModal("File", nullptr, ImGuiWindowFlags_NoSavedSettings)) return;
     ImGui::TextUnformatted(path_title_.c_str());
+    // Save as ROM: the mod's name and version first; the zip's name ends
+    // with them (unless it was changed by hand).
+    bool ready = true;
+    if (path_action_ == PathAction::SaveRomZip) {
+        bool changed = false;
+        ImGui::SetNextItemWidth(280 * scale_);
+        changed |= ImGui::InputText("Mod name", mod_name_buf_, sizeof mod_name_buf_);
+        ImGui::SetNextItemWidth(120 * scale_);
+        changed |= ImGui::InputText("Version", mod_version_buf_, sizeof mod_version_buf_);
+        const fs::path now(path_buf_);
+        if (changed && now.filename().string() == zip_suggested_) {
+            const fs::path next = now.parent_path() / zip_suggestion().filename();
+            zip_suggested_ = next.filename().string();
+            std::snprintf(path_buf_, sizeof path_buf_, "%s", next.string().c_str());
+        }
+        ready = mod_name_buf_[0] && mod_version_buf_[0];
+        if (!ready) ImGui::TextDisabled("Give the mod a name and a version: the zip's name and the patch carry them.");
+        ImGui::TextUnformatted("Zip:");
+    }
     ImGui::SetNextItemWidth(-1);
-    const bool enter = ImGui::InputText("##path", path_buf_, sizeof path_buf_, ImGuiInputTextFlags_EnterReturnsTrue);
+    const bool enter = ImGui::InputText("##path", path_buf_, sizeof path_buf_, ImGuiInputTextFlags_EnterReturnsTrue) && ready;
     if (ImGui::Button("Browse...")) {
         auto callback = [](void *self, const char *const *files, int) {
             if (!files || !files[0]) return;  // failed or cancelled
@@ -3000,7 +3102,9 @@ void App::path_popup() {
             static const SDL_DialogFileFilter kPatch[] = {{"TAD reComp patch", "tadpatch"}};
             static const SDL_DialogFileFilter kPng[] = {{"PNG picture", "png"}};
             static const SDL_DialogFileFilter kTimeline[] = {{"TAD reComp timeline", "tadtimeline"}};
+            static const SDL_DialogFileFilter kZip[] = {{"Zip archive", "zip"}};
             const SDL_DialogFileFilter *filters = path_action_ == PathAction::SavePatch ? kPatch
+                                                  : path_action_ == PathAction::SaveRomZip ? kZip
                                                   : path_action_ == PathAction::SaveTimeline || path_action_ == PathAction::LoadTimeline
                                                       ? kTimeline
                                                       : kPng;
@@ -3011,7 +3115,10 @@ void App::path_popup() {
         }
     }
     ImGui::SameLine();
-    if (ImGui::Button("OK") || enter) {
+    ImGui::BeginDisabled(!ready);
+    const bool ok = ImGui::Button("OK");
+    ImGui::EndDisabled();
+    if (ok || enter) {
         const PathAction action = path_action_;
         path_action_ = PathAction::None;
         ImGui::CloseCurrentPopup();
@@ -3043,6 +3150,12 @@ void App::do_path(PathAction action, const fs::path &path) {
         break;
     case PathAction::ExportRoms:
         if (doc_.export_rom_files(path, error)) message("ROM files written to " + path.string());
+        else message("not written: " + error);
+        break;
+    case PathAction::SaveRomZip:
+        doc_.set_mod(mod_name_buf_, mod_version_buf_);
+        if (is_source_rom(path)) message("not written: the game's ROMs were loaded from " + path.string());
+        else if (doc_.save_rom_zip(path, error)) message("written " + path.string() + "; play it with --roms " + path.string());
         else message("not written: " + error);
         break;
     case PathAction::ExportPng: {

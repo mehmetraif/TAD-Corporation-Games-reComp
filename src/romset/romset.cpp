@@ -37,6 +37,19 @@ std::optional<std::vector<u8>> read_file(const fs::path &p) {
     return std::vector<u8>(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
 }
 
+// Whether the zip holds every file the set needs, by name and size (as
+// tadedit's Save as ROM writes them, edited, so their CRCs differ).
+bool holds_all(const fs::path &zip_path, const SetDef &set) {
+    ZipArchive zip;
+    std::string error;
+    if (!zip.open(zip_path, error)) return false;
+    return std::all_of(set.roms.begin(), set.roms.end(), [&](const Rom &rom) {
+        return rom.optional || std::any_of(zip.entries().begin(), zip.entries().end(), [&](const ZipArchive::Entry &e) {
+                   return iequals(base_name(e.name), rom.name) && e.size == rom.size;
+               });
+    });
+}
+
 }  // namespace
 
 void FileSource::add(const fs::path &zip_or_dir) {
@@ -116,7 +129,9 @@ FileSource sources_for(const SetDef &set, const fs::path &roms) {
     };
     if (is_zip(roms)) {
         src.add(roms);
-        if (set.parent) add_set(roms.parent_path(), set.parent);
+        // Not when it holds the set whole: the parent's dumps would take
+        // the place of the files it holds edited.
+        if (set.parent && !holds_all(roms, set)) add_set(roms.parent_path(), set.parent);
     } else if (fs::is_directory(roms, ec)) {
         add_set(roms, set.name);
         if (iequals(roms.filename().string(), set.name)) {

@@ -122,7 +122,7 @@ The programs then say `68000: native code generated from …` at start; `--inter
 
 ![tadedit: the game running with its sprites outlined, the sprite tiles, the editor with a sprite open, the tilemaps, the sprite list and the palette](docs/images/tadedit.png)
 
-`tadedit` plays a game and edits its graphics while it runs: sprites, background and foreground tiles, text. Every stroke shows in the running game at once. Your edits are saved as a patch (`.tadpatch`) that the programs apply with `--patch`, or as ROM files to burn EPROMs. Your dumps are never changed.
+`tadedit` plays a game and edits its graphics while it runs: sprites, background and foreground tiles, text. Every stroke shows in the running game at once. Your edits are saved as a patch (`.tadpatch`) that the programs apply with `--patch`, as a ROM zip named after your mod (`bloodbro-MyMod-1.0.zip`, *File > Save as ROM*), or as ROM files to burn EPROMs. Your dumps are never changed.
 
 ```sh
 ./tadedit --roms ~/roms/bloodbro.zip

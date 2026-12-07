@@ -77,7 +77,19 @@ public:
     // Hands edited graphics to the game (decodes them again); once a frame.
     void sync();
     // Edited since loading or the last save.
-    bool modified() const { return saved_ != static_cast<long>(undo_.size()) || pending_ != nullptr; }
+    bool modified() const {
+        return saved_ != static_cast<long>(undo_.size()) || pending_ != nullptr || mod_changed_;
+    }
+
+    // The mod's name and version, saved in the patch: from the patches
+    // loaded with the game (the last that has them) until set.
+    const std::string &mod_name() const { return mod_name_; }
+    const std::string &mod_version() const { return mod_version_; }
+    void set_mod(const std::string &name, const std::string &version);
+    // "<set>-<name>-<version>": a file name for the mod's files, with what
+    // a file name can't hold made '_' (just the set's without a name).
+    std::string mod_file_stem() const { return mod_file_stem(mod_name_, mod_version_); }
+    std::string mod_file_stem(const std::string &name, const std::string &version) const;
 
     // The ROMs as their files hold them, with the edits (and the patches
     // loaded with the game).
@@ -86,6 +98,8 @@ public:
     romset::Patch patch() const;
     bool save_patch(const std::filesystem::path &path, std::string &error);
     bool export_rom_files(const std::filesystem::path &dir, std::string &error) const;
+    // The ROM files with the edits, in a zip that plays on its own.
+    bool save_rom_zip(const std::filesystem::path &path, std::string &error) const;
 
 private:
     // A tile's pens, or (bank < 0) bytes of the region regions_[-1 - bank]
@@ -112,6 +126,8 @@ private:
     bool decode_ = false;
     std::vector<std::string> regions_;  // regions edited as bytes
     bool bytes_changed_ = false;
+    std::string mod_name_, mod_version_;
+    bool mod_changed_ = false;  // since the last save
 };
 
 }  // namespace tad::editor

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Reads the files of a zip archive (stored or deflated entries).
+// Reads the files of a zip archive (stored or deflated entries), and writes
+// one (stored).
 #pragma once
 
 #include <filesystem>
@@ -35,5 +36,17 @@ private:
     std::vector<u8> data_;
     std::vector<Entry> entries_;
 };
+
+// A file to put in a zip.
+struct ZipFile {
+    std::string name;
+    std::vector<u8> data;
+};
+
+// Writes `files`, stored (not compressed) and dated 1980-01-01 so that the
+// same files make the same archive, with the archive's `comment` (up to
+// 65535 bytes). The file at `path` is replaced whole or not at all.
+bool write_zip(const std::filesystem::path &path, const std::vector<ZipFile> &files, const std::string &comment,
+               std::string &error);
 
 }  // namespace tad::romset
