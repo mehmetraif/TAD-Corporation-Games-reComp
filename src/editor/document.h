@@ -54,6 +54,9 @@ public:
     // Bytes of a ROM region other than the graphics (the program's: a
     // scene's map, say), edited with undo like the tiles.
     std::span<const u8> region(const std::string &name) const { return session_.set.region(name); }
+    // The same, as dumped (before the patches and the edits): empty if the
+    // dump wasn't kept.
+    std::span<const u8> dumped_region(const std::string &name) const { return session_.dumped.region(name); }
     void write_bytes(const std::string &region, u32 offset, std::span<const u8> bytes);
     // Whether such bytes changed (written, undone, redone) since the last call.
     bool take_bytes_changed() {

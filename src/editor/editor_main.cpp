@@ -9,11 +9,13 @@
 #include <SDL3/SDL_main.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <fstream>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -23,11 +25,13 @@
 
 #include "boards/games.h"
 #include "editor/document.h"
+#include "editor/scene_trace.h"
 #include "editor/timeline.h"
 #include "frontend/controls.h"
 #include "frontend/options.h"
 #include "frontend/png.h"
 #include "imgui.h"
+#include "imgui_internal.h"  // the windows, for a script's "windows" dump
 #include "imgui_impl_sdl3.h"
 #include "imgui_impl_sdlrenderer3.h"
 
@@ -162,6 +166,12 @@ public:
     void self_test() { self_test_ = true; }
     // The Scenes window's tab to show first: 0 Scenes, 1 Enemies, 2 Objects.
     void open_scenes_tab(int tab) { scenes_tab_ = tab; }
+    // Picks a spawn step (SpawnStep::at) for the Enemy window.
+    void pick_step(u32 at) { pick_spawn(at); }
+    // Drives the UI from a script of mouse, key and text input (one line a
+    // command, see script_step()), for tests and for trying it out without
+    // a person at it. The editor quits at its end.
+    bool load_script(const fs::path &path, std::string &error);
     // Opens tiles from the start: "BANK:CODE[:WxH]" (bank by number, code in hex).
     bool open_at_start(const std::string &what);
     // Loads a timeline (.tadtimeline), runs through it and stops at frame
@@ -175,6 +185,7 @@ private:
     void draw_ui();
     void shortcuts();
     void menu_bar();
+    void dock_space();
     void game_window();
     void tiles_window();
     void editor_window();
@@ -187,7 +198,13 @@ private:
     void enemies_tab(const std::vector<SceneInfo> &scenes, const GameState &g, int scene);
     void objects_tab(const std::vector<SceneInfo> &scenes, int scene);
     void scene_layout(const std::vector<SceneInfo> &scenes, int scene, ImVec2 origin, float sx, float sy, bool *took_click);
+    void enemy_window();
+    bool scene_frames(int scene, int *from, int *to) const;
+    void trace_scene(int scene);
+    void frame_preview(u32 frame, u32 attr, float zoom);
     void path_popup();
+    void quit_popup();
+    bool ask_quit_ = false, quit_now_ = false;
     void status_bar();
 
     // Helpers.
@@ -208,6 +225,19 @@ private:
     // Changes a number in the program ROM (an edit of scene `scene`): the
     // timeline runs again from where that scene first comes.
     void set_rom(const RomValue &v, int value, int scene);
+    // A number of the program ROM in a table: drag it, or click it and type;
+    // one undo step for each. Changed from the dump, it's tinted, and a
+    // right-click puts the dump's back. True: *out is the new value.
+    bool rom_input(const char *id, const RomValue &v, int shown_dy, int *out, bool hex = false);
+    bool field_input(const char *id, const RomValue &v, SlotField::Shown shown, int *out);
+    bool dumped_value(const RomValue &v, int *was) const;
+    void edit_gesture();  // after an input: its edits undo as one step
+    bool end_edit_soon_ = false;
+    bool script_step();  // false: quit
+    void push_mouse(float x, float y);
+    void push_button(float x, float y, bool down, bool right, int clicks);
+    void push_key(const std::string &name, const std::vector<std::string> &mods, bool down);
+    void dump_windows(const fs::path &path) const;
 
     const Options &o_;
     Session &session_;
@@ -237,7 +267,8 @@ private:
 
     // Windows.
     bool show_game_ = true, show_tiles_ = true, show_editor_ = true, show_palette_ = true, show_tilemap_ = true,
-         show_sprites_ = true, show_timeline_ = true, show_scenes_ = true;
+         show_sprites_ = true, show_timeline_ = true, show_scenes_ = true, show_enemy_ = true;
+    bool reset_layout_ = false;
 
     // Timeline window.
     float tl_zoom_ = 3.0f;    // pixels a frame (before the display's scale)
@@ -295,8 +326,22 @@ private:
     int scene_pick_ = -1;     // the scene its tabs show; -1: the one on screen
     int scenes_tab_ = -1;     // a tab to open (open_scenes_tab()), once
     u32 hot_step_ = 0;        // SpawnStep::at picked (in the window or on the game)
+    // Bring a window to the front (its tab, docked) the next time it's drawn.
+    bool focus_editor_ = false, focus_enemy_ = false, focus_scenes_ = true;
+    bool scroll_to_step_ = false;  // the Enemies tab shows hot_step_
+    u32 scroll_at_ = 0, flash_at_ = 0;  // a step the Enemies tab shows (and lights up for a moment)
+    u64 flash_until_ = 0;
+    void pick_spawn(u32 at, bool from_list = false) {
+        hot_step_ = at;
+        if (!at) return;
+        focus_enemy_ = true;
+        if (!from_list) {
+            scroll_to_step_ = true;
+            scenes_tab_ = 1;
+        }
+    }
     u32 hot_object_ = 0;      // SceneObject::record picked
-    bool hit_boxes_ = true;   // what can hit or be hit, as the game has it now
+    bool hit_boxes_ = false;  // what can hit or be hit, as the game has it now
     bool layout_ = true;      // the scene's objects and where its enemies come in, from the ROM
     struct Drag {
         RomValue x, y;  // as they were when the drag began
@@ -304,6 +349,17 @@ private:
         ImVec2 from;
     };
     std::optional<Drag> drag_;
+    // The Enemy window: a traced run of the picked scene (scene_trace.h).
+    struct Traced {
+        int scene = -1;
+        int from = 0, to = 0;  // the frames traced
+        bool stale = false;    // the program ROM changed since
+        std::vector<SlotLife> lives;
+    };
+    Traced traced_;
+    bool rom_fields_only_ = true;
+    Texture preview_tex_;
+    std::vector<u32> preview_px_;
     Texture map_tex_;
     std::vector<u32> map_px_;
 
@@ -318,6 +374,19 @@ private:
 
     std::string status_;
     u64 status_until_ = 0;
+
+    // A UI script (--ui-script).
+    struct ScriptLine {
+        int line = 0;
+        std::vector<std::string> words;
+    };
+    std::vector<ScriptLine> script_;
+    size_t script_at_ = 0;
+    int script_phase_ = 0;  // frames into the line
+    int script_wait_ = 0;   // frames to wait before the next line
+    std::string script_text_;          // a text event's characters (kept while SDL reads them)
+    std::vector<SDL_Scancode> script_held_;  // keys the script holds down, for the game too
+    fs::path script_shot_, script_dump_;     // to write once the frame is drawn
 };
 
 App::~App() {
@@ -353,7 +422,8 @@ bool App::init(std::string &error) {
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     ImGuiIO &io = ImGui::GetIO();
-    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_DockingEnable;
+    io.ConfigDragClickToInputText = true;  // a click on a number types it, a drag changes it
     if (!o_.saves.empty()) {
         std::error_code ec;
         fs::create_directories(o_.saves, ec);
@@ -459,6 +529,7 @@ void App::open_block(const Block &block) {
     bg_ = std::min(bg_, pens - 1);
     show_editor_ = true;
     fit_zoom_ = true;
+    focus_editor_ = true;
 }
 
 void App::select_tile(int bank, u32 code, u32 colour) {
@@ -501,7 +572,7 @@ void App::run_game() {
     if (game_focus_ && !ImGui::GetIO().WantTextInput) {
         const bool *keys = SDL_GetKeyboardState(nullptr);
         for (const auto &[control, sc] : kKeys)
-            if (keys[sc]) press(in, control);
+            if (keys[sc] || std::find(script_held_.begin(), script_held_.end(), sc) != script_held_.end()) press(in, control);
     }
     timeline_.advance(in);
     push_audio();
@@ -525,12 +596,16 @@ void App::run(int frames, const fs::path &screenshot) {
     u64 next = SDL_GetTicksNS();
     bool running = true;
     for (int frame = 0; running; ++frame) {
+        if (!script_.empty() && !script_step()) running = false;
         SDL_Event e;
         while (SDL_PollEvent(&e)) {
             ImGui_ImplSDL3_ProcessEvent(&e);
-            if (e.type == SDL_EVENT_QUIT) running = false;
-            if (e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED && e.window.windowID == SDL_GetWindowID(window_))
-                running = false;
+            // Unsaved edits: ask first.
+            if (e.type == SDL_EVENT_QUIT ||
+                (e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED && e.window.windowID == SDL_GetWindowID(window_))) {
+                if (doc_.modified()) ask_quit_ = true;
+                else running = false;
+            }
         }
         {
             std::lock_guard lock(dialog_mutex_);
@@ -540,10 +615,19 @@ void App::run(int frames, const fs::path &screenshot) {
             }
         }
 
+        // An input let go last frame: its edits are one undo step.
+        if (end_edit_soon_) {
+            doc_.end_edit();
+            end_edit_soon_ = false;
+        }
         doc_.sync();
         // Program bytes undone or redone: the game runs again from its start.
         if (doc_.take_bytes_changed()) timeline_.changed_from(0);
         run_game();
+        // An edit while paused: the frame on screen runs again with it, once
+        // the edit is done (a drag or typing edits as it goes).
+        if (paused_ && timeline_.stale() && !ImGui::IsMouseDown(ImGuiMouseButton_Left) && !ImGui::IsAnyItemActive())
+            timeline_.seek(timeline_.current());
         palette_ = doc_.inspect().palette();
         // The sprites on screen (boards list unused entries too, off it).
         sprites_ = doc_.inspect().sprites();
@@ -558,12 +642,21 @@ void App::run(int frames, const fs::path &screenshot) {
         if (self_test_) self_test_step(frame);
         ImGui::NewFrame();
         draw_ui();
+        if (quit_now_) running = false;
         ImGui::Render();
         const ImGuiIO &io = ImGui::GetIO();
         SDL_SetRenderScale(renderer_, io.DisplayFramebufferScale.x, io.DisplayFramebufferScale.y);
         SDL_SetRenderDrawColor(renderer_, 24, 24, 28, 255);
         SDL_RenderClear(renderer_);
         ImGui_ImplSDLRenderer3_RenderDrawData(ImGui::GetDrawData(), renderer_);
+        if (!script_shot_.empty()) {
+            save_screenshot(script_shot_);
+            script_shot_.clear();
+        }
+        if (!script_dump_.empty()) {
+            dump_windows(script_dump_);
+            script_dump_.clear();
+        }
         if (frames && frame + 1 >= frames) {
             if (!screenshot.empty()) save_screenshot(screenshot);
             running = false;
@@ -575,6 +668,221 @@ void App::run(int frames, const fs::path &screenshot) {
         if (now < next) SDL_DelayNS(next - now);
         else if (now - next > 4 * period) next = now;
     }
+}
+
+// ---------------------------------------------------------------------------
+// UI scripts (--ui-script): input as a person would give it, line by line.
+// ---------------------------------------------------------------------------
+
+bool App::load_script(const fs::path &path, std::string &error) {
+    std::ifstream in(path);
+    if (!in) {
+        error = "can't read " + path.string();
+        return false;
+    }
+    std::string text;
+    for (int n = 1; std::getline(in, text); ++n) {
+        ScriptLine l;
+        l.line = n;
+        for (size_t i = 0; i < text.size();) {
+            if (std::isspace(static_cast<unsigned char>(text[i]))) {
+                ++i;
+            } else if (text[i] == '#') {
+                break;
+            } else if (text[i] == '"') {
+                const size_t end = text.find('"', i + 1);
+                l.words.push_back(text.substr(i + 1, end == std::string::npos ? std::string::npos : end - i - 1));
+                i = end == std::string::npos ? text.size() : end + 1;
+            } else {
+                size_t end = i;
+                while (end < text.size() && !std::isspace(static_cast<unsigned char>(text[end]))) ++end;
+                l.words.push_back(text.substr(i, end - i));
+                i = end;
+            }
+        }
+        if (!l.words.empty()) script_.push_back(std::move(l));
+    }
+    if (script_.empty()) {
+        error = path.string() + ": no commands";
+        return false;
+    }
+    return true;
+}
+
+void App::push_mouse(float x, float y) {
+    SDL_Event e{};
+    e.type = SDL_EVENT_MOUSE_MOTION;
+    e.motion.windowID = SDL_GetWindowID(window_);
+    e.motion.x = x;
+    e.motion.y = y;
+    SDL_PushEvent(&e);
+}
+
+void App::push_button(float x, float y, bool down, bool right, int clicks) {
+    SDL_Event e{};
+    e.type = down ? SDL_EVENT_MOUSE_BUTTON_DOWN : SDL_EVENT_MOUSE_BUTTON_UP;
+    e.button.windowID = SDL_GetWindowID(window_);
+    e.button.button = static_cast<Uint8>(right ? SDL_BUTTON_RIGHT : SDL_BUTTON_LEFT);
+    e.button.down = down;
+    e.button.clicks = static_cast<Uint8>(clicks);
+    e.button.x = x;
+    e.button.y = y;
+    SDL_PushEvent(&e);
+}
+
+void App::push_key(const std::string &name, const std::vector<std::string> &mods, bool down) {
+    const SDL_Scancode sc = SDL_GetScancodeFromName(name.c_str());
+    if (sc == SDL_SCANCODE_UNKNOWN) {
+        std::fprintf(stderr, "script: no key named %s\n", name.c_str());
+        return;
+    }
+    SDL_Keymod mod = SDL_KMOD_NONE;
+    for (const std::string &m : mods) {
+        if (m == "ctrl") mod |= SDL_KMOD_LCTRL;
+        else if (m == "shift") mod |= SDL_KMOD_LSHIFT;
+        else if (m == "alt") mod |= SDL_KMOD_LALT;
+    }
+    SDL_Event e{};
+    e.type = down ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP;
+    e.key.windowID = SDL_GetWindowID(window_);
+    e.key.scancode = sc;
+    e.key.key = SDL_GetKeyFromScancode(sc, mod, false);
+    // The modifiers go up with the key (ImGui takes them from each event).
+    e.key.mod = down ? mod : SDL_KMOD_NONE;
+    e.key.down = down;
+    SDL_PushEvent(&e);
+    // The game reads the keyboard's state, which pushed events don't change.
+    std::erase(script_held_, sc);
+    if (down) script_held_.push_back(sc);
+}
+
+// One frame of the script. Commands (coordinates in the window's pixels, as
+// in its screenshots):
+//   wait N                     let N frames pass
+//   move X Y                   the mouse goes to X Y
+//   click X Y [right] [double]
+//   drag X1 Y1 X2 Y2 [right] [steps N]
+//   key NAME [ctrl] [shift] [alt]   press and let go (SDL key names: A, Return, F5, Left...)
+//   hold NAME FRAMES           hold a key (the game's keys reach it once the game was clicked)
+//   text "STRING"              type
+//   wheel DY [X Y]             scroll (at X Y)
+//   screenshot FILE            the window as a PNG, once this frame is drawn
+//   windows FILE               each window's name, position and size, as text
+//   place NAME X Y [W H]       move (and size) a window, and bring it to the front
+//   echo WORDS                 print
+//   quit
+bool App::script_step() {
+    if (script_wait_ > 0) {
+        --script_wait_;
+        return true;
+    }
+    if (script_at_ >= script_.size()) return false;
+    const ScriptLine &l = script_[script_at_];
+    const std::vector<std::string> &w = l.words;
+    const std::string &op = w[0];
+    const auto num = [&](size_t i) { return i < w.size() ? std::strtof(w[i].c_str(), nullptr) : 0.0f; };
+    const auto has = [&](const char *word) { return std::find(w.begin() + 1, w.end(), word) != w.end(); };
+    int &ph = script_phase_;
+    if (ph == 0) {
+        std::string all;
+        for (const std::string &x : w) all += (all.empty() ? "" : " ") + x;
+        std::printf("script %d: %s\n", l.line, all.c_str());
+        std::fflush(stdout);
+    }
+    bool done = true;
+    if (op == "wait") {
+        script_wait_ = std::max(static_cast<int>(num(1)), 1) - 1;
+    } else if (op == "move") {
+        push_mouse(num(1), num(2));
+    } else if (op == "click") {
+        const bool right = has("right"), twice = has("double");
+        const float x = num(1), y = num(2);
+        if (ph == 0) push_mouse(x, y);
+        else push_button(x, y, ph % 2 == 1, right, ph >= 3 ? 2 : 1);
+        done = ph == (twice ? 4 : 2);
+    } else if (op == "drag") {
+        int steps = 10;
+        for (size_t i = 5; i + 1 < w.size(); ++i)
+            if (w[i] == "steps") steps = std::max(1, std::atoi(w[i + 1].c_str()));
+        const bool right = has("right");
+        const float x1 = num(1), y1 = num(2), x2 = num(3), y2 = num(4);
+        if (ph == 0) {
+            push_mouse(x1, y1);
+        } else if (ph == 1) {
+            push_button(x1, y1, true, right, 1);
+        } else if (ph <= steps + 1) {
+            const float t = static_cast<float>(ph - 1) / static_cast<float>(steps);
+            push_mouse(x1 + (x2 - x1) * t, y1 + (y2 - y1) * t);
+        } else {
+            push_button(x2, y2, false, right, 1);
+        }
+        done = ph == steps + 2;
+    } else if (op == "key") {
+        const std::vector<std::string> mods(w.begin() + std::min<size_t>(2, w.size()), w.end());
+        push_key(w.size() > 1 ? w[1] : "", mods, ph == 0);
+        done = ph == 1;
+    } else if (op == "hold") {
+        push_key(w.size() > 1 ? w[1] : "", {}, ph == 0);
+        if (ph == 0) script_wait_ = std::max(static_cast<int>(num(2)), 1) - 1;
+        done = ph == 1;
+    } else if (op == "text") {
+        script_text_ = w.size() > 1 ? w[1] : "";
+        SDL_Event e{};
+        e.type = SDL_EVENT_TEXT_INPUT;
+        e.text.windowID = SDL_GetWindowID(window_);
+        e.text.text = script_text_.c_str();
+        SDL_PushEvent(&e);
+    } else if (op == "wheel") {
+        if (w.size() >= 4) push_mouse(num(2), num(3));
+        SDL_Event e{};
+        e.type = SDL_EVENT_MOUSE_WHEEL;
+        e.wheel.windowID = SDL_GetWindowID(window_);
+        e.wheel.y = num(1);
+        SDL_PushEvent(&e);
+    } else if (op == "screenshot" && w.size() > 1) {
+        script_shot_ = w[1];
+    } else if (op == "windows" && w.size() > 1) {
+        script_dump_ = w[1];
+    } else if (op == "place" && w.size() >= 4) {
+        const char *name = w[1].c_str();
+        if (!ImGui::FindWindowByName(name)) {
+            std::fprintf(stderr, "script %d: no window named %s\n", l.line, name);
+            return false;
+        }
+        ImGui::DockBuilderDockWindow(name, 0);  // out of the dock
+        ImGui::SetWindowPos(name, ImVec2(num(2), num(3)));
+        if (w.size() >= 6) ImGui::SetWindowSize(name, ImVec2(num(4), num(5)));
+        ImGui::SetWindowFocus(name);
+    } else if (op == "echo") {
+    } else if (op == "quit") {
+        return false;
+    } else {
+        std::fprintf(stderr, "script %d: no such command, or missing words: %s\n", l.line, op.c_str());
+        return false;
+    }
+    if (done) {
+        ++script_at_;
+        ph = 0;
+    } else {
+        ++ph;
+    }
+    return true;
+}
+
+void App::dump_windows(const fs::path &path) const {
+    FILE *f = std::fopen(path.string().c_str(), "w");
+    if (!f) return;
+    for (const ImGuiWindow *w : GImGui->Windows) {
+        // Docked windows are drawn as children of the dock's.
+        if (!w->WasActive || w->Hidden || ((w->Flags & ImGuiWindowFlags_ChildWindow) && !w->DockIsActive)) continue;
+        if (w->Flags & ImGuiWindowFlags_NoTitleBar && !w->DockIsActive) continue;  // the dock's own
+        std::fprintf(f, "%s\t%.0f %.0f %.0f %.0f%s\n", w->Name, w->Pos.x, w->Pos.y, w->Size.x, w->Size.y,
+                     w->Collapsed            ? "\tcollapsed"
+                     : !w->DockIsActive      ? ""
+                     : w->DockTabIsVisible   ? "\tdocked"
+                                             : "\ta tab behind another");
+    }
+    std::fclose(f);
 }
 
 void App::save_screenshot(const fs::path &path) {
@@ -649,6 +957,7 @@ void App::self_test_step(int frame) {
 void App::draw_ui() {
     shortcuts();
     menu_bar();
+    dock_space();
     if (show_game_) game_window();
     if (show_tiles_) tiles_window();
     if (show_editor_) editor_window();
@@ -657,8 +966,56 @@ void App::draw_ui() {
     if (show_sprites_) sprites_window();
     if (show_timeline_) timeline_window();
     if (show_scenes_) scenes_window();
+    if (show_enemy_) enemy_window();
     path_popup();
-    status_bar();
+    quit_popup();
+}
+
+void App::quit_popup() {
+    if (ask_quit_) {
+        ImGui::OpenPopup("Quit?");
+        ask_quit_ = false;
+    }
+    if (!ImGui::BeginPopupModal("Quit?", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
+    ImGui::Text("The edits aren't saved in %s.", patch_path_.filename().string().c_str());
+    if (ImGui::Button("Save and quit")) {
+        do_path(PathAction::SavePatch, patch_path_);
+        quit_now_ = !doc_.modified();
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Quit without saving")) quit_now_ = true;
+    ImGui::SameLine();
+    if (ImGui::Button("Cancel") || ImGui::IsKeyPressed(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
+}
+
+// The windows dock into the main window. Their place at first (and after
+// Windows > Reset layout): the game; its tiles over its tilemaps; the editor
+// and the scenes as tabs; below, the timeline, and the enemy, the sprites and
+// the palette as tabs. A layout of the user's own is kept in --saves.
+void App::dock_space() {
+    const ImGuiViewport *vp = ImGui::GetMainViewport();
+    const ImGuiID id = ImHashStr("tadedit dock");
+    if (reset_layout_ || !ImGui::DockBuilderGetNode(id)) {
+        reset_layout_ = false;
+        ImGui::DockBuilderRemoveNode(id);
+        ImGui::DockBuilderAddNode(id, ImGuiDockNodeFlags_DockSpace);
+        ImGui::DockBuilderSetNodeSize(id, vp->WorkSize);
+        ImGuiID top = 0, bottom = 0, game = 0, rest = 0, mid = 0, right = 0, tiles = 0, maps = 0, timeline = 0, side = 0;
+        ImGui::DockBuilderSplitNode(id, ImGuiDir_Down, 0.345f, &bottom, &top);
+        ImGui::DockBuilderSplitNode(top, ImGuiDir_Left, 0.34f, &game, &rest);
+        ImGui::DockBuilderSplitNode(rest, ImGuiDir_Left, 0.41f, &mid, &right);
+        ImGui::DockBuilderSplitNode(mid, ImGuiDir_Up, 0.55f, &tiles, &maps);
+        ImGui::DockBuilderSplitNode(bottom, ImGuiDir_Left, 0.615f, &timeline, &side);
+        const std::pair<const char *, ImGuiID> places[] = {
+            {"Game", game},         {"Tiles", tiles},  {"Tilemaps", maps},   {"Editor", right},  {"Scenes", right},
+            {"Timeline", timeline}, {"Enemy", side},   {"Sprites", side},    {"Palette", side},
+        };
+        for (const auto &[name, node] : places) ImGui::DockBuilderDockWindow(name, node);
+        ImGui::DockBuilderFinish(id);
+    }
+    ImGui::DockSpaceOverViewport(id, vp);
 }
 
 void App::shortcuts() {
@@ -724,24 +1081,26 @@ void App::menu_bar() {
         ImGui::MenuItem("Sprites", nullptr, &show_sprites_);
         ImGui::MenuItem("Timeline", nullptr, &show_timeline_);
         ImGui::MenuItem("Scenes", nullptr, &show_scenes_, !doc_.inspect().scenes().empty());
+        ImGui::MenuItem("Enemy", nullptr, &show_enemy_, !doc_.inspect().slot_tables().empty());
+        ImGui::Separator();
+        if (ImGui::MenuItem("Reset layout")) reset_layout_ = true;
         ImGui::EndMenu();
     }
     ImGui::Separator();
     ImGui::TextDisabled("%s%s", patch_path_.filename().string().c_str(), doc_.modified() ? " (modified)" : "");
+    status_bar();
     ImGui::EndMainMenuBar();
 }
 
+// The last message, for a few seconds, at the end of the menu bar (where it
+// covers nothing).
 void App::status_bar() {
     if (status_.empty() || SDL_GetTicks() > status_until_) return;
-    const ImGuiViewport *vp = ImGui::GetMainViewport();
-    ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + 8, vp->WorkPos.y + vp->WorkSize.y - 8), ImGuiCond_Always,
-                            ImVec2(0, 1));
-    ImGui::SetNextWindowBgAlpha(0.85f);
-    ImGui::Begin("##status", nullptr,
-                 ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoInputs |
-                     ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoSavedSettings);
+    ImGui::Separator();
+    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.85f, 0.4f, 1.0f));
     ImGui::TextUnformatted(status_.c_str());
-    ImGui::End();
+    ImGui::PopStyleColor();
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", status_.c_str());
 }
 
 // The game, with the sprites outlined; clicking one opens it in the editor.
@@ -1015,6 +1374,11 @@ void flood(std::vector<u8> &pens, int w, int h, int x, int y, u8 pen) {
 void App::editor_window() {
     ImGui::SetNextWindowPos(ImVec2(984 * scale_, 30 * scale_), ImGuiCond_FirstUseEver);
     ImGui::SetNextWindowSize(ImVec2(608 * scale_, 552 * scale_), ImGuiCond_FirstUseEver);
+    if (focus_editor_) {
+        ImGui::SetNextWindowFocus();
+        focus_editor_ = false;
+        focus_scenes_ = false;
+    }
     if (!ImGui::Begin("Editor", &show_editor_)) {
         ImGui::End();
         return;
@@ -1477,8 +1841,23 @@ void App::timeline_window() {
     if (t.current() < t.length()) ImGui::TextDisabled("playing the timeline back");
     else ImGui::TextColored(ImVec4(1.0f, 0.35f, 0.3f, 1.0f), paused_ ? "at the end: playing records" : "recording");
 
-    if (ImGui::Button("Record from here")) t.cut(t.current());
+    // It throws inputs away (no undo for the timeline yet): ask first.
+    if (ImGui::Button("Record from here")) {
+        if (t.current() < t.length()) ImGui::OpenPopup("Record from here?");
+        else t.cut(t.current());
+    }
     ImGui::SetItemTooltip("Throws the inputs after this frame away: what you play from here is recorded");
+    if (ImGui::BeginPopupModal("Record from here?", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::Text("The inputs of frames %d to %d go, and can't come back (save the timeline first to keep them).",
+                    t.current(), t.length() - 1);
+        if (ImGui::Button("Throw them away")) {
+            t.cut(t.current());
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel") || ImGui::IsKeyPressed(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
     ImGui::SameLine();
     if (ImGui::Button("Save..."))
         ask_path(PathAction::SaveTimeline, "Save the timeline's inputs (.tadtimeline)", timeline_path_);
@@ -1595,9 +1974,21 @@ void App::timeline_window() {
             const FrameState *st = t.state_at(f), *before = t.state_at(f - 1);
             if (!st || !before || st->script == before->script || !spawn_at.count(st->script)) continue;
             const float x = fx(f);
-            dl->AddLine(ImVec2(x, y_phase + 1), ImVec2(x, y_phase + 5 * s), spawn_at[st->script]->at == hot_step_
-                                                                                 ? IM_COL32(255, 255, 255, 255)
-                                                                                 : IM_COL32(255, 160, 230, 200));
+            dl->AddRectFilled(ImVec2(x - 1 * s, y_phase + 1), ImVec2(x + 2 * s, y_phase + phase_h - 1),
+                              spawn_at[st->script]->at == hot_step_ ? IM_COL32(255, 255, 255, 255)
+                                                                    : IM_COL32(255, 160, 230, 220));
+        }
+        // What the game did after an edit, as it did it before: hatched,
+        // until those frames run again.
+        if (const int old = t.old_from(); old < end) {
+            const float x0 = std::max(fx(old), left), x1 = std::min(fx(end), clip_max.x);
+            if (x0 < x1) {
+                dl->AddRectFilled(ImVec2(x0, y_phase), ImVec2(x1, y_phase + phase_h), IM_COL32(20, 20, 24, 150));
+                dl->PushClipRect(ImVec2(x0, y_phase), ImVec2(x1, y_phase + phase_h), true);
+                for (float x = x0 - phase_h; x < x1; x += 6 * s)
+                    dl->AddLine(ImVec2(x, y_phase + phase_h), ImVec2(x + phase_h, y_phase), IM_COL32(200, 200, 200, 90));
+                dl->PopClipRect();
+            }
         }
     } else {
         band(0, ph.credit >= 0 ? ph.credit : end, IM_COL32(70, 80, 150, 255), "attract mode, demo");
@@ -1700,20 +2091,26 @@ void App::timeline_window() {
                 phase = t.section_names()[st->section];
                 if (st->enemies != 0xff)
                     phase += ", " + std::to_string(st->enemies_left) + " of " + std::to_string(st->enemies) + " enemies left";
-                // An enemy that came in about here.
-                for (int f = std::max(mf - 1, 1); f <= mf + 1; ++f) {
+                // An enemy that came in about here (within a few pixels: the nearest).
+                const int reach = std::max(1, static_cast<int>(6 * s / px));
+                int near = -1;
+                for (int f = std::max(mf - reach, 1); f <= mf + reach; ++f) {
                     const FrameState *a = t.state_at(f), *b = t.state_at(f - 1);
-                    if (!a || !b || a->script == b->script || !spawn_at.count(a->script)) continue;
-                    const SpawnStep *sp = spawn_at[a->script];
+                    if (a && b && a->script != b->script && spawn_at.count(a->script) &&
+                        (near < 0 || std::abs(f - mf) < std::abs(near - mf)))
+                        near = f;
+                }
+                for (int f = near; f >= 0; f = -1) {
+                    const SpawnStep *sp = spawn_at[t.state_at(f)->script];
                     char came[96];
                     std::snprintf(came, sizeof came, "\nenemy %02x came in at frame %d (step %05x; click: show it)", sp->type.value, f, sp->at);
                     phase += came;
                     if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
-                        hot_step_ = sp->at;
+                        pick_spawn(sp->at);
                         scene_pick_ = -1;
                     }
-                    break;
                 }
+                if (mf >= t.old_from()) phase += "\n(as it went before the last edit: run it to see it again)";
             } else if (!sections.empty()) {
                 phase = "not run since it changed";
             }
@@ -1861,7 +2258,7 @@ void App::scene_layout(const std::vector<SceneInfo> &scenes, int scene, ImVec2 o
         if (ImGui::IsItemActivated()) {
             drag_ = Drag{under->x, under->y, scene, mouse};
             doc_.begin_edit();
-            if (under->step) hot_step_ = under->step;
+            if (under->step) pick_spawn(under->step);
             if (under->object) hot_object_ = under->object;
         }
     }
@@ -1889,6 +2286,12 @@ void App::scenes_window() {
     // Over the Editor, leaving its title bar to click.
     ImGui::SetNextWindowPos(ImVec2(984 * scale_, 54 * scale_), ImGuiCond_FirstUseEver);
     ImGui::SetNextWindowSize(ImVec2(608 * scale_, 528 * scale_), ImGuiCond_FirstUseEver);
+    // At first (once the windows are docked), for a game with scenes, unless
+    // tiles were opened.
+    if (focus_scenes_ && ImGui::GetFrameCount() > 2) {
+        ImGui::SetNextWindowFocus();
+        focus_scenes_ = false;
+    }
     if (!ImGui::Begin("Scenes", &show_scenes_)) {
         ImGui::End();
         return;
@@ -1997,16 +2400,118 @@ void App::scene_list(const std::vector<SceneInfo> &scenes, const GameState &g, i
 }
 
 namespace {
-// An InputInt for a number in the ROM: false when there's none.
-bool rom_input(const char *id, const RomValue &v, int shown_dy, int *out) {
+// A slot's field as its SlotField says to show it.
+int bcd_to_int(u32 v) {
+    int n = 0;
+    for (int shift = 28; shift >= 0; shift -= 4) n = n * 10 + static_cast<int>(std::min<u32>((v >> shift) & 15, 9));
+    return n;
+}
+u32 int_to_bcd(int n) {
+    u32 v = 0;
+    n = std::clamp(n, 0, 99999999);
+    for (int shift = 0; shift < 32; shift += 4, n /= 10) v |= static_cast<u32>(n % 10) << shift;
+    return v;
+}
+// `value` as the field holds it: a byte, a word (signed) or a long.
+std::string field_text(u32 value, int size, SlotField::Shown shown) {
+    char buf[32];
+    const s32 n = size == 1 ? static_cast<s32>(value & 0xff)
+                : size == 2 ? static_cast<s16>(value)
+                            : static_cast<s32>(value);
+    switch (shown) {
+    case SlotField::Shown::Hex: std::snprintf(buf, sizeof buf, size == 1 ? "%02X" : "%04X", static_cast<unsigned>(value)); break;
+    case SlotField::Shown::Fixed: std::snprintf(buf, sizeof buf, "%.6g", n / 65536.0); break;
+    case SlotField::Shown::Bcd: std::snprintf(buf, sizeof buf, "%d", bcd_to_int(value)); break;
+    default: std::snprintf(buf, sizeof buf, "%d", n); break;
+    }
+    return buf;
+}
+}  // namespace
+
+bool App::dumped_value(const RomValue &v, int *was) const {
+    const std::span<const u8> d = doc_.dumped_region("maincpu");
+    if (!v || v.address + static_cast<u32>(v.size) > d.size()) return false;
+    u32 n = 0;
+    for (int i = 0; i < v.size; ++i) n = n << 8 | d[v.address + static_cast<u32>(i)];
+    *was = v.size == 1 ? static_cast<int>(n) : v.size == 2 ? static_cast<int>(static_cast<s16>(n)) : static_cast<int>(n);
+    return true;
+}
+
+void App::edit_gesture() {
+    if (ImGui::IsItemActivated()) doc_.begin_edit();
+    // Next frame: the value typed can still land as it lets go.
+    if (ImGui::IsItemDeactivated()) end_edit_soon_ = true;
+}
+
+bool App::rom_input(const char *id, const RomValue &v, int shown_dy, int *out, bool hex) {
     if (!v) return false;
+    int was = v.value;
+    const bool changed = dumped_value(v, &was) && was != v.value;
+    if (changed) ImGui::PushStyleColor(ImGuiCol_FrameBg, IM_COL32(112, 78, 24, 255));
     int value = v.value + shown_dy;
     ImGui::SetNextItemWidth(-FLT_MIN);
-    if (!ImGui::InputInt(id, &value, 1, 8)) return false;
+    bool edited = hex ? ImGui::InputScalar(id, ImGuiDataType_S32, &value, nullptr, nullptr, "%02X",
+                                           ImGuiInputTextFlags_CharsHexadecimal)
+                      : ImGui::DragInt(id, &value, 0.25f);
+    if (changed) ImGui::PopStyleColor();
+    edit_gesture();
+    if (changed) {
+        ImGui::SetItemTooltip(hex ? "Changed: the dump has %02X. Right-click: put it back." : "Changed: the dump has %d. Right-click: put it back.",
+                              was + shown_dy);
+        if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) {
+            value = was + shown_dy;
+            edited = true;
+        }
+    }
+    if (!edited) return false;
     *out = value - shown_dy;
     return true;
 }
-}  // namespace
+
+bool App::field_input(const char *id, const RomValue &v, SlotField::Shown shown, int *out) {
+    if (shown == SlotField::Shown::Number && v.size < 4) return rom_input(id, v, 0, out);
+    int was = v.value;
+    const bool changed = dumped_value(v, &was) && was != v.value;
+    if (changed) ImGui::PushStyleColor(ImGuiCol_FrameBg, IM_COL32(112, 78, 24, 255));
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    bool edited = false;
+    int value = v.value;
+    switch (shown) {
+    case SlotField::Shown::Hex: {
+        u32 x = static_cast<u32>(v.value) & (v.size == 1 ? 0xffu : v.size == 2 ? 0xffffu : ~0u);
+        edited = ImGui::InputScalar(id, ImGuiDataType_U32, &x, nullptr, nullptr, v.size == 1 ? "%02X" : "%04X",
+                                    ImGuiInputTextFlags_CharsHexadecimal);
+        value = static_cast<int>(x);
+        break;
+    }
+    case SlotField::Shown::Fixed: {
+        double x = v.value / 65536.0;
+        edited = ImGui::DragScalar(id, ImGuiDataType_Double, &x, 1.0f / 64, nullptr, nullptr, "%.6g");
+        value = static_cast<int>(std::lround(std::clamp(x, -32768.0, 32767.99) * 65536.0));
+        break;
+    }
+    case SlotField::Shown::Bcd: {
+        int x = bcd_to_int(static_cast<u32>(v.value));
+        edited = ImGui::DragInt(id, &x, 1.0f, 0, 99999999);
+        value = static_cast<int>(int_to_bcd(x));
+        break;
+    }
+    default: edited = ImGui::DragInt(id, &value, 0.25f); break;
+    }
+    if (changed) ImGui::PopStyleColor();
+    edit_gesture();
+    if (changed) {
+        ImGui::SetItemTooltip("Changed: the dump has %s. Right-click: put it back.",
+                              field_text(static_cast<u32>(was), v.size, shown).c_str());
+        if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) {
+            value = was;
+            edited = true;
+        }
+    }
+    if (!edited) return false;
+    *out = value;
+    return true;
+}
 
 // A scene's enemy script, step by step: what comes, after how long, and
 // where. The numbers change the program ROM in place.
@@ -2022,30 +2527,50 @@ void App::enemies_tab(const std::vector<SceneInfo> &scenes, const GameState &g, 
     }
     ImGui::TextWrapped("The game runs these steps from %05x as the scene begins: an enemy, then the frames until the "
                        "next step (fewer with two players or few enemies left). X and Y are where it comes in, on the "
-                       "picture. Edits change the program ROM in place (PCB-compatible).", sc.script);
+                       "picture. Drag a number, or click it and type. Edits change the program ROM in place "
+                       "(PCB-compatible).", sc.script);
     const ImGuiTableFlags flags = ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_ScrollY |
                                   ImGuiTableFlags_SizingFixedFit;
     if (!ImGui::BeginTable("steps", 6, flags)) return;
     ImGui::TableSetupScrollFreeze(0, 1);
     ImGui::TableSetupColumn("At");
     ImGui::TableSetupColumn("Step", ImGuiTableColumnFlags_WidthStretch);
-    ImGui::TableSetupColumn("Type", ImGuiTableColumnFlags_WidthFixed, 52 * scale_);
-    ImGui::TableSetupColumn("Wait", ImGuiTableColumnFlags_WidthFixed, 80 * scale_);
-    ImGui::TableSetupColumn("X", ImGuiTableColumnFlags_WidthFixed, 80 * scale_);
-    ImGui::TableSetupColumn("Y", ImGuiTableColumnFlags_WidthFixed, 80 * scale_);
-    ImGui::TableHeadersRow();
+    ImGui::TableSetupColumn("Type", ImGuiTableColumnFlags_WidthFixed, 44 * scale_);
+    ImGui::TableSetupColumn("Then wait", ImGuiTableColumnFlags_WidthFixed, 64 * scale_);
+    ImGui::TableSetupColumn("X", ImGuiTableColumnFlags_WidthFixed, 52 * scale_);
+    ImGui::TableSetupColumn("Y", ImGuiTableColumnFlags_WidthFixed, 52 * scale_);
+    ImGui::TableNextRow(ImGuiTableRowFlags_Headers);
+    for (int c = 0; c < 6; ++c) {
+        ImGui::TableSetColumnIndex(c);
+        ImGui::TableHeader(ImGui::TableGetColumnName(c));
+        if (c == 3)
+            ImGui::SetItemTooltip("Frames from this enemy to the next step: to make an enemy come sooner, lower the wait "
+                                  "of the step before it.");
+    }
+    const bool flash = SDL_GetTicks() < flash_until_;
     for (const SpawnStep &st : sc.steps) {
         ImGui::TableNextRow();
         ImGui::PushID(static_cast<int>(st.at));
         const bool next = g.scene == scene && g.script == st.at;
         if (next) ImGui::TableSetBgColor(ImGuiTableBgTarget_RowBg1, IM_COL32(60, 90, 40, 255));
+        if (flash && flash_at_ == st.at) ImGui::TableSetBgColor(ImGuiTableBgTarget_RowBg1, IM_COL32(120, 100, 30, 255));
         ImGui::TableNextColumn();
+        ImGui::AlignTextToFramePadding();
         char at[16];
         std::snprintf(at, sizeof at, "%05x", st.at);
         if (ImGui::Selectable(at, hot_step_ == st.at, ImGuiSelectableFlags_SpanAllColumns | ImGuiSelectableFlags_AllowOverlap))
-            hot_step_ = hot_step_ == st.at ? 0 : st.at;
+            pick_spawn(hot_step_ == st.at ? 0 : st.at, true);
+        if (scroll_to_step_ && hot_step_ == st.at) {
+            ImGui::SetScrollHereY(0.5f);
+            scroll_to_step_ = false;
+        }
+        if (scroll_at_ == st.at) {
+            ImGui::SetScrollHereY(0.3f);
+            scroll_at_ = 0;
+        }
         if (next) ImGui::SetItemTooltip("the step the game runs next");
         ImGui::TableNextColumn();
+        ImGui::AlignTextToFramePadding();
         if (st.kind == SpawnStep::Kind::Spawn) {
             ImGui::Text("enemy, its moves at %05x", st.moves);
             if (st.shared > 1) {
@@ -2055,6 +2580,19 @@ void App::enemies_tab(const std::vector<SceneInfo> &scenes, const GameState &g, 
             }
         } else {
             ImGui::TextUnformatted(st.text.c_str());
+            if (st.object) ImGui::SetItemTooltip("The game keeps that object at %05x.", st.object);
+            if (st.target) {
+                // Where it goes: a click shows that step.
+                char to[16];
+                std::snprintf(to, sizeof to, "%05x", st.target);
+                ImGui::SameLine(0, 4 * scale_);
+                const bool go = ImGui::TextLink(to);
+                ImGui::SetItemTooltip("Show that step");
+                if (go) {
+                    scroll_at_ = flash_at_ = st.target;
+                    flash_until_ = SDL_GetTicks() + 1200;
+                }
+            }
         }
         ImGui::TableNextColumn();
         if (st.type) {
@@ -2069,6 +2607,7 @@ void App::enemies_tab(const std::vector<SceneInfo> &scenes, const GameState &g, 
                 }
                 ImGui::EndCombo();
             } else if (st.alike.size() <= 1) {
+                ImGui::AlignTextToFramePadding();
                 ImGui::TextUnformatted(cur);
             }
             ImGui::SetItemTooltip("The enemy's type. It can become one the game moves with the same code.");
@@ -2098,8 +2637,8 @@ void App::objects_tab(const std::vector<SceneInfo> &scenes, int scene) {
         return;
     }
     ImGui::TextWrapped("What the scene's setup routine (%05x) puts on screen: boxes on the picture (centre, half "
-                       "width and height) and the hits they take. Edits change the program ROM in place "
-                       "(PCB-compatible) and show when the scene begins again.", sc.setup);
+                       "width and height) and the hits they take. Drag a number, or click it and type. Edits change "
+                       "the program ROM in place (PCB-compatible) and show when the scene begins again.", sc.setup);
     const ImGuiTableFlags flags = ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_ScrollY |
                                   ImGuiTableFlags_SizingFixedFit;
     if (!ImGui::BeginTable("objects", 7, flags)) return;
@@ -2107,7 +2646,7 @@ void App::objects_tab(const std::vector<SceneInfo> &scenes, int scene) {
     ImGui::TableSetupColumn("Record");
     ImGui::TableSetupColumn("Type");
     for (const char *c : {"Hits", "X", "Y", "Half W", "Half H"})
-        ImGui::TableSetupColumn(c, ImGuiTableColumnFlags_WidthFixed, 72 * scale_);
+        ImGui::TableSetupColumn(c, ImGuiTableColumnFlags_WidthFixed, 52 * scale_);
     ImGui::TableHeadersRow();
     for (const SceneObject &o : sc.objects) {
         ImGui::TableNextRow();
@@ -2115,10 +2654,12 @@ void App::objects_tab(const std::vector<SceneInfo> &scenes, int scene) {
         ImGui::TableNextColumn();
         char rec[16];
         std::snprintf(rec, sizeof rec, "%05x", o.record);
+        ImGui::AlignTextToFramePadding();
         if (ImGui::Selectable(rec, hot_object_ == o.record, ImGuiSelectableFlags_SpanAllColumns | ImGuiSelectableFlags_AllowOverlap))
             hot_object_ = hot_object_ == o.record ? 0 : o.record;
         ImGui::SetItemTooltip("its record in the program ROM; the game keeps it at %05x", o.slot);
         ImGui::TableNextColumn();
+        ImGui::AlignTextToFramePadding();
         ImGui::Text("%02x", o.type);
         int v = 0;
         ImGui::TableNextColumn();
@@ -2143,16 +2684,289 @@ void App::objects_tab(const std::vector<SceneInfo> &scenes, int scene) {
 void App::set_rom(const RomValue &v, int value, int scene) {
     const std::span<const u8> rom = doc_.region("maincpu");
     if (!v || v.address + static_cast<u32>(v.size) > rom.size()) return;
-    u8 bytes[2];
+    u8 bytes[4];
     if (v.size == 1) {
         bytes[0] = static_cast<u8>(std::clamp(value, 0, 255));
+    } else if (v.size == 4) {
+        for (int i = 0; i < 4; ++i) bytes[i] = static_cast<u8>(static_cast<u32>(value) >> (24 - 8 * i));
     } else {
         const u16 w = static_cast<u16>(std::clamp(value, -32768, 32767));
         bytes[0] = static_cast<u8>(w >> 8);
         bytes[1] = static_cast<u8>(w);
     }
     doc_.write_bytes("maincpu", v.address, std::span<const u8>(bytes, static_cast<size_t>(v.size)));
-    if (doc_.take_bytes_changed()) timeline_.changed_from(first_frame_of(scene, scene));
+    if (doc_.take_bytes_changed()) {
+        timeline_.changed_from(first_frame_of(scene, scene));
+        traced_.stale = true;
+    }
+}
+
+// The frames of the timeline where scene `scene` is played first: [from, to).
+bool App::scene_frames(int scene, int *from, int *to) const {
+    const int n = timeline_.length();
+    int f = 0;
+    while (f < n) {
+        const FrameState *s = timeline_.state_at(f);
+        if (s && s->scene == scene) break;
+        ++f;
+    }
+    if (f >= n) return false;
+    *from = f;
+    while (f < n) {
+        const FrameState *s = timeline_.state_at(f);
+        if (!s || s->scene != scene) break;
+        ++f;
+    }
+    *to = f;
+    return true;
+}
+
+void App::trace_scene(int scene) {
+    traced_ = {};
+    traced_.scene = scene;
+    if (!scene_frames(scene, &traced_.from, &traced_.to)) return;
+    traced_.lives = trace_slots(doc_.game(), timeline_, traced_.from, traced_.to);
+    // A long written in halves: a zero high half can match the wrong word of
+    // the long the game read (the newest read of 0). Where the ROM, as it is
+    // now, holds it just before the low half, it came from there.
+    const std::span<const u8> rom = doc_.region("maincpu");
+    const Inspect &ins = doc_.inspect();
+    for (SlotLife &l : traced_.lives)
+        for (TracedField &hi : l.fields) {
+            const TracedField *lo = l.field(hi.offset + 2);
+            if (ins.slot_field(l.table, hi.offset).size != 4 || !lo || !hi.found || !lo->found || hi.size != 2 ||
+                hi.rom + 2 == lo->rom || lo->rom < 2 || lo->rom > rom.size())
+                continue;
+            if ((rom[lo->rom - 2] << 8 | rom[lo->rom - 1]) == static_cast<int>(hi.value)) hi.rom = lo->rom - 2;
+        }
+}
+
+// A frame of the game's animations, as it draws it, `zoom` times.
+void App::frame_preview(u32 frame, u32 attr, float zoom) {
+    const std::vector<SpriteInfo> parts = doc_.inspect().frame_sprites(frame, attr);
+    const std::vector<GfxBank> &banks = doc_.banks();
+    int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+    bool any = false;
+    for (const SpriteInfo &s : parts) {
+        if (s.bank < 0 || s.bank >= static_cast<int>(banks.size())) continue;
+        const gfx::Layout &l = banks[static_cast<size_t>(s.bank)].layout;
+        const int w = s.w * l.width, h = s.h * l.height;
+        x0 = any ? std::min(x0, s.x) : s.x;
+        y0 = any ? std::min(y0, s.y) : s.y;
+        x1 = any ? std::max(x1, s.x + w) : s.x + w;
+        y1 = any ? std::max(y1, s.y + h) : s.y + h;
+        any = true;
+    }
+    const int pw = std::min(x1 - x0, 256), ph = std::min(y1 - y0, 256);
+    if (!any || pw <= 0 || ph <= 0) {
+        ImGui::Dummy(ImVec2(32 * zoom, 32 * zoom));
+        return;
+    }
+    preview_px_.assign(static_cast<size_t>(pw) * ph, 0);
+    u32 tile[256];
+    for (auto it = parts.rbegin(); it != parts.rend(); ++it) {  // the first on top
+        const SpriteInfo &s = *it;
+        if (s.bank < 0 || s.bank >= static_cast<int>(banks.size())) continue;
+        const gfx::Layout &l = banks[static_cast<size_t>(s.bank)].layout;
+        if (l.width * l.height > 256) continue;
+        for (int r = 0; r < s.h; ++r)
+            for (int c = 0; c < s.w; ++c) {
+                tile_pixels(s.bank, s.tiles[static_cast<size_t>(r * s.w + c)], s.colour, tile, l.width, false);
+                const int tc = s.flip_x ? s.w - 1 - c : c, tr = s.flip_y ? s.h - 1 - r : r;
+                for (int y = 0; y < l.height; ++y)
+                    for (int x = 0; x < l.width; ++x) {
+                        const u32 px = tile[(s.flip_y ? l.height - 1 - y : y) * l.width + (s.flip_x ? l.width - 1 - x : x)];
+                        const int dx = s.x - x0 + tc * l.width + x, dy = s.y - y0 + tr * l.height + y;
+                        if (px && dx >= 0 && dy >= 0 && dx < pw && dy < ph) preview_px_[static_cast<size_t>(dy) * pw + dx] = px;
+                    }
+            }
+    }
+    preview_tex_.update(renderer_, pw, ph, preview_px_.data());
+    const ImVec2 o = ImGui::GetCursorScreenPos();
+    const ImVec2 e(o.x + pw * zoom, o.y + ph * zoom);
+    ImGui::Dummy(ImVec2(pw * zoom, ph * zoom));
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(o, e, im_colour(kBackdrop));
+    add_pixels(dl, preview_tex_.id(), o, e);
+}
+
+// The enemy of the spawn step picked: what the game put in its slot as it
+// came in, and from where in the program ROM. Those numbers can be changed
+// there (PCB-compatible), for every enemy that reads them.
+void App::enemy_window() {
+    Inspect &ins = doc_.inspect();
+    const std::vector<SceneInfo> &scenes = ins.scenes();
+    if (scenes.empty() || ins.slot_tables().empty()) return;
+    ImGui::SetNextWindowPos(ImVec2(984 * scale_, 590 * scale_), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(608 * scale_, 420 * scale_), ImGuiCond_FirstUseEver);
+    if (focus_enemy_) {
+        ImGui::SetNextWindowFocus();
+        focus_enemy_ = false;
+    }
+    if (!ImGui::Begin("Enemy", &show_enemy_)) {
+        ImGui::End();
+        return;
+    }
+    const GameState g = ins.game_state();
+    const int scene = scene_pick_ >= 0 && scene_pick_ < static_cast<int>(scenes.size()) ? scene_pick_ : g.scene;
+    const SpawnStep *step = nullptr;
+    if (scene >= 0)
+        for (const SpawnStep &st : scenes[static_cast<size_t>(scene)].steps)
+            if (st.at == hot_step_ && st.kind == SpawnStep::Kind::Spawn) step = &st;
+    if (!step) {
+        ImGui::TextDisabled("Pick an enemy: a spawn in the Enemies tab, or its mark on the game.");
+        ImGui::End();
+        return;
+    }
+    if (traced_.scene != scene) trace_scene(scene);
+    const SceneInfo &sc = scenes[static_cast<size_t>(scene)];
+    ImGui::Text("%s: enemy %02x, its moves at %05x", sc.name.c_str(), step->type.value, step->moves);
+    ImGui::SameLine();
+    if (ImGui::SmallButton(traced_.stale ? "Trace again (the ROM changed)" : "Trace again")) trace_scene(scene);
+    ImGui::SetItemTooltip("Runs the scene's frames of the timeline again, watching what the game puts in its enemies.");
+    if (traced_.lives.empty() && traced_.from == traced_.to) {
+        ImGui::TextWrapped("%s isn't on the timeline yet: play to it (or set New games begin at), then trace again.", sc.name.c_str());
+        ImGui::End();
+        return;
+    }
+    const SlotLife *life = nullptr;
+    for (const SlotLife &l : traced_.lives)
+        if (l.table == 0 && l.origin == step->moves) {
+            life = &l;
+            break;
+        }
+    if (!life) {
+        ImGui::TextWrapped("It didn't come in over the frames traced (%d to %d).", traced_.from, traced_.to - 1);
+        ImGui::End();
+        return;
+    }
+
+    // As it looked when it came in.
+    const TracedField *frame = life->field(0x08), *attr_w = life->field(0x06), *colour = life->field(0x07);
+    u32 attr = 0;
+    if (attr_w) attr = attr_w->size == 2 ? attr_w->value : attr_w->value << 8;
+    if (colour && (!attr_w || attr_w->size == 1)) attr |= colour->value;
+    ImGui::BeginGroup();
+    if (frame) frame_preview(frame->value, attr, 2.0f);
+    ImGui::EndGroup();
+    ImGui::SameLine();
+    ImGui::BeginGroup();
+    ImGui::Text("Slot %d, came in at frame %d", life->slot, life->first);
+    ImGui::SameLine();
+    if (ImGui::SmallButton("go")) {
+        timeline_.seek(life->first + 1);
+        tl_show_now_ = true;
+    }
+    if (life->last >= 0) ImGui::Text("gone at frame %d (%d frames later)", life->last, life->last - life->first);
+    else ImGui::TextUnformatted("still on when the scene ended");
+    ImGui::Checkbox("Only what the ROM sets", &rom_fields_only_);
+    ImGui::EndGroup();
+
+    // Its fields. A long the game writes in halves is one row.
+    const std::span<const u8> rom = doc_.region("maincpu");
+    auto rom_value = [&](u32 at, int size) {
+        if (at + static_cast<u32>(size) > rom.size()) return 0;
+        u32 v = 0;
+        for (int i = 0; i < size; ++i) v = v << 8 | rom[at + static_cast<u32>(i)];
+        return size == 1 ? static_cast<int>(v) : size == 2 ? static_cast<int>(static_cast<s16>(v)) : static_cast<int>(v);
+    };
+    // Life `l`'s field at `offset` as one row (nullopt: not written). It came
+    // from the ROM if both halves came from there, side by side.
+    auto row_of = [&](const SlotLife &l, int offset) -> std::optional<TracedField> {
+        const TracedField *hi = l.field(offset);
+        if (!hi) return std::nullopt;
+        TracedField f = *hi;
+        const TracedField *lo = l.field(offset + 2);
+        if (ins.slot_field(l.table, offset).size != 4 || !lo || hi->size != 2 || lo->size != 2) return f;
+        f.size = 4;
+        f.value = hi->value << 16 | lo->value;
+        f.immediate = hi->immediate || lo->immediate;
+        f.later.insert(lo->later.begin(), lo->later.end());
+        f.found = hi->found && lo->found && hi->rom + 2 == lo->rom;
+        return f;
+    };
+    const ImGuiTableFlags flags = ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_ScrollY |
+                                  ImGuiTableFlags_SizingFixedFit;
+    if (ImGui::BeginTable("fields", 5, flags)) {
+        ImGui::TableSetupScrollFreeze(0, 1);
+        ImGui::TableSetupColumn("Field");
+        ImGui::TableSetupColumn("What", ImGuiTableColumnFlags_WidthStretch);
+        ImGui::TableSetupColumn("Value", ImGuiTableColumnFlags_WidthFixed, 80 * scale_);
+        ImGui::TableSetupColumn("From");
+        ImGui::TableSetupColumn("Shared");
+        ImGui::TableHeadersRow();
+        for (const TracedField &half : life->fields) {
+            // The low half of a long has its row with the high one.
+            if (half.offset >= 2)
+                if (const std::optional<TracedField> hi = row_of(*life, half.offset - 2); hi && hi->size == 4) continue;
+            const SlotField what = ins.slot_field(life->table, half.offset);
+            const TracedField f = *row_of(*life, half.offset);
+            if (rom_fields_only_ && !f.found) continue;
+            ImGui::TableNextRow();
+            ImGui::PushID(f.offset);
+            // Text cells line up with the input fields of the row.
+            ImGui::TableNextColumn();
+            ImGui::AlignTextToFramePadding();
+            ImGui::Text("+%02x", f.offset);
+            ImGui::TableNextColumn();
+            ImGui::AlignTextToFramePadding();
+            if (what.name) {
+                ImGui::TextUnformatted(what.name);
+                if (what.about) ImGui::SetItemTooltip("%s", what.about);
+            } else {
+                ImGui::TextDisabled("not known");
+                ImGui::SetItemTooltip("What the game keeps here isn't worked out yet.");
+            }
+            ImGui::TableNextColumn();
+            if (f.found) {
+                const RomValue v{f.rom, f.size, rom_value(f.rom, f.size)};
+                int n = 0;
+                if (field_input("##v", v, what.shown, &n)) set_rom(v, n, scene);
+            } else {
+                ImGui::AlignTextToFramePadding();
+                ImGui::TextUnformatted(field_text(f.value, f.size, what.shown).c_str());
+            }
+            ImGui::TableNextColumn();
+            ImGui::AlignTextToFramePadding();
+            if (f.found) {
+                ImGui::Text(f.immediate ? "code %05x" : "ROM %05x", f.rom);
+                ImGui::SetItemTooltip(f.immediate ? "An instruction's operand: every enemy that runs it gets this value."
+                                                  : "A table or the enemy's moves in the program ROM.");
+            } else {
+                ImGui::TextDisabled("worked out");
+                ImGui::SetItemTooltip("The game worked it out (or copied it from RAM): no one place in the ROM holds it.");
+            }
+            if (!f.later.empty()) {
+                ImGui::SameLine();
+                ImGui::TextDisabled("+%zu", f.later.size());
+                if (ImGui::BeginItemTooltip()) {
+                    ImGui::TextUnformatted("Later in its life, it took values from:");
+                    for (const auto &[at, when] : f.later) ImGui::Text("%05x, %d frames in", at, when);
+                    ImGui::EndTooltip();
+                }
+            }
+            ImGui::TableNextColumn();
+            ImGui::AlignTextToFramePadding();
+            if (f.found) {
+                // Spawns of the scene (by their moves) whose same field came from the same place.
+                std::vector<u32> owners;
+                for (const SlotLife &l : traced_.lives) {
+                    if (l.table != life->table) continue;
+                    const std::optional<TracedField> o = row_of(l, f.offset);
+                    if (o && o->found && o->rom == f.rom && std::find(owners.begin(), owners.end(), l.origin) == owners.end())
+                        owners.push_back(l.origin);
+                }
+                if (owners.size() > 1) {
+                    ImGui::Text("x%zu", owners.size());
+                    ImGui::SetItemTooltip("%zu spawns of this scene read it: a change changes them all (and maybe more elsewhere).",
+                                          owners.size());
+                }
+            }
+            ImGui::PopID();
+        }
+        ImGui::EndTable();
+    }
+    ImGui::End();
 }
 
 void App::ask_path(PathAction action, const std::string &title, fs::path suggestion) {
@@ -2313,6 +3127,8 @@ int main(int argc, char **argv) {
     int at = 1;
     bool self_test = false;
     int scenes_tab = -1;
+    u32 pick_step = 0;
+    fs::path script;
     std::vector<char *> args{argv[0]};
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
@@ -2323,6 +3139,8 @@ int main(int argc, char **argv) {
         else if (a == "--at" && i + 1 < argc) at = std::atoi(argv[++i]);
         else if (a == "--ui-test") self_test = true;
         else if (a == "--ui-scenes-tab" && i + 1 < argc) scenes_tab = std::atoi(argv[++i]);
+        else if (a == "--ui-pick-step" && i + 1 < argc) pick_step = static_cast<u32>(std::strtoul(argv[++i], nullptr, 16));
+        else if (a == "--ui-script" && i + 1 < argc) script = argv[++i];
         else args.push_back(argv[i]);
     }
     Options o;
@@ -2339,7 +3157,9 @@ int main(int argc, char **argv) {
                     "  --at N               ... or at frame N of it\n"
                     "  --ui-frames N        run N frames and quit (tests)\n"
                     "  --ui-screenshot FILE then write the window as PNG\n"
-                    "  --ui-scenes-tab N    open the Scenes window's tab N (1 Enemies, 2 Objects)\n",
+                    "  --ui-scenes-tab N    open the Scenes window's tab N (1 Enemies, 2 Objects)\n"
+                    "  --ui-pick-step HEX   pick the spawn step at HEX for the Enemy window\n"
+                    "  --ui-script FILE     drive the UI from FILE (see docs/editor.md), then quit\n",
                     usage(argv[0], false).c_str());
         return 0;
     }
@@ -2370,6 +3190,11 @@ int main(int argc, char **argv) {
     if (!timeline.empty() && !app.load_timeline(timeline, at)) return 1;
     if (self_test) app.self_test();
     if (scenes_tab >= 0) app.open_scenes_tab(scenes_tab);
+    if (pick_step) app.pick_step(pick_step);
+    if (!script.empty() && !app.load_script(script, error)) {
+        std::fprintf(stderr, "%s\n", error.c_str());
+        return 1;
+    }
     app.run(frames, screenshot);
     return 0;
 }

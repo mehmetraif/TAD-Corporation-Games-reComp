@@ -91,12 +91,6 @@ std::vector<SceneObject> objects_of(std::span<const u8> p, const Code &code, u32
     return out;
 }
 
-std::string hex(u32 v) {
-    char buf[16];
-    std::snprintf(buf, sizeof buf, "%05x", v);
-    return buf;
-}
-
 // The first step of a scene's enemy script: its setup routine calls one
 // that sets it (move.l #script, $859e4: 23fc xxxx xxxx 0008 59e4).
 u32 script_of(std::span<const u8> p, u32 setup, u32 end) {
@@ -163,7 +157,7 @@ std::vector<SpawnStep> steps_of(std::span<const u8> p, const Code &code, u32 scr
             } else if (op < 0xf1) {
                 st.kind = SpawnStep::Kind::Goto;
                 st.target = long_at(p, a + 2);
-                st.text = "go to " + hex(st.target);
+                st.text = "go to";
                 work.push_back(st.target);
                 on = false;
             } else if (op == 0xf1) {
@@ -177,9 +171,10 @@ std::vector<SpawnStep> steps_of(std::span<const u8> p, const Code &code, u32 scr
                 const u32 object = long_at(p, a + 2);
                 if (op == 0xf2 || op == 0xf3) {
                     st.target = long_at(p, a + 6);
+                    st.object = object - 1;  // its flags, at +1
                     size = 10;
-                    std::snprintf(buf, sizeof buf, op == 0xf2 ? "if object %05x is broken" : "if object %05x's bit 1 is clear",
-                                  object - 1);
+                    std::snprintf(buf, sizeof buf, op == 0xf2 ? "if object %05x broke" : "if object %05x's bit 1 is clear",
+                                  st.object);
                 } else {
                     st.target = object;
                     switch (op) {
@@ -191,7 +186,7 @@ std::vector<SpawnStep> steps_of(std::span<const u8> p, const Code &code, u32 scr
                     default: std::snprintf(buf, sizeof buf, "if RAM 8004f & %02x", n); break;
                     }
                 }
-                st.text = std::string(buf) + ", go to " + hex(st.target);
+                st.text = std::string(buf) + ", go to";
                 work.push_back(st.target);
             }
             steps[a] = st;
@@ -307,6 +302,16 @@ std::vector<SceneInfo> find_scenes(std::span<const u8> p) {
         if (code.object_a && code.object_b) s.objects = objects_of(p, code, s.setup, static_cast<u32>(end));
         s.script = script_of(p, s.setup, static_cast<u32>(end));
         if (s.script) s.steps = steps_of(p, code, s.script);
+        // An object a step looks at, by its record (as the scene's objects
+        // are shown) rather than its RAM slot.
+        for (SpawnStep &st : s.steps)
+            for (const SceneObject &o : s.objects)
+                if (st.object && o.slot == st.object) {
+                    char ram[16], record[16];
+                    std::snprintf(ram, sizeof ram, "%05x", st.object);
+                    std::snprintf(record, sizeof record, "%05x", o.record);
+                    if (const size_t at = st.text.find(ram); at != std::string::npos) st.text.replace(at, 5, record);
+                }
         out.push_back(std::move(s));
     }
     return out;
@@ -368,6 +373,107 @@ std::vector<LiveObject> live_objects(const RamView &ram, const std::vector<Scene
         if (ram.byte(slot) < 0x50) add(LiveObject::Kind::Enemy, slot);
     }
     return out;
+}
+
+// The routine that puts an object's frame in the sprite list:
+//   andi.w #$3ff,d0; lea alt,a1; bra ...; andi.w #$fff,d0; lea main,a1; lsl.w #2,d0; movea.l (a1,d0.w),a1
+FrameTables find_frame_tables(std::span<const u8> p) {
+    FrameTables t;
+    for (size_t a = 0; a + 14 <= p.size(); a += 2) {
+        if (word_at(p, a) != 0x0240 || word_at(p, a + 2) != 0x0fff || word_at(p, a + 4) != 0x43f9 ||
+            word_at(p, a + 10) != 0xe548 || word_at(p, a + 12) != 0x2271)
+            continue;
+        t.main = long_at(p, a + 6);
+        for (size_t b = a >= 0x20 ? a - 0x20 : 0; b + 10 <= a; b += 2)
+            if (word_at(p, b) == 0x0240 && word_at(p, b + 2) == 0x03ff && word_at(p, b + 4) == 0x43f9) t.alt = long_at(p, b + 6);
+        break;
+    }
+    if (t.main + 4 * 0x1000 > p.size()) t.main = 0;
+    if (t.alt + 4 * 0x400 > p.size()) t.alt = 0;
+    return t;
+}
+
+// A frame is a list of sprites of 4 words: dx, dy, attribute (bit 12: the
+// last), tile. The attribute is or-ed with the slot's (its colour...).
+std::vector<SpriteInfo> frame_sprites(std::span<const u8> p, const FrameTables &t, u32 frame, u32 attr) {
+    std::vector<SpriteInfo> out;
+    const u32 table = (frame & 0x1000) ? t.alt : t.main;
+    if (!table) return out;
+    u32 at = long_at(p, table + 4 * ((frame & 0x1000) ? (frame & 0x3ff) : (frame & 0xfff)));
+    for (int n = 0; n < 64 && at + 8 <= p.size(); ++n, at += 8) {
+        const u16 a = static_cast<u16>(word_at(p, at + 4) | attr);
+        SpriteInfo s;
+        s.index = n;
+        s.bank = 3;
+        s.colour = a & 15;
+        s.flip_y = a & 0x4000;
+        s.flip_x = a & 0x2000;
+        s.w = ((a >> 7) & 7) + 1;
+        s.h = ((a >> 4) & 7) + 1;
+        s.x = static_cast<s16>(word_at(p, at));
+        s.y = static_cast<s16>(word_at(p, at + 2));
+        const u32 code = word_at(p, at + 6) & 0x1fff;
+        for (int r = 0; r < s.h; ++r)
+            for (int c = 0; c < s.w; ++c) s.tiles.push_back(code + static_cast<u32>(c * s.h + r));
+        if (code || n) out.push_back(std::move(s));
+        if (word_at(p, at + 4) & 0x1000) break;
+    }
+    return out;
+}
+
+// Read from the code: the object draw routine (frame, attribute, position,
+// the depth it sorts by), the enemy routines: their moves' commands (handler
+// table 1a9fe), the body table (box, points, hits), the animation stepper,
+// the hit flash, the shot routine (whom to aim at) and the score routine.
+SlotField enemy_field(int offset) {
+    using S = SlotField::Shown;
+    switch (offset) {
+    case 0x00: return {"type", 0, S::Hex};
+    case 0x01:
+        return {"flags", 0, S::Hex,
+                "Bit 0: it flashes after a hit. 2: it falls when what it stands on (+50) breaks. "
+                "3: its depth (+0a) stays put as it moves. 4: it's drawn in colour 4."};
+    case 0x04: return {"body (its box, points and hits)", 0, S::Number, "A row of the body table at 1ab42."};
+    case 0x05: return {"flashes left", 0, S::Number, "Counts down every other frame after a hit."};
+    case 0x06: return {"sprite attribute"};
+    case 0x07: return {"colour"};
+    case 0x08: return {"frame"};
+    case 0x0a:
+        return {"depth (draw order)", 0, S::Number,
+                "Things are drawn from the far depth to the near one; it follows y unless flag 3 holds it. "
+                "A fall ends there."};
+    case 0x10: return {"animation flags", 0, S::Hex, "Bit 6: its animation came to its end."};
+    case 0x11: return {"frames per animation step"};
+    case 0x12: return {"frames to the next step"};
+    case 0x13: return {"animation step", 0, S::Number, "From 0, as its animation runs; it shoots at some steps."};
+    case 0x14: return {"animation (where in the ROM)", 4, S::Hex, "Its next frame number is read from there."};
+    case 0x18: return {"x", 4, S::Fixed, "In pixels, with a fraction."};
+    case 0x1c: return {"y", 4, S::Fixed, "In pixels, with a fraction. On the picture (as the Enemies tab has it) it's 16 less."};
+    case 0x24: return {"x speed", 4, S::Fixed, "Pixels a frame. Some moves add more with the difficulty."};
+    case 0x28: return {"y speed", 4, S::Fixed, "Pixels a frame."};
+    case 0x30: return {"move", 0, S::Hex, "The command of its moves it's running (10 and up last; below 10 they're done at once)."};
+    case 0x31: return {"move flags", 0, S::Hex, "Bit 7: the move just began. 6: the move is done."};
+    case 0x32: return {"more flags", 0, S::Hex};
+    case 0x34: return {"moves (where in the ROM)", 4, S::Hex};
+    case 0x38: return {"where the move ends", 4, S::Fixed, "The move ends as it passes this x (this y, for a jump)."};
+    case 0x3c: return {"where it falls to", 0, S::Number, "The depth it falls to if what it stands on breaks."};
+    case 0x40: return {"points", 4, S::Bcd, "Added to the score of the player who shoots it (shared by its body)."};
+    case 0x44: return {"box x"};
+    case 0x46: return {"box y"};
+    case 0x48: return {"box half width"};
+    case 0x4a: return {"box half height"};
+    case 0x4c: return {"hits it takes"};
+    case 0x4d:
+        return {"whom it shoots at", 0, S::Number,
+                "0: either, by turns. 1: the nearer player. 2: the one with more lives. 3: by another of the "
+                "players' counters."};
+    case 0x4e: return {"colour as it flashes"};
+    case 0x4f: return {"facing", 0, S::Number, "3: right, 7: left."};
+    case 0x50:
+        return {"what it stands on (in work RAM)", 4, S::Hex,
+                "A flags byte of another thing: when its bit 2 is set (it broke), this one falls."};
+    default: return {};
+    }
 }
 
 }  // namespace tad::bloodbro

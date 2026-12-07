@@ -133,8 +133,8 @@ int main() {
                       st[0].y.value == 65 && st[0].y.address == kMoves + 8 && st[0].screen_dy == -16,
                   "an enemy 11, 20 frames on, coming in at 264, 65");
             check(st[0].alike == std::vector<int>{0x11, 0x12} && st[0].shared == 1, "it can be an 11 or a 12");
-            check(st[1].kind == K::If && st[1].target == kScript + 0x20 && st[1].text.find("831c0 is broken") != std::string::npos,
-                  "if object 831c0 is broken, go to c20");
+            check(st[1].kind == K::If && st[1].target == kScript + 0x20 && st[1].object == 0x831c0,
+                  "if object 831c0 broke, go to c20");
             check(st[2].kind == K::Wait && st[2].wait.value == 60, "wait 60 frames");
             check(st[3].kind == K::Spawn && st[3].type.value == 0x15 && !st[3].x && st[3].alike == std::vector<int>{0x15},
                   "an enemy 15, whose moves don't begin by putting it somewhere");

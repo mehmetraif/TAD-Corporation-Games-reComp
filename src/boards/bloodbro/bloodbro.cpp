@@ -34,6 +34,21 @@ constexpr u32 kCrtcScroll = 0x20 / 2;
 }  // namespace
 
 u16 Board::MainBus::read16(u32 a) {
+    const u16 w = word(a);
+    if (b.trace_) {
+        if ((a & 0xfffffe) < 0x80000) b.trace_->read(a & 0xfffffe, w, 2);
+        else ++b.trace_->count;
+    }
+    return w;
+}
+
+u16 Board::MainBus::fetch16(u32 a) {
+    const u16 w = word(a);
+    if (b.trace_) b.trace_->read(a & 0xfffffe, w, 0);
+    return w;
+}
+
+u16 Board::MainBus::word(u32 a) {
     a &= 0xfffffe;
     if (a < 0x80000) return static_cast<u16>((b.main_rom_[a] << 8) | b.main_rom_[a + 1]);
     if (a < 0x90000) return b.ram_[(a - 0x80000) >> 1];
@@ -47,12 +62,64 @@ u16 Board::MainBus::read16(u32 a) {
 }
 
 u8 Board::MainBus::read8(u32 a) {
-    const u16 w = read16(a);
-    return static_cast<u8>((a & 1) ? w : w >> 8);
+    const u16 w = word(a);
+    const u8 v = static_cast<u8>((a & 1) ? w : w >> 8);
+    if (b.trace_) {
+        if ((a & 0xffffff) < 0x80000) b.trace_->read(a & 0xffffff, v, 1);
+        else ++b.trace_->count;
+    }
+    return v;
+}
+
+// A value written is taken to come from the newest ROM read of the same
+// value among the last few bus accesses: a byte or word the instruction
+// read, or its immediate operand (a byte's is the low half of its word).
+void Board::Trace::write(u32 address, int size, u32 value) {
+    if (address >= from && address < to) {
+        TracedWrite t;
+        t.address = address;
+        t.size = size;
+        t.value = value;
+        for (unsigned i = 1; i <= reads.size() && i <= next; ++i) {
+            const Read &r = reads[(next - i) & 7];
+            if (r.at + 6 < count) break;
+            if (r.size == size && r.value == value) {
+                t.rom = r.address;
+                t.found = true;
+                break;
+            }
+            if (r.size == 0 && size == 2 && r.value == value) {
+                t.rom = r.address;
+                t.found = t.immediate = true;
+                break;
+            }
+            if (r.size == 0 && size == 1 && r.value == value) {  // high byte 0
+                t.rom = r.address + 1;
+                t.found = t.immediate = true;
+                break;
+            }
+        }
+        fn(t);
+    }
+    ++count;
+}
+
+void Board::trace_writes(u32 from, u32 to, WriteTrace fn) {
+    if (!fn) {
+        trace_.reset();
+        main_.attach(m68k::find_program(main_rom_));
+        return;
+    }
+    trace_ = std::make_unique<Trace>();
+    trace_->from = from;
+    trace_->to = to;
+    trace_->fn = std::move(fn);
+    main_.attach(nullptr);
 }
 
 void Board::MainBus::write16(u32 a, u16 v) {
     a &= 0xfffffe;
+    if (b.trace_) b.trace_->write(a, 2, v);
     if (a >= 0x80000 && a < 0x90000) {
         b.ram_[(a - 0x80000) >> 1] = v;
     } else if (a >= 0xa0000 && a < 0xa000e) {
@@ -65,6 +132,7 @@ void Board::MainBus::write16(u32 a, u16 v) {
 
 void Board::MainBus::write8(u32 a, u8 v) {
     a &= 0xffffff;
+    if (b.trace_) b.trace_->write(a, 1, v);
     const bool low = a & 1;
     const u32 even = a & ~1u;
     auto merge = [&](u16 &w) { w = low ? static_cast<u16>((w & 0xff00) | v) : static_cast<u16>((w & 0x00ff) | (v << 8)); };
@@ -170,6 +238,9 @@ Board::Board(romset::LoadedSet &set)
       frame_(static_cast<size_t>(Video::kWidth) * Video::kHeight, 0) {
     main_rom_ = set.region("maincpu");
     scenes_ = find_scenes(main_rom_);
+    const FrameTables ft = find_frame_tables(main_rom_);
+    frames_ = ft.main;
+    frames_alt_ = ft.alt;
     main_.attach(m68k::find_program(main_rom_));
     video_.decode(set.region("txtiles"), set.region("bgtiles"), set.region("sprites"));
     reset();
@@ -261,6 +332,9 @@ std::vector<u32> Board::palette() const {
 void Board::graphics_changed() {
     video_.decode(set_->region("txtiles"), set_->region("bgtiles"), set_->region("sprites"));
     scenes_ = find_scenes(main_rom_);
+    const FrameTables ft = find_frame_tables(main_rom_);
+    frames_ = ft.main;
+    frames_alt_ = ft.alt;
 }
 
 GameState Board::game_state() const { return bloodbro::game_state(work_ram(), scenes_); }
@@ -324,6 +398,17 @@ std::vector<SpriteInfo> Board::sprites() const {
         out.push_back(std::move(s));
     }
     return out;
+}
+
+std::vector<SlotTable> Board::slot_tables() const {
+    // +30: the move, the first read from its moves.
+    return {{"Enemies", ram::kEnemySlots, ram::kSlotSize, ram::kEnemyCount, 0x30}};
+}
+
+SlotField Board::slot_field(int table, int offset) const { return table == 0 ? enemy_field(offset) : SlotField{}; }
+
+std::vector<SpriteInfo> Board::frame_sprites(u32 frame, u32 attr) const {
+    return bloodbro::frame_sprites(main_rom_, {frames_, frames_alt_}, frame, attr);
 }
 
 void Board::state(State &s) {

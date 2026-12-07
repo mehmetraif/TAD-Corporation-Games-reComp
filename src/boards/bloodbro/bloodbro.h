@@ -85,6 +85,10 @@ public:
     const std::vector<SceneInfo> &scenes() const override { return scenes_; }
     void set_start_scene(int scene) override { start_scene_ = scene; }
     int start_scene() const override { return start_scene_; }
+    void trace_writes(u32 from, u32 to, WriteTrace fn) override;
+    std::vector<SlotTable> slot_tables() const override;
+    SlotField slot_field(int table, int offset) const override;
+    std::vector<SpriteInfo> frame_sprites(u32 frame, u32 attr) const override;
     u16 map_word(int, const Cell &c) const override { return static_cast<u16>(((c.colour & 15) << 12) | (c.code & 0xfff)); }
 
     static constexpr u32 kMainClock = 10'000'000;   // 20 MHz / 2
@@ -106,10 +110,30 @@ private:
         explicit MainBus(Board &board) : b(board) {}
         u8 read8(u32 a) override;
         u16 read16(u32 a) override;
+        u16 fetch16(u32 a) override;
         void write8(u32 a, u8 v) override;
         void write16(u32 a, u16 v) override;
         int irq_acknowledge(int level) override;
+        u16 word(u32 a);
     };
+
+    // The write tracer: the last ROM reads, and whom to tell of writes.
+    struct Trace {
+        u32 from = 0, to = 0;
+        WriteTrace fn;
+        struct Read {
+            u32 address = 0;
+            u16 value = 0;
+            u8 size = 0;  // 0: an instruction word
+            u64 at = 0;   // bus access count
+        };
+        std::array<Read, 8> reads{};
+        unsigned next = 0;
+        u64 count = 0;
+        void read(u32 address, u16 value, u8 size) { reads[next++ & 7] = {address, value, size, count++}; }
+        void write(u32 address, int size, u32 value);
+    };
+    std::unique_ptr<Trace> trace_;
 
     u16 input_word(u32 a) const;
     void sync_sound() { sound_.sync(main_cycles(), kMainClock); }
@@ -135,6 +159,7 @@ private:
 
     u32 hidden_layers_ = 0;  // the editor's: bit n hides layer n
     std::vector<SceneInfo> scenes_;  // found in the program ROM
+    u32 frames_ = 0, frames_alt_ = 0;  // the animation frame tables, found there too
     int start_scene_ = 0;            // the editor's: where new games begin
     std::vector<u32> frame_;
 };

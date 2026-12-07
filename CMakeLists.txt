@@ -79,7 +79,7 @@ target_link_libraries(tadfrontend PUBLIC tadcore)
 target_compile_definitions(tadfrontend PUBLIC TADRECOMP_VERSION="${PROJECT_VERSION}")
 
 # --- editor model (no UI): tile edits, undo, patches ------------------------
-add_library(tadeditcore STATIC src/editor/document.cpp src/editor/timeline.cpp)
+add_library(tadeditcore STATIC src/editor/document.cpp src/editor/scene_trace.cpp src/editor/timeline.cpp)
 target_link_libraries(tadeditcore PUBLIC tadfrontend)
 
 # --- the 68000 recompiler: C++ from the program in a dump -------------------
@@ -161,13 +161,13 @@ if(TADRECOMP_FRONTEND)
     list(APPEND TADRECOMP_PROGRAMS ${set_name})
   endforeach()
 
-  # The editor: Dear ImGui (MIT) over SDL3's renderer, fetched at a fixed
+  # The editor: Dear ImGui (MIT, its docking branch) over SDL3's renderer, fetched at a fixed
   # tag. Offline, point FETCHCONTENT_SOURCE_DIR_IMGUI at a copy of it.
   if(TADRECOMP_EDITOR)
     include(FetchContent)
     FetchContent_Declare(imgui
       GIT_REPOSITORY https://github.com/ocornut/imgui.git
-      GIT_TAG v1.93.1
+      GIT_TAG v1.93.1-docking
       GIT_SHALLOW TRUE)
     FetchContent_MakeAvailable(imgui)
     add_library(tadimgui STATIC
@@ -285,6 +285,11 @@ if(TADRECOMP_TESTS)
                        PASS_REGULAR_EXPRESSION "last frame crc32 [0-9a-f]+")
 
   # Save states on every board: saved, loaded into the same and a new game.
+  add_executable(trace_test tests/trace_test.cpp)
+  target_link_libraries(trace_test PRIVATE tadfrontend)
+  add_test(NAME write_trace COMMAND trace_test ${CMAKE_CURRENT_BINARY_DIR}/synthetic)
+  set_tests_properties(write_trace PROPERTIES FIXTURES_REQUIRED bloodbro_set)
+
   add_executable(state_test tests/state_test.cpp)
   target_link_libraries(state_test PRIVATE tadfrontend)
   add_test(NAME save_states COMMAND state_test ${CMAKE_CURRENT_BINARY_DIR}/synthetic)

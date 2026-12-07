@@ -36,4 +36,18 @@ GameState game_state(const RamView &ram, const std::vector<SceneInfo> &scenes);
 // The enemies on screen, and the objects of the scene (`scene` in scenes).
 std::vector<LiveObject> live_objects(const RamView &ram, const std::vector<SceneInfo> &scenes, int scene);
 
+// The animation frame tables (a frame's sprites): frames below 0x1000 in
+// `main`, those with bit 12 in `alt`. 0 where not found.
+struct FrameTables {
+    u32 main = 0, alt = 0;
+};
+FrameTables find_frame_tables(std::span<const u8> program);
+// Frame `frame`'s sprites around (0, 0), drawn with the slot's attribute
+// word `attr` (its colour in the low bits).
+std::vector<SpriteInfo> frame_sprites(std::span<const u8> program, const FrameTables &t, u32 frame, u32 attr);
+
+// What the fields of an enemy slot hold, where the code says (no name: not
+// known).
+SlotField enemy_field(int offset);
+
 }  // namespace tad::bloodbro

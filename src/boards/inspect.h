@@ -4,6 +4,7 @@
 // the tilemaps in video RAM and the sprites on screen.
 #pragma once
 
+#include <functional>
 #include <span>
 #include <string>
 #include <vector>
@@ -118,7 +119,8 @@ struct SpawnStep {
     u32 moves = 0;       // the enemy's moves, in the program ROM
     int shared = 1;      // spawns of the scene that start with these moves
     std::vector<int> alike;
-    u32 target = 0;      // Goto, If: the step it goes to
+    u32 target = 0;      // Goto, If: the step it goes to (`text` ends "go to")
+    u32 object = 0;      // If: the work RAM slot of the object it looks at
 };
 
 // A scene of the game (one screen of a stage), as its program ROM defines
@@ -137,6 +139,40 @@ struct SceneInfo {
 
 // Something on screen that can hit or be hit, as the game has it in work RAM
 // now: its box on the picture's pixels (centre and half size).
+// A main CPU write to work RAM while tracing (Inspect::trace_writes), and
+// where in the program ROM its value was read from just before, if it was:
+// a move from a ROM table, or an instruction's immediate operand.
+struct TracedWrite {
+    u32 address = 0;  // on the main CPU's bus
+    int size = 1;     // 1 or 2 bytes
+    u32 value = 0;
+    u32 rom = 0;  // in the region "maincpu"; valid if `found`
+    bool found = false;
+    bool immediate = false;
+};
+using WriteTrace = std::function<void(const TracedWrite &)>;
+
+// Where a game keeps things that move, in work RAM: `count` slots of
+// `stride` bytes from `base`, each with its type at +0 (0: free).
+struct SlotTable {
+    std::string name;
+    u32 base = 0, stride = 0;
+    int count = 0;
+    // The field whose first value comes from what sent the slot's thing in
+    // (an enemy's moves, in the ROM), or -1.
+    int origin = -1;
+};
+
+// What a field of a table's slots is.
+struct SlotField {
+    const char *name = nullptr;  // nullptr: not known
+    // 4: a long, this word and the next (the game writes it in halves);
+    // 0: as written.
+    int size = 0;
+    enum class Shown { Number, Hex, Fixed, Bcd } shown = Shown::Number;  // Fixed: 16.16 pixels
+    const char *about = nullptr;
+};
+
 struct LiveObject {
     enum class Kind { Enemy, Object };
     Kind kind = Kind::Enemy;
@@ -187,6 +223,29 @@ public:
     virtual int start_scene() const { return 0; }
     // What can hit or be hit on screen now.
     virtual std::vector<LiveObject> live_objects() const { return {}; }
+    // The slot tables, and what a field of a table's slots is.
+    virtual std::vector<SlotTable> slot_tables() const { return {}; }
+    virtual SlotField slot_field(int table, int offset) const {
+        (void)table;
+        (void)offset;
+        return {};
+    }
+    // A frame of the game's own animations, as the sprites it puts around
+    // its slot's position (0, 0) with the attribute word `attr`.
+    virtual std::vector<SpriteInfo> frame_sprites(u32 frame, u32 attr) const {
+        (void)frame;
+        (void)attr;
+        return {};
+    }
+    // Calls `fn` for each main CPU write to [from, to) on its bus, with the
+    // ROM bytes its value came from. While tracing, the board interprets the
+    // program instead of running native code (whose immediates are in the
+    // code, not read from the ROM). An empty `fn` stops tracing.
+    virtual void trace_writes(u32 from, u32 to, WriteTrace fn) {
+        (void)from;
+        (void)to;
+        (void)fn;
+    }
     // A cell as a scene map holds it (the word video RAM has for it).
     virtual u16 map_word(int layer, const Cell &cell) const {
         (void)layer;

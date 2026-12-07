@@ -17,10 +17,36 @@ EPROMs for your board.
 ```
 
 It takes the programs' options (`--roms`, `--game`, `--patch`, `--saves`...).
-With `--saves DIR` it remembers its window layout there. `--open B:CODE[:WxH[c]]`
+The windows dock into the editor's: drag a window's tab to another place,
+or out to float it; *Windows > Reset layout* puts them back. With
+`--saves DIR` it remembers the layout there. `--open B:CODE[:WxH[c]]`
 opens tiles at the start: the bank's number in the Tiles list, the first
 tile's code in hex, the block's size, and `c` if its tiles go down columns.
 `--timeline FILE` loads a timeline, and `--at N` stops it at frame N.
+
+`--ui-script FILE` drives the editor from a text file of input, as a person
+would give it, then quits: for tests, and for trying the editor out without
+anyone at it (`SDL_VIDEO_DRIVER=offscreen` runs it with no screen). One
+command a line, `#` starts a comment, coordinates are the window's pixels
+as in its screenshots:
+
+| Command | |
+|---------|--|
+| `wait N` | let N frames pass |
+| `move X Y` | the mouse goes to X Y |
+| `click X Y [right] [double]` | click there |
+| `drag X1 Y1 X2 Y2 [right] [steps N]` | press at the first point, move to the second over N frames (10), let go |
+| `key NAME [ctrl] [shift] [alt]` | press a key and let go (SDL's names: `A`, `Return`, `F5`, `Left`, `PageUp`...) |
+| `hold NAME FRAMES` | hold a key: the game gets it too, once the game was clicked |
+| `text "STRING"` | type |
+| `wheel DY [X Y]` | scroll, at X Y |
+| `screenshot FILE` | the window as a PNG, once the frame is drawn |
+| `windows FILE` | each window's name, position and size, as text |
+| `place NAME X Y [W H]` | take a window out of the dock, move (and size) it, and bring it to the front |
+| `echo WORDS` | print |
+| `quit` | stop before the end |
+
+Each command is printed as it starts, with its line.
 
 ![tadedit with Blood Bros.' sprite tiles: a 2x2 sprite open in the editor](images/tadedit.png)
 
@@ -41,7 +67,14 @@ games' own graphics. `scripts/editor-screenshots.sh` takes them again.
 | Timeline | The game since reset, frame by frame, with a lane for each control. See below. |
 | Scenes | Blood Bros. only: the game's scenes, where new games begin, and each scene's enemy script and objects. See below. |
 
-Ctrl+Z / Ctrl+Y undo and redo; Ctrl+S saves the patch.
+Ctrl+Z / Ctrl+Y undo and redo; Ctrl+S saves the patch. Quitting with edits
+not saved asks first.
+
+A number of the program ROM (in the Scenes and Enemy windows): drag it to
+change it, or click it and type. Each drag, or what you type, is one undo
+step. One that isn't as the dump has it is tinted: its tooltip says what
+the dump has, and a right-click puts that back. While the game is paused,
+an edit runs the frame on screen again.
 
 ![tadedit with the foreground tiles: a 6x2 block, a stone platform, open in the editor](images/tadedit-tiles.png)
 
@@ -78,11 +111,13 @@ show them (hover over the frame number to see how many there are).
   or shorter. Right-click a press to take it away. The game runs again
   from the change.
 - **Record from here** throws away the inputs after now: play on and
-  you're recording.
+  you're recording. It asks first: the timeline's edits have no undo yet.
 - **Save** and **Load** write and read the inputs as a `.tadtimeline` text
   file: `length N`, then lines like `press p1_b1 120 6` (a lane, the first
   frame, and how many frames it's held).
 
+After an edit of the program ROM, what the phase lane shows past the frame
+on screen is from before the edit (hatched) until the game runs there again.
 Ctrl and the mouse wheel zoom the timeline. The save states take about
 70 KB each, so an hour of play holds about 250 MB.
 
@@ -111,8 +146,11 @@ back by conditions (an object broken, how many enemies are left, one or
 two players...). The *Enemies* tab lists every step it can get to; the
 one the game runs next is green. A spawn has the enemy's type (it can
 become another type the game moves with the same code), the frames until
-the next step (the game takes fewer with two players, or few enemies left
-after 1-2), and X and Y, where it comes in on the picture. Those are the
+the next step (*Then wait*: the game takes fewer with two players, or few
+enemies left after 1-2; to make an enemy come sooner, lower the wait of the
+step before it), and X and Y, where it comes in on the picture. A
+condition names the object it looks at by its record, as the *Objects* tab
+does; click where it goes to see that step. Those are the
 first of the moves it starts with, which a few spawns can share (*x2*):
 they all move.
 
@@ -127,6 +165,25 @@ grey. **Scene layout** draws the scene's objects as the ROM has them (blue)
 and a mark where each enemy comes in (an arrow for those that walk in from
 outside the picture). Drag a box or a mark to move it; hover over one to
 see which it is. A drag is one undo step.
+
+**The Enemy window** shows the enemy of the spawn picked (in the Enemies
+tab, or its mark on the game): how it looks as it comes in, when it came
+in and went, and every number the game put in its slot, with where in the
+program ROM that number came from. To find that, the editor runs the
+scene's frames of the timeline again, interpreted, and watches each write
+to the enemies' slots: a value the game had just read from the ROM (a
+table, the enemy's moves, or an instruction's operand, *code*) is taken
+from there. Change the number there and every enemy that reads it changes:
+*Shared* says how many spawns of the scene read the same place, and a
+*code* value is read by every enemy that runs that code. Each field has
+the name the code gives it (hover over it for more): its type, flags,
+body, colour, frame, depth, animation, position and speeds, its move and
+where the move ends, the points it's worth, its box, the hits it takes,
+whom it shoots at, which way it faces and what it stands on. A long the
+game writes in halves (positions and speeds in pixels and fractions, the
+points, places in the ROM) is one row. The points (in its body's row of
+the body table) go to the player who shoots it. *Trace again* runs it
+once more (after a change, say). The scene has to be on the timeline.
 
 All of these are **PCB-compatible**: the numbers change in place in the
 program ROM, so the patch and *Export ROM files* carry them, and the
@@ -199,8 +256,10 @@ only these programs can run them (not yet).
   tracer that records which ROM bytes end up in which tilemap cells is
   the step for them.
 - **Enemies and objects.** Blood Bros.' can be edited in place (above):
-  steps and objects can't be added yet, nor an enemy's moves after it
-  comes in. That needs room past the ROMs: the native mode. The other
-  games' enemy tables are still to be found.
+  steps and objects can't be added yet. That needs room past the ROMs: the
+  native mode. An enemy's moves are a script each kind of enemy reads in
+  its own way: the Enemy window shows the numbers it reads from them, not
+  yet the script itself. The other games' enemy tables are still to be
+  found.
 - **Palettes**, except Exzisus' PROMs, are written by the game program too,
   so they can't be saved yet either.
