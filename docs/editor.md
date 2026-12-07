@@ -138,8 +138,12 @@ RAM to tell which scene is on screen and how many enemies are left.
 The **Scenes** window's first tab lists them: the enemy gauge, where the
 players can walk, the ROM addresses of the background and foreground maps
 (*kept*: the scene keeps the one before it), and the first frame each is
-played on the timeline (*go* goes there). Click a scene to show it in the
-other tabs (again: the scene on screen). *New games begin at* makes the
+played on the timeline (*go* goes there). Click a scene to see it on the
+game and in the other tabs: the game goes to it, a second after it begins,
+where the timeline plays it; where it doesn't, a new game that begins there
+is put on the timeline (a coin and start, as a player would) and runs on to
+it. That throws away what was played on the timeline, so it asks first,
+unless the timeline holds nothing but such a game. *New games begin at* makes the
 game start at any scene, so you can get to *4-4* without playing there. It
 changes only where a game starts, not the ROMs, and the timeline saves it
 (`start-scene N`).
