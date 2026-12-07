@@ -108,6 +108,14 @@ These are the sections OSD/OS writes.
     --screenshot cabal.png --wav cabal.wav
 ```
 
+On Blood Bros., `--agent` lets a player of its own play player 1 through
+to the ending (enemies die of one hit, its lives are kept), and `--scene`
+begins games at a scene:
+
+```sh
+./tadrecomp-headless --roms bloodbro.zip --agent --scene 5-4 --frames 30000 --screenshot end.png
+```
+
 ### Recompiling your dump's 68000 program
 
 ```sh

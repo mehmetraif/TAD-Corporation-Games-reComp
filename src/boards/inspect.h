@@ -72,6 +72,18 @@ struct GameState {
     int enemies_left = -1;  // the scene's enemy gauge, -1: none
     int enemies = -1;       // ... full
     u32 script = 0;         // the step the scene's enemy script is at (SpawnStep::at), 0: none
+    bool playing = false;   // a game is on (not the attract mode)
+};
+
+// Where the game keeps what a player of its own needs (frontend::Agent):
+// player 1's lives and crosshair.
+struct PlayAids {
+    u32 lives = 0;             // a byte; 0: not known
+    u32 aim_x = 0, aim_y = 0;  // words, positions as the catalog tables have them; 0: none
+    int aim_dy = 0;            // the picture's y of such a position's y is y + aim_dy
+    u32 bomb = 0;              // the button (Inputs) that throws a bomb; 0: none
+    int no_kill = 0;           // the hits the game gives what can't be killed; 0: none
+    explicit operator bool() const { return aim_x && aim_y; }
 };
 
 // A scene's tile map in the program ROM: the cells of the top left w x h of
@@ -181,6 +193,7 @@ struct CatalogTable {
     int count = 0;
     int player = 0;  // Shots: whose (0: the first)
     int frame = -1, attr = -1, x = -1, y = -1, hits = -1, points = -1, half_w = -1, half_h = -1;
+    int box_dy = -1;  // a word: the box's centre is this far below y
     int damage = -1;  // what one takes off what it hits
     int origin = -1;  // as SlotTable::origin: where it came from (an enemy's moves)
 };
@@ -256,6 +269,13 @@ public:
 
     // The main CPU's work RAM (no video RAM), if the board shows it.
     virtual RamView work_ram() const { return {}; }
+    // Writes a byte of it, between frames, as the game would (a cheat, a
+    // test). False: not in it, or the board doesn't let it be written.
+    virtual bool poke(u32 address, u8 value) {
+        (void)address;
+        (void)value;
+        return false;
+    }
 
     // What the game is doing now, and its scenes, for boards that know
     // their game (empty otherwise).
@@ -276,6 +296,7 @@ public:
     virtual std::vector<SlotTable> slot_tables() const { return {}; }
     // The tables the editor's database plays the scenes to look in.
     virtual std::vector<CatalogTable> catalog_tables() const { return {}; }
+    virtual PlayAids play_aids() const { return {}; }
     virtual SlotField slot_field(int table, int offset) const {
         (void)table;
         (void)offset;

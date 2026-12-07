@@ -385,6 +385,14 @@ void Board::set_cell(int layer, int col, int row, const Cell &c) {
 
 RamView Board::work_ram() const { return {0x80000, std::span<const u16>(ram_.data(), kSpriteRam)}; }
 
+bool Board::poke(u32 address, u8 value) {
+    const u32 i = (address - 0x80000) >> 1;
+    if (address < 0x80000 || i >= kSpriteRam) return false;
+    u16 &w = ram_[i];
+    w = address & 1 ? static_cast<u16>((w & 0xff00) | value) : static_cast<u16>((w & 0x00ff) | value << 8);
+    return true;
+}
+
 std::vector<std::string> Board::layers() const { return {"Background", "Foreground", "Sprites", "Text"}; }
 
 std::vector<SpriteInfo> Board::sprites() const {
@@ -446,6 +454,7 @@ std::vector<CatalogTable> Board::catalog_tables() const {
     enemies.points = 0x40;
     enemies.half_w = 0x48;
     enemies.half_h = 0x4a;
+    enemies.box_dy = 0x46;
     enemies.origin = 0x34;
     CatalogTable thrown = table("Fired and thrown", H::Thrown, 0x800a0, 20);
     thrown.points = 0x40;
@@ -454,6 +463,12 @@ std::vector<CatalogTable> Board::catalog_tables() const {
     p2.player = 1;
     return {enemies, thrown, p1, p2, table("Falling", H::Falling, 0x815a0, 8)};
 }
+
+// Player 1 (at 80820): its lives at +4c, its crosshair at +78 and +7c, as
+// the enemies' positions are (the picture's y is 16 less). Dynamite is the
+// third button. What can't be killed has 99 hits (the hit code at 5f36
+// takes a shot's damage off, and at 0 or less the thing is hit for good).
+PlayAids Board::play_aids() const { return {0x8086c, 0x80898, 0x8089c, kScreenDy, kButton3, 99}; }
 
 SlotField Board::slot_field(int table, int offset) const { return table == 0 ? enemy_field(offset) : SlotField{}; }
 

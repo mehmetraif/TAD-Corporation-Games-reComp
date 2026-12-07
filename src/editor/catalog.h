@@ -79,9 +79,9 @@ std::string stage_of(const std::string &scene_name);
 
 class CatalogScan {
 public:
-    // Plays every scene of `set` (copied), firing about for `frames` frames
-    // once it's on.
-    explicit CatalogScan(const romset::LoadedSet &set, int frames = 1500);
+    // Plays every scene of `set` (copied) with frontend::Agent, till it's
+    // cleared or for `frames` frames once it's on.
+    explicit CatalogScan(const romset::LoadedSet &set, int frames = 12000);
     ~CatalogScan();  // stops it
     CatalogScan(const CatalogScan &) = delete;
     CatalogScan &operator=(const CatalogScan &) = delete;

@@ -203,11 +203,14 @@ EPROMs. A stroke is one undo step.
 
 The Database window (a tab beside the Editor and the Scenes) lists what
 the game's levels bring, found by playing them. *Scan* plays every scene
-from its start, in a game of its own on another thread, with the ROMs as
-edited so far: a coin, start, then moving about, firing and throwing
-dynamite. It watches the RAM tables the game keeps its things in and
-writes down each type that comes. It takes about half a minute
-(longer where the program runs interpreted); *Stop* ends it.
+from its start till it's cleared, in a game of its own on another thread,
+with the ROMs as edited so far. The headless program's agent plays it
+(`--agent`, see [the recompiler's page](recompiler.md)): a coin, start,
+then it aims at the nearest enemy, fires and throws dynamite. Every enemy
+dies of one hit, once its hits have been written down, bosses too, and
+player 1 keeps its lives. The scan watches the RAM tables the game keeps
+its things in and writes down each type that comes. It takes about two
+minutes where the program runs interpreted; *Stop* ends it.
 
 *By level* puts each level under a header of its own; *All* lists
 everything once. Each level has a table for each kind:
@@ -230,8 +233,9 @@ slot had them. *PNG out* and *in* take its first frame as one picture,
 as the Sprites window's do.
 
 The kinds are worked out from what was seen, so the scan names them, not
-the game: a thing the scan never met (one only a boss sends, say) isn't
-there, and a scan that played differently may count differently.
+the game: a thing the scan never met isn't there, and a scan that played
+differently may count differently. A scene cleared quickly can leave out
+what comes late in it.
 
 ## Layers
 

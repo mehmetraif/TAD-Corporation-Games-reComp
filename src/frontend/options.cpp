@@ -164,6 +164,11 @@ bool parse_options(int argc, char **argv, bool headless, const char *builtin_set
                 return false;
             }
             o.presses.emplace_back(std::atoi(v.substr(0, colon).c_str()), v.substr(colon + 1));
+        } else if (headless && arg == "--agent") {
+            o.agent = true;
+        } else if (headless && arg == "--scene") {
+            if (!take(v)) return false;
+            o.scene = v;
         } else if (!arg.empty() && arg[0] != '-' && o.roms.empty()) {
             o.roms = arg;
         } else {
@@ -200,7 +205,12 @@ std::string usage(const char *program, bool headless) {
              "  --screenshot FILE    write the last frame as PNG\n"
              "  --wav FILE           write the sound as WAV\n"
              "  --press F:C[,C]      hold controls from frame F for 6 frames: coin1, start1,\n"
-             "                       p1_up/down/left/right, p1_b1..b3, the same for p2, service\n";
+             "                       p1_up/down/left/right, p1_b1..b3, the same for p2, service\n"
+             "  --scene NAME         games begin at this scene (Blood Bros.: 1-1 to 5-4)\n"
+             "  --agent              a player of its own plays player 1 (Blood Bros.): coin,\n"
+             "                       start, aims and fires; enemies take one hit, its lives\n"
+             "                       are kept. With --cover, to reach code a person seldom\n"
+             "                       does (the bosses, the ending)\n";
     }
     return s;
 }

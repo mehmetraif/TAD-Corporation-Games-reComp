@@ -83,6 +83,8 @@ public:
     std::vector<CatalogTable> catalog_tables() const override;
     std::vector<u16> palette_words() const override;
     RamView work_ram() const override;
+    bool poke(u32 address, u8 value) override;
+    PlayAids play_aids() const override;
     GameState game_state() const override;
     std::vector<LiveObject> live_objects() const override;
     const std::vector<SceneInfo> &scenes() const override { return scenes_; }

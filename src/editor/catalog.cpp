@@ -2,23 +2,22 @@
 #include "editor/catalog.h"
 
 #include <algorithm>
-#include <cstdlib>
 #include <memory>
 #include <tuple>
 
 #include "boards/games.h"
+#include "frontend/agent.h"
 
 namespace tad::editor {
 
 namespace {
 
-constexpr int kCoinAt = 60, kStartAt = 120;
 // The scene is on once its enemy script runs: a stage's first scene shows
 // the stage's card before that (Blood Bros.: until about frame 530). Its
 // objects are cropped from the picture this many frames later, once it has
-// faded in and its name has gone, before any firing; then the firing starts,
-// for `frames` frames. If the scene never comes on, firing starts at
-// kNeverOn.
+// faded in and its name has gone, before any firing; then the agent plays
+// it, till it's cleared or for `frames` frames. If the scene never comes
+// on, the agent plays from kNeverOn.
 constexpr int kObjectsAfter = 200, kNeverOn = 900;
 constexpr int kMaxBox = 256;  // a half box over this is something else in the field
 constexpr int kMaxSteps = 48, kMaxAnimFrames = 600;
@@ -143,20 +142,20 @@ void CatalogScan::run() {
         game->reset();
         std::vector<std::vector<std::unique_ptr<Life>>> open(cat.tables.size());
         for (size_t t = 0; t < cat.tables.size(); ++t) open[t].resize(static_cast<size_t>(cat.tables[t].count));
-        std::srand(static_cast<unsigned>(sc) * 77u + 1u);
-        int dir = 0, on = -1, fire_from = kNeverOn;
-        bool fire = false;
-        for (int f = 0; f < fire_from + frames_ && !stop_; ++f) {
-            Inputs in;
-            if (f >= kCoinAt && f < kCoinAt + 6) in.player[0] |= kCoin;
-            if (f >= kStartAt && f < kStartAt + 6) in.player[0] |= kStart;
-            if (fire || f >= kNeverOn) {
-                if ((f / 4) % 2) in.player[0] |= kButton1;
-                if (f % 97 == 0) in.player[0] |= kButton2;
-                if (f % 40 == 0) dir = std::rand() % 5;
-                static const u32 dirs[] = {kLeft, kRight, kUp, kDown, 0};
-                in.player[0] |= dirs[dir];
-            }
+        // It plays with its aids: every enemy dies of a hit (but not before
+        // its hits have been read) and player 1 keeps its lives.
+        frontend::Agent agent(*game);
+        auto leave = [&](u32 slot) {
+            if (enemies < 0) return false;
+            const CatalogTable &e = cat.tables[static_cast<size_t>(enemies)];
+            const std::unique_ptr<Life> &l = open[static_cast<size_t>(enemies)][(slot - e.base) / e.stride];
+            return !l || l->age < 1;
+        };
+        int on = -1, play_from = kNeverOn;
+        bool play = false;
+        for (int f = 0; f < play_from + frames_ && !stop_; ++f) {
+            Inputs in = agent.inputs();
+            if (!play && f < kNeverOn) in.player[0] &= kCoin | kStart;  // as it fades in
             game->run_frame(in);
             const RamView r = ins->work_ram();
             const GameState g = ins->game_state();
@@ -164,9 +163,10 @@ void CatalogScan::run() {
             auto at = [&](u32 slot, int field) -> u32 { return slot + static_cast<u32>(field); };
 
             if (on < 0 && g.scene == sc && g.script) on = f;
-            if (!fire && on >= 0 && f == on + kObjectsAfter) {
-                fire = true;
-                fire_from = f;
+            if (on >= 0 && (g.scene != sc || g.section == "ending")) break;  // cleared
+            if (!play && on >= 0 && f == on + kObjectsAfter) {
+                play = true;
+                play_from = f;
                 const VideoInfo v = game->video();
                 const u32 *px = game->frame();
                 for (const SceneObject &o : scenes[static_cast<size_t>(sc)].objects) {
@@ -232,8 +232,9 @@ void CatalogScan::run() {
                     }
                     if (tab.hits >= 0) {
                         const int hits = r.byte(at(slot, tab.hits));
+                        // Hit for good: the agent leaves enemies one hit.
                         if (life.hits < 0) life.hits = hits;
-                        else if (hits < life.hits) life.hit = true;
+                        else if (hits < std::min(life.hits, 1)) life.hit = true;
                     }
                     if (tab.points >= 0) {
                         const u32 p = static_cast<u32>(word(at(slot, tab.points))) << 16 | word(at(slot, tab.points + 2));
@@ -260,6 +261,7 @@ void CatalogScan::run() {
                     }
                 }
             }
+            agent.after_frame(leave);
         }
         for (size_t t = 0; t < open.size(); ++t)
             for (const auto &l : open[t])

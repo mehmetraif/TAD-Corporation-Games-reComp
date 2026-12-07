@@ -17,6 +17,7 @@
 #include "editor/catalog.h"
 #include "editor/document.h"
 #include "editor/picture.h"
+#include "frontend/agent.h"
 #include "frontend/png.h"
 #include "romset/crc32.h"
 #include "romset/patch.h"
@@ -517,6 +518,23 @@ void catalog(const fs::path &sets) {
     check(scan_error(c.set) == "the database knows only Blood Bros. for now", "Cabal: no tables to watch");
 }
 
+// Blood Bros.' aids for the agent, and pokes into its work RAM.
+void aids(const fs::path &sets) {
+    std::printf("aids\n");
+    frontend::Session s;
+    if (!open(sets / "bloodbro", s)) return check(false, "set opens");
+    Inspect &ins = *s.game->inspect();
+    check(frontend::Agent(*s.game).usable(), "Blood Bros.: the agent can play");
+    const PlayAids aids = ins.play_aids();
+    check(aids.lives == 0x8086c && aids.aim_x == 0x80898 && aids.aim_y == 0x8089c && aids.bomb == kButton3 &&
+              aids.no_kill == 99,
+          "Blood Bros.: player 1's lives and crosshair, dynamite, what can't be killed");
+    const RamView r = ins.work_ram();
+    check(ins.poke(0x8086c, 7) && ins.poke(0x8086d, 9) && r.byte(0x8086c) == 7 && r.byte(0x8086d) == 9,
+          "poke: a byte of a word, either half");
+    check(!ins.poke(0x7ffff, 1) && !ins.poke(0x80000 + 2 * static_cast<u32>(r.words.size()), 1), "poke: only work RAM");
+}
+
 int main(int argc, char **argv) {
     if (argc != 2) {
         std::printf("usage: %s <folder of synthetic sets>\n", argv[0]);
@@ -533,6 +551,7 @@ int main(int argc, char **argv) {
     pictures(sets);
     palettes(sets, tmp);
     catalog(sets);
+    aids(sets);
     std::printf("%s\n", failures ? "FAILED" : "all passed");
     return failures ? 1 : 0;
 }

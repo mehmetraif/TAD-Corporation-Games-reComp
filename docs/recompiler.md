@@ -25,6 +25,20 @@ it or ship it.** The repository's `.gitignore` leaves out files named the way
    stages as you can, and try the test mode. With `--cover`, the program
    interprets everything.
 
+   On Blood Bros., the headless runner's agent plays the game through to its
+   ending for you. Every enemy dies of one hit, bosses too, and player 1
+   keeps its lives:
+
+   ```sh
+   ./tadrecomp-headless --roms ~/roms/bloodbro.zip --agent --frames 200000 --cover ~/tadgen/bloodbro.cover
+   ./tadrecomp-headless --roms ~/roms/bloodbro.zip --agent --scene 5-4 --frames 30000 --cover ~/tadgen/bloodbro.cover
+   ```
+
+   It prints the frame the ending came at. `--scene` begins games at a
+   scene. The ending runs the staff roll, then the name entry and the high
+   scores. For the DIP switch screen, hold a button as the board starts,
+   for example `--press 0:p1_b1`. Its start button leaves the screen.
+
 2. **Generate:**
 
    ```sh
