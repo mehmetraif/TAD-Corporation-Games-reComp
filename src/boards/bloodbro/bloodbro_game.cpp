@@ -1516,6 +1516,7 @@ std::vector<LivePicture> enemy_pictures(const RamView &ram, std::span<const u8> 
             l.x0 = k ? std::min(l.x0, s.x) : s.x, l.y0 = k ? std::min(l.y0, s.y) : s.y;
             l.x1 = std::max(k ? l.x1 : s.x, s.x + 16 * s.w), l.y1 = std::max(k ? l.y1 : s.y, s.y + 16 * s.h);
         }
+        l.parts = parts;
         out.push_back(l);
     }
     return out;

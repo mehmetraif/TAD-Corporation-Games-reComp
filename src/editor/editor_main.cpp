@@ -305,7 +305,14 @@ private:
     void trace_scene(int scene);
     void take_trace();
     void stop_traces();
+    const SlotLife *traced_life(const SpawnStep &st) const;
+    std::vector<SpriteInfo> screen_sprites_of(const LivePicture &e) const;
+    void open_spawn_sprites(int scene, const SpawnStep &st);
+    u32 open_after_trace_ = 0;  // a step whose enemy opens once the trace is in
+    u32 look_step_ = 0;         // the step whose enemy open_spawn_sprites() opened: look_ its sprites
+    std::vector<SpriteInfo> look_;
     void frame_preview(u32 frame, u32 attr, float zoom);
+    void sprites_preview(const std::vector<SpriteInfo> &parts, float zoom);
     // PNG out and in of sprites put together: `sprites` are kept for the
     // path asked for; `name` suggests the file.
     // `palette`: the colours to write and read the picture in (none: as
@@ -366,6 +373,15 @@ private:
     // Then catch_then_, if not -1.
     void go_to(int f);
     void catch_up();
+    // The program changed from frame f on (Timeline::changed_from()). While
+    // a drag or typing goes on and a run is under way, the run ends first
+    // (with the bytes as they are then), so that the picture shows the edit
+    // as it goes; the frames from f run again after it (held_from_).
+    void rom_changed(int f);
+    int held_from_ = -1;
+    bool editing_now() const {
+        return ImGui::GetCurrentContext() && (ImGui::IsMouseDown(ImGuiMouseButton_Left) || ImGui::IsAnyItemActive());
+    }
     bool catching_up() const { return catch_up_ >= 0; }
     int catch_up_ = -1, catch_then_ = -1;
     int catch_start_ = -1;  // the frame the run began at, for its progress
@@ -1022,9 +1038,22 @@ void App::go_to(int f) {
 
 // A run short enough (as from a snapshot) is done at once; a longer one a
 // slice of kCatchUpSlice each editor frame.
+void App::rom_changed(int f) {
+    if (catching_up() && editing_now()) {
+        held_from_ = held_from_ < 0 ? f : std::min(held_from_, f);
+        return;
+    }
+    timeline_.changed_from(f);
+}
+
 void App::catch_up() {
     constexpr int kAtOnce = Timeline::kInterval;
     constexpr u64 kCatchUpSlice = 25'000'000;  // ns
+    // An edit held back: the run is done (its picture shown), or the edit.
+    if (held_from_ >= 0 && (!catching_up() || !editing_now())) {
+        timeline_.changed_from(held_from_);
+        held_from_ = -1;
+    }
     if (timeline_.stale()) {
         if (!catching_up()) catch_up_ = timeline_.current();
         catch_start_ = -1;  // again from where the edit is
@@ -1088,7 +1117,7 @@ void App::run(int frames, const fs::path &screenshot) {
         // with them below, so they show without a step.
         if (doc_.sync() && paused_) timeline_.picture_changed();
         // Program bytes undone or redone: the game runs again from its start.
-        if (doc_.take_bytes_changed()) timeline_.changed_from(0);
+        if (doc_.take_bytes_changed()) rom_changed(0);
         // An edit: the frames from the first that reads what changed run
         // again up to the one on screen; a long run a slice each frame.
         catch_up();
@@ -1231,6 +1260,7 @@ void App::push_key(const std::string &name, const std::vector<std::string> &mods
 //   move X Y                   the mouse goes to X Y
 //   click X Y [right] [double]
 //   drag X1 Y1 X2 Y2 [right] [steps N]
+//   press X Y [right] / release X Y [right]   a button down, or up, there
 //   key NAME [ctrl] [shift] [alt]   press and let go (SDL key names: A, Return, F5, Left...)
 //   hold NAME FRAMES           hold a key (the game's keys reach it once the game was clicked)
 //   text "STRING"              type
@@ -1263,6 +1293,10 @@ bool App::script_step() {
         script_wait_ = std::max(static_cast<int>(num(1)), 1) - 1;
     } else if (op == "move") {
         push_mouse(num(1), num(2));
+    } else if (op == "press" || op == "release") {
+        if (ph == 0) push_mouse(num(1), num(2));
+        else push_button(num(1), num(2), op == "press", has("right"), 1);
+        done = ph == 1;
     } else if (op == "click") {
         const bool right = has("right"), twice = has("double");
         const float x = num(1), y = num(2);
@@ -2077,7 +2111,7 @@ void App::drag_on(float sx, float sy) {
                 scene_map(scenes, drag_->scene, m.layer, &owner, &last))
                 from = std::min(from, first_frame_of(owner, last));
         }
-    timeline_.changed_from(from);
+    rom_changed(from);
     traced_.stale = true;
 }
 
@@ -2575,7 +2609,7 @@ void App::tilemap_window() {
                     const u8 bytes[2] = {static_cast<u8>(w >> 8), static_cast<u8>(w)};
                     doc_.write_bytes("maincpu", rom_map->address + static_cast<u32>(r * rom_map->w + c) * 2, bytes);
                     // The game runs again from where it first shows the map.
-                    if (doc_.take_bytes_changed()) timeline_.changed_from(first_frame_of(owner, last));
+                    if (doc_.take_bytes_changed()) rom_changed(first_frame_of(owner, last));
                 }
             }
         }
@@ -2640,13 +2674,21 @@ void App::sprites_window() {
             scroll_to_sprite_ = true;
         }
     }
-    if (ImGui::BeginTable("list", 5, ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_BordersInnerV)) {
+    // The enemy each sprite is part of (on boards that know their enemies).
+    std::map<int, LivePicture> enemy_of;
+    const std::vector<SlotTable> slot_tables = doc_.inspect().slot_tables();
+    if (!catching_up())
+        for (const LivePicture &e : doc_.inspect().enemy_pictures())
+            for (const SpriteInfo &s : screen_sprites_of(e)) enemy_of.emplace(s.index, e);
+    const bool enemies = !doc_.inspect().scenes().empty();
+    if (ImGui::BeginTable("list", enemies ? 6 : 5, ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_BordersInnerV)) {
         ImGui::TableSetupScrollFreeze(0, 1);
         ImGui::TableSetupColumn("#");
         ImGui::TableSetupColumn("X,Y");
         ImGui::TableSetupColumn("Size");
         ImGui::TableSetupColumn("Tile");
         ImGui::TableSetupColumn("Colour");
+        if (enemies) ImGui::TableSetupColumn("Enemy");
         ImGui::TableHeadersRow();
         ImGuiListClipper clip;
         clip.Begin(static_cast<int>(sprites_.size()));
@@ -2675,6 +2717,19 @@ void App::sprites_window() {
                 ImGui::Text("%05X", s.tiles.empty() ? 0 : s.tiles.front());
                 ImGui::TableNextColumn();
                 ImGui::Text("%u", s.colour);
+                if (enemies) {
+                    ImGui::TableNextColumn();
+                    if (const auto e = enemy_of.find(s.index); e != enemy_of.end()) {
+                        ImGui::Text("%02x", e->second.type);
+                        if (ImGui::IsItemHovered()) {
+                            const SlotTable *t = slot_tables.empty() ? nullptr : &slot_tables[0];
+                            const int slot = t && t->stride ? static_cast<int>((e->second.slot - t->base) / t->stride) : -1;
+                            const u32 step = timeline_.spawn_step(e->second.slot, timeline_.current() - 1);
+                            if (step) ImGui::SetTooltip("Part of enemy %02x, in slot %d, sent in by the step at %05x", e->second.type, slot, step);
+                            else ImGui::SetTooltip("Part of enemy %02x, in slot %d (not sent in by a step of the script)", e->second.type, slot);
+                        }
+                    }
+                }
             }
         }
         ImGui::EndTable();
@@ -3821,7 +3876,10 @@ void App::enemies_tab(const std::vector<SceneInfo> &scenes, const GameState &g, 
                 hot_step_ = in_sel(st.at) ? st.at : (step_sel_.empty() ? 0 : step_sel_.back());
                 step_anchor_ = st.at;
             } else {
-                pick_spawn(hot_step_ == st.at && step_sel_.size() <= 1 ? 0 : st.at, true);
+                const bool on = !(hot_step_ == st.at && step_sel_.size() <= 1);
+                pick_spawn(on ? st.at : 0, true);
+                // Its sprites, in the sprite editor: what it is.
+                if (on && st.kind == K::Spawn) open_spawn_sprites(scene, st);
             }
         }
         // Right-click: what to do with it (with the others picked, if it's
@@ -4045,7 +4103,7 @@ void App::change_script(int scene, const ScriptEdit &edit) {
     flash_at_ = scroll_at_ = hot_step_;
     flash_until_ = SDL_GetTicks() + 1200;
     if (doc_.take_bytes_changed()) {
-        timeline_.changed_from(first_frame_of(scene, scene));
+        rom_changed(first_frame_of(scene, scene));
         traced_.stale = true;
     }
 }
@@ -4231,7 +4289,7 @@ void App::hide_objects(int scene, const std::vector<u32> &hide, const std::vecto
     for (const ScriptWrites::Write &w : out.writes) doc_.write_bytes("maincpu", w.address, w.bytes);
     doc_.end_edit();
     if (doc_.take_bytes_changed()) {
-        timeline_.changed_from(first_frame_of(scene, scene));
+        rom_changed(first_frame_of(scene, scene));
         traced_.stale = true;
     }
 }
@@ -4297,7 +4355,7 @@ void App::set_rom(const RomValue &v, int value, int scene, int from) {
     }
     doc_.write_bytes("maincpu", v.address, std::span<const u8>(bytes, static_cast<size_t>(v.size)));
     if (doc_.take_bytes_changed()) {
-        timeline_.changed_from(from >= 0 ? from : first_frame_of(scene, scene));
+        rom_changed(from >= 0 ? from : first_frame_of(scene, scene));
         traced_.stale = true;
     }
 }
@@ -4368,6 +4426,13 @@ void App::take_trace() {
     traced_.lives = std::move(trace_job_->lives);
     traced_.tracing = false;
     trace_job_.reset();
+    if (open_after_trace_ && traced_.scene >= 0 && traced_.scene < static_cast<int>(doc_.inspect().scenes().size()))
+        for (const SpawnStep &st : doc_.inspect().scenes()[static_cast<size_t>(traced_.scene)].steps)
+            if (st.at == open_after_trace_) {
+                open_spawn_sprites(traced_.scene, st);
+                break;
+            }
+    open_after_trace_ = 0;
     // A long written in halves: a zero high half can match the wrong word of
     // the long the game read (the newest read of 0). Where the ROM, as it is
     // now, holds it just before the low half, it came from there.
@@ -4393,8 +4458,9 @@ void App::stop_traces() {
 }
 
 // A frame of the game's animations, as it draws it, `zoom` times.
-void App::frame_preview(u32 frame, u32 attr, float zoom) {
-    const std::vector<SpriteInfo> parts = doc_.inspect().frame_sprites(frame, attr);
+void App::frame_preview(u32 frame, u32 attr, float zoom) { sprites_preview(doc_.inspect().frame_sprites(frame, attr), zoom); }
+
+void App::sprites_preview(const std::vector<SpriteInfo> &parts, float zoom) {
     const std::vector<GfxBank> &banks = doc_.banks();
     int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
     bool any = false;
@@ -4854,6 +4920,114 @@ void App::database_objects(const std::vector<const CatalogObject *> &objects) {
 // The enemy of the spawn step picked: what the game put in its slot as it
 // came in, and from where in the program ROM. Those numbers can be changed
 // there (PCB-compatible), for every enemy that reads them.
+// The life of a spawn's enemy in the trace of its scene (traced_): by the
+// moves it came in with; where the trace can't tell where those came from
+// (the game worked the pointer out, or took it from RAM), the enemy the step
+// sent in, as the timeline saw it come (Inspect::births()), in its slot then.
+const SlotLife *App::traced_life(const SpawnStep &st) const {
+    for (const SlotLife &l : traced_.lives)
+        if (l.table == 0 && l.origin == st.moves) return &l;
+    const std::vector<SlotTable> tables = doc_.inspect().slot_tables();
+    if (tables.empty() || tables[0].stride == 0) return nullptr;
+    const SlotTable &t = tables[0];
+    for (auto b = timeline_.births().lower_bound(traced_.from); b != timeline_.births().end() && b->first < traced_.to; ++b)
+        for (const Birth &x : b->second) {
+            if (x.step != st.at || x.slot < t.base) continue;
+            const int slot = static_cast<int>((x.slot - t.base) / t.stride);
+            for (const SlotLife &l : traced_.lives)
+                if (l.table == 0 && l.slot == slot && std::abs(l.first - b->first) <= 1) return &l;
+        }
+    return nullptr;
+}
+
+// The sprites of an enemy on screen, as the sprite list has them: each of
+// its frame's, the one nearest where it should be with the same tiles.
+std::vector<SpriteInfo> App::screen_sprites_of(const LivePicture &e) const {
+    std::vector<SpriteInfo> out;
+    for (const SpriteInfo &part : e.parts) {
+        const SpriteInfo *best = nullptr;
+        int best_d = 33;
+        for (const SpriteInfo &s : sprites_) {
+            if (s.bank != part.bank || s.tiles != part.tiles) continue;
+            const int d = std::abs(s.x - part.x) + std::abs(s.y - part.y);
+            if (d < best_d && std::none_of(out.begin(), out.end(), [&](const SpriteInfo &o) { return o.index == s.index; })) {
+                best = &s;
+                best_d = d;
+            }
+        }
+        if (best) out.push_back(*best);
+    }
+    return out;
+}
+
+// Opens a spawn's enemy in the sprite editor (its sprites the group): as
+// it is on screen now, else its first frame as the trace of the scene saw
+// it come in; failing those, an enemy of its type (on screen, in the trace,
+// in the Database). With no trace of the scene yet, it's traced first.
+void App::open_spawn_sprites(int scene, const SpawnStep &st) {
+    open_after_trace_ = 0;
+    const int type = static_cast<int>(st.type.value);
+    const bool traced = traced_.scene == scene && !traced_.tracing;
+    std::vector<SpriteInfo> parts;
+    bool live = false;
+    const std::vector<LivePicture> on_screen = catching_up() ? std::vector<LivePicture>{} : doc_.inspect().enemy_pictures();
+    auto from_screen = [&](bool same_step) {
+        for (const LivePicture &e : on_screen) {
+            if (same_step ? timeline_.spawn_step(e.slot, timeline_.current() - 1) != st.at : e.type != type) continue;
+            parts = screen_sprites_of(e);
+            if (!parts.empty()) return live = true;
+        }
+        return false;
+    };
+    auto look_of = [&](const SlotLife *life) {
+        const TracedField *f = life ? life->field(0x08) : nullptr;
+        if (!f) return false;
+        u32 attr = 0;
+        const TracedField *attr_w = life->field(0x06), *colour = life->field(0x07);
+        if (attr_w) attr = attr_w->size == 2 ? attr_w->value : attr_w->value << 8;
+        if (colour && (!attr_w || attr_w->size == 1)) attr |= colour->value;
+        parts = doc_.inspect().frame_sprites(f->value, attr);
+        return !parts.empty();
+    };
+    auto of_type = [&]() -> const SlotLife * {
+        for (const SlotLife &l : traced_.lives)
+            if (l.table == 0 && l.type == type) return &l;
+        return nullptr;
+    };
+    bool found = from_screen(true) || (traced && look_of(traced_life(st))) || from_screen(false) || (traced && look_of(of_type()));
+    if (!found)
+        for (const CatalogEntry &e : catalog_.entries)
+            if (e.table == 0 && e.type == type && !e.animation.empty()) {
+                parts = doc_.inspect().frame_sprites(e.animation.front().frame, e.animation.front().attr);
+                if ((found = !parts.empty())) break;
+            }
+    if (!found) {
+        if (traced) {
+            message("Its look isn't known: play to where it comes in, or scan the Database.");
+        } else {
+            if (traced_.scene != scene || !traced_.tracing) trace_scene(scene);
+            open_after_trace_ = st.at;
+            message("Tracing the scene for its look...");
+        }
+        return;
+    }
+    // Not the sprites on screen: no index of the sprite list.
+    if (!live)
+        for (size_t k = 0; k < parts.size(); ++k) parts[k].index = -1 - static_cast<int>(k);
+    look_step_ = st.at;
+    look_ = parts;
+    // In the editor, but the Scenes window stays in front: the Enemy window
+    // shows it.
+    const bool focus = focus_editor_;
+    pick_sprite(parts.front(), false);
+    focus_editor_ = focus;
+    sprite_group_ = parts;
+    if (live) {
+        std::sort(sprite_group_.begin(), sprite_group_.end(), [](const SpriteInfo &a, const SpriteInfo &b) { return a.index < b.index; });
+        scroll_to_sprite_ = true;
+    }
+}
+
 void App::enemy_window() {
     Inspect &ins = doc_.inspect();
     const std::vector<SceneInfo> &scenes = ins.scenes();
@@ -4886,6 +5060,8 @@ void App::enemy_window() {
     ImGui::SameLine();
     if (ImGui::SmallButton(traced_.stale ? "Trace again (the ROM changed)" : "Trace again")) trace_scene(scene);
     ImGui::SetItemTooltip("Runs the scene's frames of the timeline again, watching what the game puts in its enemies.");
+    // What it looks like (open_spawn_sprites()), till the trace has it.
+    if (look_step_ == step->at && !look_.empty() && (traced_.tracing || !traced_life(*step))) sprites_preview(look_, 2.0f);
     if (traced_.tracing) {
         if (trace_job_)
             ImGui::TextDisabled("Tracing the scene's frames (%d to %d) on a copy of the game...", traced_.from, traced_.to - 1);
@@ -4899,29 +5075,7 @@ void App::enemy_window() {
         ImGui::End();
         return;
     }
-    const SlotLife *life = nullptr;
-    for (const SlotLife &l : traced_.lives)
-        if (l.table == 0 && l.origin == step->moves) {
-            life = &l;
-            break;
-        }
-    // Where the trace can't tell where its moves came from (the game worked
-    // the pointer out, or took it from RAM): the enemy the step sent in, as
-    // the timeline saw it come (Inspect::births()), in its slot then.
-    if (const std::vector<SlotTable> tables = ins.slot_tables(); !life && !tables.empty()) {
-        const SlotTable &t = tables[0];
-        for (auto b = timeline_.births().lower_bound(traced_.from); !life && b != timeline_.births().end() && b->first < traced_.to; ++b)
-            for (const Birth &x : b->second) {
-                if (x.step != step->at || x.slot < t.base || t.stride == 0) continue;
-                const int slot = static_cast<int>((x.slot - t.base) / t.stride);
-                for (const SlotLife &l : traced_.lives)
-                    if (l.table == 0 && l.slot == slot && std::abs(l.first - b->first) <= 1) {
-                        life = &l;
-                        break;
-                    }
-                if (life) break;
-            }
-    }
+    const SlotLife *life = traced_life(*step);
     if (!life) {
         ImGui::TextWrapped("It didn't come in over the frames traced (%d to %d).", traced_.from, traced_.to - 1);
         ImGui::End();

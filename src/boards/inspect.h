@@ -332,6 +332,7 @@ struct LivePicture {
     int type = 0;
     int x0 = 0, y0 = 0, x1 = 0, y1 = 0;  // x0 == x1: no picture (none drawn now)
     int x = 0, y = 0;  // where it is, as a spawn has it (SpawnStep::x, y + screen_dy)
+    std::vector<SpriteInfo> parts;  // its frame's sprites, where they are in the picture
 };
 
 // An enemy that came in during a frame: its slot, and the step of the

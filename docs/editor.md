@@ -36,6 +36,7 @@ as in its screenshots:
 | `move X Y` | the mouse goes to X Y |
 | `click X Y [right] [double]` | click there |
 | `drag X1 Y1 X2 Y2 [right] [steps N]` | press at the first point, move to the second over N frames (10), let go |
+| `press X Y [right]`, `release X Y [right]` | the button down (or up) there: with `move` and `wait` between, a drag that goes on while screenshots are taken |
 | `key NAME [ctrl] [shift] [alt]` | press a key and let go (SDL's names: `A`, `Return`, `F5`, `Left`, `PageUp`...) |
 | `hold NAME FRAMES` | hold a key: the game gets it too, once the game was clicked |
 | `text "STRING"` | type |
@@ -63,7 +64,7 @@ games' own graphics. `scripts/editor-screenshots.sh` takes them again.
 | Editor | The open tiles as one picture. Pencil, fill and picker tools: the left button uses one pen and the right button the other; X swaps them. It also has flip, copy/paste and clear, and PNG out and in. With the game paused, an edit shows on it at once: the frame on screen runs again with the new tiles, no step needed. |
 | Palette | The palette as the game has it at this moment. Click a colour of the bank you're on to draw in it. *Save* and *Load* write it out and read it back into the ROMs (see Colours). |
 | Tilemaps | A tilemap in video RAM, drawn whole. *Pick* opens a cell's tile; *Paint* puts the open tile into cells. On Blood Bros., paint goes into the scene's map in the program ROM too (see below). |
-| Sprites | The sprites on screen, as the board's sprite list has them. Ctrl+click groups several (a character), *Add touching* groups those around them, and *PNG out* and *in* take the group as one picture. |
+| Sprites | The sprites on screen, as the board's sprite list has them. Ctrl+click groups several (a character), *Add touching* groups those around them, and *PNG out* and *in* take the group as one picture. On Blood Bros., *Enemy* is the type of the enemy a sprite is part of (hover it for its slot and the script step that sent it in). |
 | Timeline | The game since reset, frame by frame, with a lane for each control. See below. |
 | Lists | In the Scenes, Enemies, Objects and Sprites lists, Up and Down pick the row before or after (Shift+Up and Shift+Down grow a run picked, where Shift+click does), Home and End the first and last, while the list's window has the keyboard. A scene picked this way shows on the game where the timeline plays it (or a new game is all the timeline holds), else only in the tabs. |
 | Scenes | Blood Bros. only: the game's scenes, where new games begin, and each scene's enemy script and objects. See below. |
@@ -86,6 +87,8 @@ from a scene thousands of frames back) goes on a part each frame, so the
 editor never stops: until the game is back at the frame, Game keeps the
 last picture with a bar over it, *Running the game again: frame N of M*,
 and a new edit (or a click on the timeline) starts it again from there.
+While you drag a number, a run under way ends first and the next one takes
+the number as it is then, so the picture follows the drag.
 
 ![tadedit with the foreground tiles: a 6x2 block, a stone platform, open in the editor](images/tadedit-tiles.png)
 
@@ -206,6 +209,10 @@ them: blue always, green when the condition holds; those of the step
 picked or under the mouse are brighter.
 
 Click a step to pick it, Ctrl+click to pick more, Shift+click to pick a run.
+Clicking an enemy's step also opens its sprites in the sprite editor (the
+group, outlined on Game) and shows it in the Enemy window: as it is on
+screen if it's there, else as the trace of the scene saw it come in (traced
+first if need be), else an enemy of its type.
 *Hide* (or clearing a spawn's *Shown*) keeps the game waiting as it would
 after the enemy, but sends it in no more; *Show* sends it in again. *Copy*
 sends each enemy picked in twice: the copy comes in with it, a little to
