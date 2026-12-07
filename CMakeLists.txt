@@ -38,6 +38,7 @@ endif()
 add_library(tadcore STATIC
   src/cpu/z80/z80.cpp
   src/cpu/m68k/m68k.cpp
+  src/cpu/m68k/m68k_native.cpp
   src/romset/crc32.cpp
   src/romset/inflate.cpp
   src/romset/zip.cpp
@@ -76,6 +77,12 @@ target_compile_definitions(tadfrontend PUBLIC TADRECOMP_VERSION="${PROJECT_VERSI
 # --- editor model (no UI): tile edits, undo, patches ------------------------
 add_library(tadeditcore STATIC src/editor/document.cpp)
 target_link_libraries(tadeditcore PUBLIC tadfrontend)
+
+# --- the 68000 recompiler: C++ from the program in a dump -------------------
+add_library(tadrecompgen STATIC src/recomp/m68k_gen.cpp)
+target_link_libraries(tadrecompgen PUBLIC tadcore)
+add_executable(tadrecomp-gen src/recomp/gen_main.cpp)
+target_link_libraries(tadrecomp-gen PRIVATE tadrecompgen)
 
 # --- headless runner: runs a game without a window (checks, screenshots) ---
 add_executable(tadrecomp-headless src/frontend/headless_main.cpp)

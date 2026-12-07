@@ -3,6 +3,7 @@
 
 #include <algorithm>
 
+#include "cpu/m68k/m68k_native.h"
 #include "machine/seibu/sei80bu.h"
 
 namespace tad::cabal {
@@ -98,7 +99,7 @@ void Board::MainBus::write8(u32 a, u8 v) {
         if (low) {
             b.sound_link_write((even - 0xe8000) >> 1, v);
         } else if (even == 0xe8008) {
-            b.main_cycles_ += Board::kMainClock / 20000;  // the trigger's 50 us wait, see sound_link_write()
+            b.main_.add_cycles(Board::kMainClock / 20000);  // the trigger's 50 us wait, see sound_link_write()
         }
     }
 }
@@ -172,7 +173,7 @@ void Board::sound_link_write(unsigned offset, u8 data) {
         // The main CPU waits after raising the sound IRQ so the Z80 can take
         // the command; MAME models this as a 50 us spin ("otherwise coins
         // stick"). The 68000 loses that time; the Z80 catches up on its next sync.
-        main_cycles_ += kMainClock / 20000;
+        main_.add_cycles(kMainClock / 20000);
     }
 }
 
@@ -248,7 +249,7 @@ u8 Board::coin_port() const {
 
 void Board::sync_sound() {
     const double ratio = static_cast<double>(kSoundClock) / kMainClock;
-    run_sound_until(static_cast<s64>(static_cast<double>(main_cycles_) * ratio));
+    run_sound_until(static_cast<s64>(static_cast<double>(main_cycles()) * ratio));
 }
 
 void Board::run_sound_until(s64 z80_cycle) {
@@ -315,7 +316,7 @@ void Board::run_frame(const Inputs &in) {
         }
         ++lines_;
         const s64 line_end = lines_ * kLineNum / kLineDen;
-        while (main_cycles_ < line_end) main_cycles_ += main_.step();
+        if (main_cycles() < line_end) main_.run(line_end - main_cycles());
         sync_sound();
     }
 }
@@ -332,6 +333,7 @@ Board::Board(romset::LoadedSet &set)
       ym_(kSoundClock),
       frame_(Video::kWidth * Video::kHeight, 0) {
     main_rom_ = set.region("maincpu");
+    main_.attach(m68k::find_program(main_rom_));
     sound_rom_ = set.region("audiocpu");
     for (u32 a = 0; a < 0x2000; ++a) {
         sound_data_[a] = seibu::sei80bu_data(static_cast<u16>(a), sound_rom_[a]);
@@ -365,7 +367,8 @@ void Board::reset() {
     sound_.reset();
     main_.set_irq_level(0);
     sound_.set_irq_line(false);
-    main_cycles_ = sound_cycles_ = lines_ = 0;
+    main_base_ = main_.total_cycles();
+    sound_cycles_ = lines_ = 0;
     ym_phase_ = 0;
     msm_phase_ = 0;
     coin_timer_[0] = coin_timer_[1] = 0;

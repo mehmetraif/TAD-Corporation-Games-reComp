@@ -1,10 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Motorola 68000 interpreter.
+// Motorola 68000 interpreter, and the dispatcher into code the recompiler
+// generated for a ROM (m68k_native.h).
 #pragma once
+
+#include <vector>
 
 #include "common/types.h"
 
 namespace tad::m68k {
+
+struct Native;
+struct Program;
 
 // What the CPU sees of the board: a 24-bit address bus with byte and word
 // accesses. Word accesses are always at even addresses (the CPU raises an
@@ -79,8 +85,19 @@ public:
     // the clock cycles it took.
     int step();
 
-    // Runs until at least `cycles` clock cycles have passed; returns how many ran.
+    // Runs until at least `cycles` clock cycles have passed (counting those
+    // add_cycles() adds meanwhile); returns how many passed. Runs the attached
+    // program's native code where it can, else the interpreter: both give the
+    // same results, cycle for cycle.
     s64 run(s64 cycles);
+
+    // Cycles the bus takes beyond the instruction's own (wait states), from
+    // a bus handler; run() counts them.
+    void add_cycles(s64 cycles) { total_cycles_ += static_cast<u64>(cycles); }
+
+    // Code generated from the ROM this CPU runs (nullptr: interpret all).
+    void attach(const Program *program);
+    const Program *program() const { return program_; }
 
     // The interrupt priority level on the IPL pins (0 = none). Levels are
     // held until the board changes them, as on the real bus.
@@ -91,7 +108,8 @@ public:
     const Registers &regs() const { return r_; }
     Bus &bus() { return bus_; }
 
-    // Total cycles executed since construction.
+    // Cycles since construction. During an instruction (in a bus handler),
+    // those before it.
     u64 total_cycles() const { return total_cycles_; }
     // Address errors taken since construction (a sign of a runtime bug when
     // running real game code).
@@ -104,8 +122,33 @@ private:
     int last_irq_level_ = 0;  // for the edge-triggered level 7
     u64 total_cycles_ = 0;
     u64 address_errors_ = 0;
+    const Program *program_ = nullptr;
+    std::vector<void (*)(Native &)> native_;  // by pc / 2: the code holding the instruction at pc
 
     friend struct Exec;
+    friend struct Native;
 };
+
+// What the interpreter does with an opcode: its handler. The recompiler
+// generates code for the opcodes the interpreter decodes alike.
+enum class Op : u8 {
+    Illegal, LineA, LineF,
+    Imm, ImmCcr, ImmSr, BitDynamic, BitStatic, Movep,
+    Move,
+    Negx, Neg, Not, Clr, MoveFromSr, MoveToCcr, MoveToSr, Nbcd, Swap, Pea, Ext, MovemToMem, MovemToReg,
+    Tst, Tas, Trap, Link, Unlk, MoveUsp, Reset, Nop, Stop, Rte, Rts, Trapv, Rtr, Jsr, Jmp, Lea, Chk,
+    AddqSubq, Scc, Dbcc, Bcc, Moveq,
+    OrEaDn, AndEaDn, SubEaDn, AddEaDn, CmpEaDn,
+    OrDnEa, AndDnEa, SubDnEa, AddDnEa, EorDnEa,
+    Adda, Suba, Cmpa, Addx, Subx, Abcd, Sbcd, Cmpm,
+    Mulu, Muls, Divu, Divs, Exg, ShiftReg, ShiftMem,
+};
+Op classify(u16 opcode);
+
+// Coverage, for the recompiler: while on, every instruction the interpreter
+// runs marks its address (in any Cpu).
+void set_coverage(bool on);
+// The marked addresses, ascending.
+std::vector<u32> covered();
 
 }  // namespace tad::m68k

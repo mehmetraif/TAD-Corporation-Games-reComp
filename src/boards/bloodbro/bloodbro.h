@@ -98,7 +98,7 @@ private:
     };
 
     u16 input_word(u32 a) const;
-    void sync_sound() { sound_.sync(main_cycles_, kMainClock); }
+    void sync_sound() { sound_.sync(main_cycles(), kMainClock); }
 
     std::span<const u8> main_rom_;
     MainBus main_bus_;
@@ -111,7 +111,9 @@ private:
     std::array<u16, 0x8000> ram_{};
     std::array<u16, 0x28> crtc_{};  // 0c0000-0c004f
 
-    s64 main_cycles_ = 0;
+    u64 main_base_ = 0;  // the 68000's cycle count at reset
+    // The 68000's cycles since reset; during an instruction, those before it.
+    s64 main_cycles() const { return static_cast<s64>(main_.total_cycles() - main_base_); }
     s64 lines_ = 0;
 
     u32 dips_ = 0xffff;

@@ -3,6 +3,8 @@
 
 #include <algorithm>
 
+#include "cpu/m68k/m68k_native.h"
+
 namespace tad::bloodbro {
 
 // ---------------------------------------------------------------------------
@@ -136,7 +138,7 @@ void Board::run_frame(const Inputs &in) {
         }
         ++lines_;
         const s64 line_end = lines_ * kLineNum / kLineDen;
-        while (main_cycles_ < line_end) main_cycles_ += main_.step();
+        if (main_cycles() < line_end) main_.run(line_end - main_cycles());
         sync_sound();
     }
 }
@@ -156,6 +158,7 @@ Board::Board(romset::LoadedSet &set)
       sound_(kSoundConfig, set.region("audiocpu"), set.region("oki")),
       frame_(static_cast<size_t>(Video::kWidth) * Video::kHeight, 0) {
     main_rom_ = set.region("maincpu");
+    main_.attach(m68k::find_program(main_rom_));
     video_.decode(set.region("txtiles"), set.region("bgtiles"), set.region("sprites"));
     reset();
 }
@@ -168,7 +171,8 @@ void Board::reset() {
     sound_.reset();
     main_.reset();
     main_.set_irq_level(0);
-    main_cycles_ = lines_ = 0;
+    main_base_ = main_.total_cycles();
+    lines_ = 0;
     std::fill(frame_.begin(), frame_.end(), 0);
 }
 

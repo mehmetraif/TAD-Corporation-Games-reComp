@@ -100,7 +100,7 @@ private:
 
     u16 *ram_word(u32 a);  // the RAM-backed word at `a`, or nullptr
     u16 input_word(u32 a) const;
-    void sync_sound() { sound_.sync(main_cycles_, kMainClock); }
+    void sync_sound() { sound_.sync(main_cycles(), kMainClock); }
 
     std::span<const u8> main_rom_;
     MainBus main_bus_;
@@ -117,7 +117,9 @@ private:
     std::array<u16, 0x400> text_vram_{};    // 06f800-06ffff
     std::array<u16, 0x30> scroll_{};        // 0a0000-0a005f
 
-    s64 main_cycles_ = 0;
+    u64 main_base_ = 0;  // the 68000's cycle count at reset
+    // The 68000's cycles since reset; during an instruction, those before it.
+    s64 main_cycles() const { return static_cast<s64>(main_.total_cycles() - main_base_); }
     s64 lines_ = 0;
 
     u32 dips_ = 0xffdf;
