@@ -181,6 +181,18 @@ if(TADRECOMP_TESTS)
                          PASS_REGULAR_EXPRESSION "last frame crc32 [0-9a-f]+")
   endforeach()
 
+  # A demo set drawn for this project (no game data), which the editor's
+  # screenshots in docs/images are taken on (scripts/editor-screenshots.sh).
+  add_executable(editor_demo_set tests/editor_demo_set.cpp)
+  target_link_libraries(editor_demo_set PRIVATE tadcore)
+  target_include_directories(editor_demo_set PRIVATE tests)
+  set(demo ${CMAKE_CURRENT_BINARY_DIR}/synthetic/demo)
+  add_test(NAME editor_demo_set COMMAND editor_demo_set --write-set ${demo})
+  set_tests_properties(editor_demo_set PROPERTIES FIXTURES_SETUP demo_set)
+  add_test(NAME editor_demo_headless COMMAND tadrecomp-headless --roms ${demo} --frames 10 --screenshot ${demo}.png)
+  set_tests_properties(editor_demo_headless PROPERTIES FIXTURES_REQUIRED demo_set
+                       PASS_REGULAR_EXPRESSION "last frame crc32 [0-9a-f]+")
+
   # The editor's model on those sets: tile edits, undo, patches, ROM files.
   add_executable(edit_test tests/edit_test.cpp)
   target_link_libraries(edit_test PRIVATE tadeditcore)
