@@ -1217,7 +1217,11 @@ s64 Cpu::run(s64 cycles) {
                     Native c{*this, r_, bus_, total_cycles_, end, irq_level_, level};
                     const u64 before = total_cycles_;
                     fn(c);
-                    if (total_cycles_ != before) continue;
+                    if (total_cycles_ != before) {
+                        ++native_entries_;
+                        native_cycles_ += total_cycles_ - before;
+                        continue;
+                    }
                 }
             }
         }

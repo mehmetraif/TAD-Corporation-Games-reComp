@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "frontend/options.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <sstream>
 
 #include "boards/games.h"
+#include "cpu/m68k/m68k.h"
+#include "cpu/m68k/m68k_native.h"
 #include "romset/patch.h"
 
 namespace tad::frontend {
@@ -14,6 +17,33 @@ namespace tad::frontend {
 namespace fs = std::filesystem;
 
 namespace {
+
+// --cover: at exit, the addresses of the 68000 instructions that ran, added
+// to those already in the file (hex, one a line), for tadrecomp-gen.
+fs::path cover_path;
+
+void write_cover() {
+    std::vector<u32> pcs = m68k::covered();
+    {
+        std::ifstream in(cover_path);
+        std::string line;
+        while (std::getline(in, line)) {
+            line = line.substr(0, line.find('#'));
+            if (line.find_first_not_of(" \t\r") == std::string::npos) continue;
+            pcs.push_back(static_cast<u32>(std::strtoul(line.c_str(), nullptr, 16)));
+        }
+    }
+    std::sort(pcs.begin(), pcs.end());
+    pcs.erase(std::unique(pcs.begin(), pcs.end()), pcs.end());
+    std::ofstream out(cover_path, std::ios::trunc);
+    out << "# 68000 instructions that ran (tadrecomp-gen --cover)\n";
+    char buf[16];
+    for (u32 pc : pcs) {
+        std::snprintf(buf, sizeof buf, "%06x\n", pc);
+        out << buf;
+    }
+    std::fprintf(stderr, "%zu instruction addresses in %s\n", pcs.size(), cover_path.string().c_str());
+}
 
 std::string trim(std::string s) {
     const char *ws = " \t\r\n";
@@ -98,6 +128,11 @@ bool parse_options(int argc, char **argv, bool headless, const char *builtin_set
         } else if (arg == "--patch") {
             if (!take(v)) return false;
             o.patches.emplace_back(v);
+        } else if (arg == "--interpret") {
+            o.interpret = true;
+        } else if (arg == "--cover") {
+            if (!take(v)) return false;
+            o.cover = v;
         } else if (arg == "--fullscreen") {
             o.fullscreen = true;
         } else if (arg == "--windowed") {
@@ -153,6 +188,10 @@ std::string usage(const char *program, bool headless) {
          "                       whole pixels, fill), smooth, vsync\n"
          "  --patch FILE         apply your edits (.tadpatch, from tadedit) to the ROMs;\n"
          "                       can be given more than once\n"
+         "  --interpret          run the 68000 program in the interpreter, not the code\n"
+         "                       generated from your dump (if the program has it)\n"
+         "  --cover FILE         add the addresses of the 68000 code that ran to FILE,\n"
+         "                       for tadrecomp-gen (interprets, like --interpret)\n"
          "  --fullscreen         start full screen\n"
          "  --list               list the sets and exit\n"
          "  --version            print the version and exit\n";
@@ -272,6 +311,12 @@ bool open_session(const Options &o, Session &session, std::string &error, bool k
         }
         std::fprintf(stderr, "patch %s applied\n", p.string().c_str());
         session.patches.push_back(std::move(patch));
+    }
+    m68k::set_native_enabled(!o.interpret && o.cover.empty());
+    if (!o.cover.empty()) {
+        m68k::set_coverage(true);
+        if (cover_path.empty()) std::atexit(write_cover);
+        cover_path = o.cover;
     }
     session.game = create_game(session.set, error);
     return session.game != nullptr;

@@ -4,6 +4,7 @@
 //
 //   tadrecomp-gen --roms <zip or folder> [--game SET] --out DIR [--cover FILE]...
 //   tadrecomp-gen --raw FILE --name NAME --out DIR [--entry ADDR]... [--cover FILE]...
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -34,7 +35,8 @@ const char kUsage[] =
     "                  programs' --cover option); more code found. Repeatable.\n"
     "  --entry ADDR    an address that holds an instruction (hex). Repeatable.\n"
     "  --no-vectors    don't follow the exception vectors\n"
-    "  --files N       write the functions to N files (default: as suits)\n";
+    "  --files N       write the functions to N files (default: as suits)\n"
+    "  --chunk N       at most N instructions a function (default 1024)\n";
 
 bool board_has_68000(const char *board) {
     return !std::strcmp(board, "cabal") || !std::strcmp(board, "toki") || !std::strcmp(board, "bloodbro");
@@ -68,6 +70,7 @@ int main(int argc, char **argv) {
         } else if (a == "--entry") options.entries.push_back(static_cast<u32>(std::stoul(value(), nullptr, 16)));
         else if (a == "--no-vectors") options.vectors = false;
         else if (a == "--files") options.files = std::atoi(value());
+        else if (a == "--chunk") options.chunk = static_cast<u32>(std::max(1, std::atoi(value())));
         else if (a == "--help" || a == "-h") {
             std::printf("%s", kUsage);
             return 0;

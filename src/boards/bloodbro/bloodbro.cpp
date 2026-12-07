@@ -180,12 +180,14 @@ VideoInfo Board::video() const { return {Video::kWidth, Video::kHeight, kRefresh
 
 const std::vector<DipSetting> &Board::dip_settings() const {
     static const std::vector<DipSetting> kDips = {
-        // Checked against the Japanese program's own tables and the Fabtek
-        // owner's manual. In mode 2, SW1:2-3 set coin A (5/3/2/1 coins for 1
-        // credit, values 0, 2, 4, 6; the manual says 6 coins for 0) and
-        // SW1:4-5 coin B (1 coin for 6/5/3/2 credits, values 0, 8, 10, 18).
-        // The manual lists other extends for the US release (100K then every
-        // 200K, 200K then every 300K); the labels here are the program's.
+        // Checked against the program's own tables (the same in the World,
+        // Japan and Japan rev A programs, and in the West Story bootleg) and
+        // the Fabtek owner's manual. In mode 2, SW1:2-3 set coin A (5/3/2/1
+        // coins for 1 credit, values 0, 2, 4, 6; the manual says 6 coins for
+        // 0) and SW1:4-5 coin B (1 coin for 6/5/3/2 credits, values 0, 8, 10,
+        // 18). The manual lists other extends for the US release (100K then
+        // every 200K, 200K then every 300K); the labels here are the
+        // program's.
         {"Coin Mode", 0x0001, 0x0001, {{"Mode 1", 0x01}, {"Mode 2", 0x00}}},
         {"Coinage", 0x001e, 0x001e,
          {{"6 Coins/1 Credit", 0x14}, {"5 Coins/1 Credit", 0x16}, {"4 Coins/1 Credit", 0x18},
