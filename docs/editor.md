@@ -14,7 +14,15 @@ EPROMs for your board.
 ```
 
 It takes the programs' options (`--roms`, `--game`, `--patch`, `--saves`...).
-With `--saves DIR` it remembers its window layout there.
+With `--saves DIR` it remembers its window layout there. `--open B:CODE[:WxH[c]]`
+opens tiles at the start: the bank's number in the Tiles list, the first
+tile's code in hex, the block's size, and `c` if its tiles go down columns.
+
+![tadedit with Blood Bros.' sprite tiles: a 2x2 sprite open in the editor](images/tadedit.png)
+
+The screenshots show a demo set drawn for this project
+(`tests/editor_demo_set.cpp`) running on the Blood Bros. board, not the
+games' own graphics. `scripts/editor-screenshots.sh` takes them again.
 
 ## Windows
 
@@ -28,6 +36,8 @@ With `--saves DIR` it remembers its window layout there.
 | Sprites | The sprites on screen, as the board's sprite list has them. |
 
 Ctrl+Z / Ctrl+Y undo and redo; Ctrl+S saves the patch.
+
+![tadedit with the foreground tiles: a 6x2 block, a stone platform, open in the editor](images/tadedit-tiles.png)
 
 ## Colours
 

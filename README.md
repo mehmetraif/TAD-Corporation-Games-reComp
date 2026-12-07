@@ -22,9 +22,6 @@ How it works now:
   - Z80: 1,604,000 of 1,604,000 tests, registers, memory and T-states.
   - 68000: every test without an address error passes with exact cycle counts, except 3: two are faulty records in the suite and one is a DIVU edge case. With the address-error tests: 991,057 of 1,000,060.
 
-Editing:
-- `tadedit` edits the games' graphics while they run: sprites, tiles, text. It saves your edits as a patch that the programs apply with `--patch`, or as ROM files for EPROMs. See [docs/editor.md](docs/editor.md).
-
 Next steps:
 - A tracer that finds the level data behind the tilemaps in the program ROMs, so that stages can be edited too.
 - A recompiler that turns *your own* ROM's 68000/Z80 code into C++ on your machine, built locally and never distributed. It will share the instruction semantics in `src/cpu/m68k/m68k_alu.h`.
@@ -47,7 +44,9 @@ ctest --test-dir build
 | FreeBSD 15 | `pkg install cmake-core ninja pkgconf sdl3` |
 | OpenBSD 8.0 | `pkg_add cmake ninja sdl3` |
 
-CI builds and tests all of them (`.github/workflows/ci.yml`).
+`-DTADRECOMP_EDITOR=OFF` leaves out `tadedit` and its Dear ImGui download.
+
+CI builds the programs and `tadedit` on all of them and runs the tests (`.github/workflows/ci.yml`). It doesn't publish binaries yet.
 
 ## Playing
 
@@ -108,6 +107,27 @@ These are the sections OSD/OS writes.
     --screenshot cabal.png --wav cabal.wav
 ```
 
+## Editing: tadedit
+
+![tadedit: the game running with its sprites outlined, the sprite tiles, the editor with a sprite open, the tilemaps, the sprite list and the palette](docs/images/tadedit.png)
+
+`tadedit` plays a game and edits its graphics while it runs: sprites, background and foreground tiles, text. Every stroke shows in the running game at once. Your edits are saved as a patch (`.tadpatch`) that the programs apply with `--patch`, or as ROM files to burn EPROMs. Your dumps are never changed.
+
+```sh
+./tadedit --roms ~/roms/bloodbro.zip
+./bloodbro --roms ~/roms/bloodbro.zip --patch ~/roms/bloodbro.tadpatch
+```
+
+| Window | |
+|--------|--|
+| Game | the game, running; click a sprite to open its tiles |
+| Tiles | every tile of a bank, in the colours the game uses now |
+| Editor | pencil, fill, picker, flip, copy/paste, undo; PNG out and in |
+| Tilemaps | the tilemaps in video RAM, to pick tiles from or paint (not saved yet) |
+| Sprites, Palette | the sprite list and the palette, as the game has them |
+
+Stage layouts can't be saved yet: they come from level data in the program ROMs, and finding it is the next step. The pictures show a demo set drawn for this project (`tests/editor_demo_set.cpp`) running on the Blood Bros. board, not the games' own graphics. More in [docs/editor.md](docs/editor.md).
+
 ## OSD/OS
 
 The programs follow OSD/OS's recomp program contract: a program per game, started as `<set> --roms <rom> --settings <data>/settings.ini --saves <data>/saves --fullscreen --features …`. An entry for `modules/arcade/recomp-projects.json` would be:
@@ -140,8 +160,9 @@ Release archives (`TADreComp-<version>-LINUX_ARM64`, `LINUX_X86_64`, `WINDOWS_X6
 | `src/romset` | zip/DEFLATE reader, CRC32, set loading |
 | `src/frontend` | the SDL3 program, the headless runner, options and settings, PNG |
 | `src/editor` | `tadedit`: the graphics editor (Dear ImGui) and its model |
-| `tests` | ROM set tests, a test per board on hand-made programs, CPU test runners (`scripts/fetch-cpu-tests.sh` fetches their data) |
+| `tests` | ROM set tests, a test per board on hand-made programs, the editor's tests and demo set, CPU test runners (`scripts/fetch-cpu-tests.sh` fetches their data) |
 | `docs/hardware` | hardware notes |
+| `docs/images` | the editor's screenshots (`scripts/editor-screenshots.sh` takes them again) |
 
 ## License
 
