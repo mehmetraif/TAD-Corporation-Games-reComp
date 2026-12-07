@@ -153,11 +153,16 @@ The **Scenes** window's first tab lists them: the enemy gauge, where the
 players can walk, the ROM addresses of the background and foreground maps
 (*kept*: the scene keeps the one before it), and the first frame each is
 played on the timeline (*go* goes there). Click a scene to see it on the
-game and in the other tabs: the game goes to it once its colours are in
-(as its enemy script begins, the palette fades in from black for about
-three seconds; the first scene of a stage has the stage's card before),
-where the timeline plays it; where it doesn't, a new game that begins there
-is put on the timeline (a coin and start, as a player would) and runs on to
+game and in the other tabs: the game goes to it once its intro is over,
+where the timeline plays it. Each scene begins the same way (14a32 and on
+in the program): the first scene of a stage shows the stage's card, which
+fades out to black; then the scene fades in from black, with its name
+(*STAGE 2-1*) on it, for about three seconds; then the name goes, the
+scores come and the scene's main loop runs. The game stops two frames into
+that loop, once the picture shows it (it tells the loop has begun by the
+rank's timers at 80062 and 8005e, which the scene's start sets and the loop
+counts down). Where the timeline doesn't play the scene, a new game that
+begins there is put on the timeline (a coin and start, as a player would) and runs on to
 it. That throws away what was played on the timeline, so it asks first,
 unless the timeline holds nothing but such a game. **Edit scene** (beside
 *New games begin at*) does that for the scene picked there, whether the

@@ -323,6 +323,17 @@ int main() {
         r.byte(a, static_cast<u8>(v >> 8));
         r.byte(a + 1, static_cast<u8>(v));
     };
+    // The rank's timers as the scene's start (14a32) leaves them: its intro;
+    // once its main loop counts one down, not.
+    word(ram::kRankTimer, 0x3c);
+    word(ram::kRankStep, 0x258);
+    word(ram::kRankStepTimer, 0x258);
+    check(bloodbro::game_state(r.view(), scenes).intro, "the scene's timers as it begins: its intro");
+    word(ram::kRankTimer, 0x3b);
+    word(ram::kRankStepTimer, 0x257);
+    check(!bloodbro::game_state(r.view(), scenes).intro, "counted down: the intro is over");
+    word(ram::kRankTimer, 0x3c);
+    check(!bloodbro::game_state(r.view(), scenes).intro, "one back round, not the other: still over");
     const auto slot = [&](u32 at, u8 type, u8 flags, int x, int y, int dy, int hw, int hh, u8 hp) {
         r.byte(at, type);
         r.byte(at + 1, flags);

@@ -143,6 +143,7 @@ void Timeline::note_state(int f) {
     s.scene = static_cast<s8>(std::clamp(g.scene, -1, 127));
     s.script = g.script;
     s.fading = g.fading;
+    s.intro = g.intro;
     if (static_cast<size_t>(f) >= frame_states_.size()) frame_states_.resize(static_cast<size_t>(f) + 1);
     frame_states_[static_cast<size_t>(f)] = s;
     // The section's picture, a little way into it.

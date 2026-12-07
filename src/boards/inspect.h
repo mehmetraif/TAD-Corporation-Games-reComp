@@ -66,6 +66,8 @@ struct RamView {
         if (address < base || i >= words.size()) return 0;
         return static_cast<u8>(address & 1 ? words[i] : words[i] >> 8);
     }
+    // The word at an even address.
+    u16 word(u32 address) const { return static_cast<u16>(byte(address) << 8 | byte(address + 1)); }
 };
 
 // What the game is doing, read from its RAM by a board that knows its game.
@@ -80,6 +82,10 @@ struct GameState {
     int script_wait = -1;   // ... the frames till it runs it (1: the next), -1: none
     bool playing = false;   // a game is on (not the attract mode)
     bool fading = false;    // the palette is fading in or out
+    // The scene's intro runs (the stage's card, the fades, its name on the
+    // picture): its main loop hasn't begun. Its first frames after that
+    // still put the picture's text right (the scores...).
+    bool intro = false;
 };
 
 // Where the game keeps what a player of its own needs (frontend::Agent):

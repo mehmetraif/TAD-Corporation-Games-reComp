@@ -27,6 +27,11 @@ constexpr u32 kSceneId = 0x85c29;       // the scene as stage and screen: 0x23 i
 constexpr u32 kScript = 0x859e4;        // the step the enemy script is at (a long)
 constexpr u32 kScriptWait = 0x859e8;    // the frames till it runs that step (18306)
 constexpr u32 kFade = 0x86c5a;          // the palette's fade: 1-3 while it fades in or out (1158, 11c8)
+// Set as a scene begins (14a32: 3c, and the rank's step from a table),
+// counted down by its main loop's first routine (14ae6) from its first frame.
+constexpr u32 kRankTimer = 0x80062;      // a word: frames till the rank's second (3c)
+constexpr u32 kRankStep = 0x8005c;       // a word: frames between the rank's steps up
+constexpr u32 kRankStepTimer = 0x8005e;  // a word: ... till the next
 constexpr u32 kEnemySlots = 0x818a0;    // the enemies, kSlotSize bytes each
 constexpr int kEnemyCount = 27;
 constexpr u32 kSlotSize = 0x60;

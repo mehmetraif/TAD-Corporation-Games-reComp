@@ -77,10 +77,14 @@ int margin_y(const VideoInfo &v) { return static_cast<int>(v.height * kGameMargi
 // player would put them in after reset, and how long after the start the
 // scene may take to come.
 constexpr int kSceneCoinAt = 60, kSceneStartAt = 200, kSceneWithin = 1200;
-// A scene is shown once its colours are in: as its enemy script begins (the
-// first scene of a stage has the stage's card before) the palette fades in
-// from black, for about three seconds. A scene whose palette doesn't fade
-// within kSceneFadeFrom frames of the script's start is shown as it begins.
+// A scene is shown once its intro is over (GameState::intro: the stage's
+// card, the fade in from black, the scene's name on the picture) and
+// kSceneSettle frames on, as the text on the picture is put right (the
+// scores come, the name goes) and shows. A board that can't tell: once its
+// colours are in, as its enemy script begins the palette fades in; one
+// whose palette doesn't fade within kSceneFadeFrom frames of the script's
+// start is shown as it begins.
+constexpr int kSceneSettle = 2;
 constexpr int kSceneFadeFrom = 30;
 
 // A list's row number (1, 2, 3...), in a column of its own.
@@ -3148,9 +3152,18 @@ void App::scenes_window() {
 // The scene on the game: where the timeline first plays it, else a new game
 // that begins there.
 // The frame a scene on the timeline is shown at (a frame to seek to): once
-// its colours are in, the first frame after its palette has faded in as its
-// enemy script begins (kSceneFadeFrom); -1 while they aren't.
+// its intro is over and the picture's text is right (kSceneSettle); -1
+// while it isn't.
 int App::scene_shown_at(const Section &x) const {
+    bool intro = false;
+    for (int f = x.start; f < x.end; ++f) {
+        const FrameState *st = timeline_.state_at(f);
+        if (!st) continue;
+        if (st->intro) intro = true;
+        else if (intro) return f + kSceneSettle + 1 <= x.end ? f + kSceneSettle + 1 : -1;
+    }
+    if (intro) return -1;
+    // The board can't tell: once the colours are in (kSceneFadeFrom).
     int begins = -1;
     bool faded = false;
     for (int f = x.start; f < x.end; ++f) {

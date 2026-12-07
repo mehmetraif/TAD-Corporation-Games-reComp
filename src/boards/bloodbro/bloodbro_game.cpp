@@ -826,6 +826,9 @@ GameState game_state(const RamView &ram, const std::vector<SceneInfo> &scenes) {
         g.script = (u32{ram.byte(ram::kScript)} << 24) | (u32{ram.byte(ram::kScript + 1)} << 16) |
                    (u32{ram.byte(ram::kScript + 2)} << 8) | ram.byte(ram::kScript + 3);
         g.script_wait = ram.byte(ram::kScriptWait);
+        // As 14a32 left them: the main loop (145aa) hasn't counted them down
+        // yet. (Both come round to it together only every so many seconds.)
+        g.intro = ram.word(ram::kRankTimer) == 0x3c && ram.word(ram::kRankStepTimer) == ram.word(ram::kRankStep);
     }
     if (flags & 0x80) {  // a game
         g.playing = true;

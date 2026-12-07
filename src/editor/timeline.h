@@ -64,6 +64,7 @@ struct FrameState {
     s8 scene = -1;
     u32 script = 0;  // GameState::script
     bool fading = false;  // GameState::fading
+    bool intro = false;   // GameState::intro
 };
 
 class Timeline {
