@@ -22,9 +22,10 @@ How it works now:
   - Z80: 1,604,000 of 1,604,000 tests, registers, memory and T-states.
   - 68000: every test without an address error passes with exact cycle counts, except 3: two are faulty records in the suite and one is a DIVU edge case. With the address-error tests: 991,057 of 1,000,060.
 
+- The 68000 recompiler, `tadrecomp-gen`, turns the program in *your own* dump into C++ on your machine. Build it into the programs (`-DTADRECOMP_RECOMP_DIR`) and they run it in place of the interpreter, with the same results cycle for cycle. It is checked in lockstep against the interpreter on random code, and on a Blood Bros. dump over 100,000 frames. The code is built locally and never distributed. See [docs/recompiler.md](docs/recompiler.md).
+
 Next steps:
 - A tracer that finds the level data behind the tilemaps in the program ROMs, so that stages can be edited too.
-- A recompiler that turns *your own* ROM's 68000/Z80 code into C++ on your machine, built locally and never distributed. It will share the instruction semantics in `src/cpu/m68k/m68k_alu.h`.
 
 ## Building
 
@@ -107,6 +108,16 @@ These are the sections OSD/OS writes.
     --screenshot cabal.png --wav cabal.wav
 ```
 
+### Recompiling your dump's 68000 program
+
+```sh
+./bloodbro --roms ~/roms/bloodbro.zip --cover ~/tadgen/bloodbro.cover   # play a while
+./tadrecomp-gen --roms ~/roms/bloodbro.zip --cover ~/tadgen/bloodbro.cover --out ~/tadgen/bloodbro
+cmake -S . -B build -DTADRECOMP_RECOMP_DIR=$HOME/tadgen/bloodbro && cmake --build build
+```
+
+The programs then say `68000: native code generated from …` at start; `--interpret` turns it off. Keep the generated folder to yourself: it is the game's program. Details in [docs/recompiler.md](docs/recompiler.md).
+
 ## Editing: tadedit
 
 ![tadedit: the game running with its sprites outlined, the sprite tiles, the editor with a sprite open, the tilemaps, the sprite list and the palette](docs/images/tadedit.png)
@@ -159,8 +170,9 @@ Release archives (`TADreComp-<version>-LINUX_ARM64`, `LINUX_X86_64`, `WINDOWS_X6
 | `src/boards/cabal`, `toki`, `bloodbro`, `exzisus` | each board, its video, its ROM sets |
 | `src/romset` | zip/DEFLATE reader, CRC32, set loading |
 | `src/frontend` | the SDL3 program, the headless runner, options and settings, PNG |
+| `src/recomp` | `tadrecomp-gen`: the 68000 recompiler (the code it generates runs on `src/cpu/m68k/m68k_native.h`) |
 | `src/editor` | `tadedit`: the graphics editor (Dear ImGui) and its model |
-| `tests` | ROM set tests, a test per board on hand-made programs, the editor's tests and demo set, CPU test runners (`scripts/fetch-cpu-tests.sh` fetches their data) |
+| `tests` | ROM set tests, a test per board on hand-made programs, the editor's tests and demo set, the recompiler's lockstep tests, CPU test runners (`scripts/fetch-cpu-tests.sh` fetches their data) |
 | `docs/hardware` | hardware notes |
 | `docs/images` | the editor's screenshots (`scripts/editor-screenshots.sh` takes them again) |
 

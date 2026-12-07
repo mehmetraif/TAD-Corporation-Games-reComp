@@ -27,6 +27,8 @@ struct Options {
     bool fullscreen = false;
     std::map<std::string, std::string> features;  // --features: "name=value", "name" (=1), "-name" (=0)
     std::vector<std::filesystem::path> patches;    // --patch: edits (.tadpatch) applied to the ROMs, in order
+    bool interpret = false;          // --interpret: no code generated from the dump; the 68000 interpreted
+    std::filesystem::path cover;     // --cover: where to add the addresses of the 68000 code that ran
     bool list = false;
     bool help = false;
     bool version = false;
