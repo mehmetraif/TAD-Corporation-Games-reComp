@@ -176,9 +176,12 @@ VideoInfo Board::video() const { return {Video::kWidth, Video::kHeight, kRefresh
 
 const std::vector<DipSetting> &Board::dip_settings() const {
     static const std::vector<DipSetting> kDips = {
-        // In mode 2, SW1:2-3 set coin A (5/3/2/1 coins for 1 credit, values
-        // 0, 2, 4, 6) and SW1:4-5 coin B (1 coin for 6/5/3/2 credits, values
-        // 0, 8, 10, 18).
+        // Checked against the Japanese program's own tables and the Fabtek
+        // owner's manual. In mode 2, SW1:2-3 set coin A (5/3/2/1 coins for 1
+        // credit, values 0, 2, 4, 6; the manual says 6 coins for 0) and
+        // SW1:4-5 coin B (1 coin for 6/5/3/2 credits, values 0, 8, 10, 18).
+        // The manual lists other extends for the US release (100K then every
+        // 200K, 200K then every 300K); the labels here are the program's.
         {"Coin Mode", 0x0001, 0x0001, {{"Mode 1", 0x01}, {"Mode 2", 0x00}}},
         {"Coinage", 0x001e, 0x001e,
          {{"6 Coins/1 Credit", 0x14}, {"5 Coins/1 Credit", 0x16}, {"4 Coins/1 Credit", 0x18},
@@ -188,8 +191,10 @@ const std::vector<DipSetting> &Board::dip_settings() const {
           {"1 Coin/4 Credits", 0x0e}, {"1 Coin/5 Credits", 0x0c}, {"1 Coin/6 Credits", 0x0a},
           {"Free Play", 0x00}}},
         {"Starting Coin", 0x0020, 0x0020, {{"Normal", 0x20}, {"x2", 0x00}}},
-        {"Unknown (SW1:7)", 0x0040, 0x0040, {{"Off", 0x40}, {"On", 0x00}}},
-        {"Unknown (SW1:8)", 0x0080, 0x0080, {{"Off", 0x80}, {"On", 0x00}}},
+        // The manual's "ROM change option": tickets a ticket dispenser pays
+        // out (not emulated). The Japanese test mode calls them not in use.
+        {"Ticket Payout (SW1:7)", 0x0040, 0x0040, {{"Off", 0x40}, {"On", 0x00}}},
+        {"Ticket Payout (SW1:8)", 0x0080, 0x0080, {{"Off", 0x80}, {"On", 0x00}}},
         {"Lives", 0x0300, 0x0300, {{"1", 0x000}, {"2", 0x200}, {"3", 0x300}, {"5", 0x100}}},
         {"Bonus Life", 0x0c00, 0x0c00, {{"300K 500K+", 0xc00}, {"500K+", 0x800}, {"500K", 0x400}, {"None", 0x000}}},
         {"Difficulty", 0x3000, 0x3000, {{"Easy", 0x2000}, {"Normal", 0x3000}, {"Hard", 0x1000}, {"Very Hard", 0x0000}}},
