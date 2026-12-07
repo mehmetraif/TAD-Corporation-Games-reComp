@@ -419,6 +419,42 @@ std::vector<SlotTable> Board::slot_tables() const {
     return {{"Enemies", ram::kEnemySlots, ram::kSlotSize, ram::kEnemyCount, 0x30}};
 }
 
+// The tables of things that move, all of 0x60-byte slots laid out alike
+// (the draw routine reads them all the same way). Enemies: 818a0. What
+// enemies fire or throw: 800a0, run by the handler table at 18814 (an
+// enemy's shot comes in at 18880, as type 4); a type 4 that reaches the
+// players' line hits them (17204). The players' shots: 808e0 and 80fa0,
+// whose +4c the hit routines (5f2e, 5fbe) take off what they hit. What
+// falls (815a0, run at 15022): it drops until its y passes +38.
+std::vector<CatalogTable> Board::catalog_tables() const {
+    using H = CatalogTable::Holds;
+    auto table = [](const char *name, H holds, u32 base, int count) {
+        CatalogTable t;
+        t.name = name;
+        t.holds = holds;
+        t.base = base;
+        t.stride = ram::kSlotSize;
+        t.count = count;
+        t.frame = 0x08;
+        t.attr = 0x06;
+        t.x = 0x18;
+        t.y = 0x1c;
+        return t;
+    };
+    CatalogTable enemies = table("Enemies", H::Enemies, ram::kEnemySlots, ram::kEnemyCount);
+    enemies.hits = 0x4c;
+    enemies.points = 0x40;
+    enemies.half_w = 0x48;
+    enemies.half_h = 0x4a;
+    enemies.origin = 0x34;
+    CatalogTable thrown = table("Fired and thrown", H::Thrown, 0x800a0, 20);
+    thrown.points = 0x40;
+    CatalogTable p1 = table("Player 1's shots", H::Shots, 0x808e0, 16), p2 = table("Player 2's shots", H::Shots, 0x80fa0, 16);
+    p1.damage = p2.damage = 0x4c;
+    p2.player = 1;
+    return {enemies, thrown, p1, p2, table("Falling", H::Falling, 0x815a0, 8)};
+}
+
 SlotField Board::slot_field(int table, int offset) const { return table == 0 ? enemy_field(offset) : SlotField{}; }
 
 std::vector<SpriteInfo> Board::frame_sprites(u32 frame, u32 attr) const {

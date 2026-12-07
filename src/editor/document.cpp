@@ -96,6 +96,7 @@ void Document::put_tile(int bank, u32 code, const u8 *pens) {
     const GfxBank &b = banks_[static_cast<size_t>(bank)];
     gfx::encode_tile(session_.set.mutable_region(b.region), b.layout, b.first + code, pens);
     decode_ = true;
+    ++revision_;
 }
 
 void Document::write_tile(int bank, u32 code, const u8 *pens) {
@@ -184,6 +185,7 @@ bool Document::rom_file_holds(const std::string &region, u32 offset) const {
 }
 
 void Document::put(const TileEdit &e, bool forward) {
+    ++revision_;
     const std::vector<u8> &v = forward ? e.after : e.before;
     if (e.bank >= 0) {
         put_tile(e.bank, e.code, v.data());
