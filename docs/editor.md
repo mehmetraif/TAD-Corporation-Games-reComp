@@ -58,7 +58,7 @@ games' own graphics. `scripts/editor-screenshots.sh` takes them again.
 
 | Window | |
 |--------|--|
-| Game | The game, running, in a white frame with a dark margin around it (20% of the picture's width at the sides, 10% of its height above and below), where marks and boxes off the picture show. Click it to give it the keyboard (the same keys as `tadrecomp`). With *Sprite boxes*, each sprite on screen is outlined. Click a sprite to open its tiles in the editor; Ctrl+click adds it to the sprite group (see PNG in and out). Right-click for a menu of everything under the mouse, front to back: the sprites behind the one on top and, on Blood Bros., the enemy or object there and the scene layout's objects and marks; pick one there. *Layers* hides layers of the picture; right-click one to see it alone. On Blood Bros., *Hit boxes* and *Scene layout* (see below), and *Can't be hit*: player 1 blinks as just after it comes back and nothing hits it, so a scene can be played through; the timeline keeps it (it saves it as `shield`) and runs again with it. F5 (or P, while the game has the keys) pauses, F6 steps a frame, F3 goes back to reset. While the game has the keys, the arrows, Space and Alt are its controls only, and Ctrl+Z (Left Ctrl and Z both fire) doesn't undo. |
+| Game | The game, running, in a white frame with a dark margin around it (20% of the picture's width at the sides, 10% of its height above and below), where marks and boxes off the picture show. Click it to give it the keyboard (the same keys as `tadrecomp`). With *Sprite boxes*, each sprite on screen is outlined. Click a sprite to open its tiles in the editor; Ctrl+click adds it to the sprite group (see PNG in and out). On Blood Bros., a click on an enemy or an object goes to it in the Scenes window instead (its step in the Enemies tab, its record in the Objects tab); its sprite is in the right-click menu. Right-click for a menu of everything under the mouse, front to back: the sprites behind the one on top and, on Blood Bros., the enemy or object there and the scene layout's objects and marks; pick one there. *Layers* hides layers of the picture; right-click one to see it alone. On Blood Bros., *Hit boxes* and *Scene layout* (see below), and *Can't be hit*: player 1 blinks as just after it comes back and nothing hits it, so a scene can be played through; the timeline keeps it (it saves it as `shield`) and runs again with it. F5 (or P, while the game has the keys) pauses, F6 steps a frame, F3 goes back to reset. While the game has the keys, the arrows, Space and Alt are its controls only, and Ctrl+Z (Left Ctrl and Z both fire) doesn't undo. |
 | Tiles | Every tile of a bank (text, background, foreground, sprites; each board has its own), in the colour you choose. Click a tile to open it. *W* and *H* open a block of several tiles as one picture. *Down columns* numbers the block's tiles down each column, as Blood Bros.' sprites do. *Sheet PNG out* and *in* take the whole bank as one picture. |
 | Editor | The open tiles as one picture. Pencil, fill and picker tools: the left button uses one pen and the right button the other; X swaps them. It also has flip, copy/paste and clear, and PNG out and in. |
 | Palette | The palette as the game has it at this moment. Click a colour of the bank you're on to draw in it. *Save* and *Load* write it out and read it back into the ROMs (see Colours). |
@@ -68,6 +68,7 @@ games' own graphics. `scripts/editor-screenshots.sh` takes them again.
 | Scenes | Blood Bros. only: the game's scenes, where new games begin, and each scene's enemy script and objects. See below. |
 | Database | Blood Bros. only: what each level brings, found by playing it, with each thing moving as it does in the game. See below. |
 | Sounds | Blood Bros. only: every sound the sound program has, which of them the game asks for, and the OKI's samples; each plays and goes out as a WAV. See below. |
+| Memory | The main CPU's work RAM as the game has it now, 16 bytes a row (Windows menu). The places the editor knows are tinted; hover over a byte for its name and what it's for, or pick one from the list. Click a byte and type a value: see *RAM edits* below. |
 
 Ctrl+Z / Ctrl+Y undo and redo; Ctrl+S saves the patch. Quitting with edits
 not saved asks first.
@@ -121,7 +122,17 @@ show them (hover over the frame number to see how many there are).
   you're recording. It asks first: the timeline's edits have no undo yet.
 - **Save** and **Load** write and read the inputs as a `.tadtimeline` text
   file: `length N`, then lines like `press p1_b1 120 6` (a lane, the first
-  frame, and how many frames it's held).
+  frame, and how many frames it's held), and the RAM edits, `poke 971
+  8086d 14` (the frame, the address and the value, in hex).
+
+**RAM edits.** A byte of work RAM typed in (in the Memory window, or on an
+If step's row) is written as the game gets to the frame on screen, each
+time it runs there, and the game runs on with it: the frames after run
+again. The timeline keeps it, so it's there the next time too. The value
+shows orange where it's written; right-click it to take the write away.
+The Memory window lists the writes on the timeline, each with its frame
+(click: go there) and an *x* to take it away. They change the game as it
+runs, not the ROMs.
 
 After an edit of the program ROM, what the phase lane shows past the frame
 on screen is from before the edit (hatched) until the game runs there again.
@@ -165,8 +176,21 @@ the next step (*Then wait*: the game takes fewer with two players, or few
 enemies left after 1-2; to make an enemy come sooner, lower the wait of the
 step before it), and X and Y, where it comes in on the picture: the first
 of the moves it starts with, which a few spawns can share (*x2*): they all
-move. A condition names the object it looks at by its record, as the
-*Objects* tab does; click where it goes to see that step. The arrows left
+move. A condition says what it tests, in words: an object broken (by its
+record, as the *Objects* tab names it: click it to see the object there),
+the rank (how hard the game is now, which goes up as the scene goes on and
+down when a player dies), two play, how many enemies are left, the players'
+dynamite, a bit of the random byte, or the frame count. Click where it goes
+to see that step. On the scene on screen, under a condition, *now* shows
+the RAM it tests as the game has it (hover for its name and address); type
+another value there to see the script go the other way (see *RAM edits*).
+
+**Next step** plays the game until the script runs the step it's at (the
+green one) and pauses, so the script goes a step at a time: pause where an
+If is next and change what it tests before it runs. *Play to the picked
+step* plays on until the script gets to the step picked (or sends its
+enemy in); right-click a step for *Play to here*. Beside them: the step
+next and the frames till it runs. The arrows left
 of the steps go from each jump to where it goes, as a disassembler draws
 them: blue always, green when the condition holds; those of the step
 picked or under the mouse are brighter.
@@ -177,7 +201,8 @@ after the enemy, but sends it in no more; *Show* sends it in again. *Copy*
 sends each enemy picked in twice: the copy comes in with it, a little to
 the right, with moves of its own, so its mark can be dragged elsewhere (the
 enemy's wait goes to the copy, so the steps after come as they did).
-Right-click a step for the same. None of that fits in the script where it
+Right-click a step for the same. *Hide all* and *Show all* do it to every
+enemy of the scene. None of that fits in the script where it
 is, so the editor writes the script again, whole, in the program ROM's free
 space (the 0xff bytes the dump ends with, from 60000 on Blood Bros.) and
 points the scene at it: it runs on the PCB too, and it's one undo step. A
@@ -194,7 +219,10 @@ On the Game window, **Hit boxes** draws what can hit or be hit, as the game
 has it now: enemies red, objects yellow with the hits left, broken ones
 grey. **Scene layout** draws the scene's objects as the ROM has them (blue)
 and a mark where each enemy comes in (an arrow for those that walk in from
-outside the picture, in the margin around it). Drag a box or a mark to move it; hover over one to
+outside the picture, in the margin around it). While an enemy a spawn sent
+in is on, its mark goes with it, with a line back to where it came in
+(an outline there when all of that place's enemies are on); click it for
+its step, drag it to move where it comes in. Drag a box or a mark to move it; hover over one to
 see which it is. A drag is one undo step. Clicking an object opens the
 Objects tab at it, and clicking a mark the Enemies tab at its step; the
 object picked is drawn thick, here and among the hit boxes.
@@ -212,8 +240,8 @@ An enemy on screen can be dragged by its picture (or its red box): press
 on it and move a little, and where it comes in follows the mouse (its
 spawn's X and Y, as in the Enemies tab, which opens at its step; every
 spawn with the same moves too). It works paused or running, and with or
-without *Hit boxes*. A click without a move is still the sprite's (it
-opens its tiles). An enemy is over the blue boxes, so press on the
+without *Hit boxes*. A click without a move goes to its step in the
+Enemies tab (an object: the Objects tab). An enemy is over the blue boxes, so press on the
 saloon's doorway with an enemy in it and the enemy moves; the marks are
 over the enemies.
 

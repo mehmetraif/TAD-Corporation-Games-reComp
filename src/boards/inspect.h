@@ -77,6 +77,7 @@ struct GameState {
     int enemies_left = -1;  // the scene's enemy gauge, -1: none
     int enemies = -1;       // ... full
     u32 script = 0;         // the step the scene's enemy script is at (SpawnStep::at), 0: none
+    int script_wait = -1;   // ... the frames till it runs it (1: the next), -1: none
     bool playing = false;   // a game is on (not the attract mode)
     bool fading = false;    // the palette is fading in or out
 };
@@ -145,6 +146,7 @@ struct SpawnStep {
     std::vector<int> alike;
     u32 target = 0;      // Goto, If: the step it goes to (`text` ends "go to")
     u32 object = 0;      // If: the work RAM slot of the object it looks at
+    std::vector<u32> reads;  // If: the work RAM bytes it tests (Inspect::ram_names() says what they are)
     // Spawn: the editor hid it (Inspect::edit_script()): the game waits as
     // it would after it, and sends nothing in.
     bool hidden = false;
@@ -299,12 +301,31 @@ struct LiveObject {
     bool broken = false;  // shot to pieces, going
 };
 
+// A place in work RAM the board knows: `size` bytes at `address` (big-
+// endian), what it is, and more on it.
+struct RamName {
+    u32 address = 0;
+    int size = 1;
+    const char *name = "";
+    const char *about = "";
+    bool number = false;  // a count (shown in decimal), not bits
+};
+
 // An enemy on screen now, one that can be hit or not, and the bounds of its
 // picture on the picture's pixels: its frame's sprites where it is.
 struct LivePicture {
     u32 slot = 0;
     int type = 0;
-    int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+    int x0 = 0, y0 = 0, x1 = 0, y1 = 0;  // x0 == x1: no picture (none drawn now)
+    int x = 0, y = 0;  // where it is, as a spawn has it (SpawnStep::x, y + screen_dy)
+};
+
+// An enemy that came in during a frame: its slot, and the step of the
+// scene's enemy script it came in from (0: none found, as for one another
+// enemy sent in).
+struct Birth {
+    u32 slot = 0;
+    u32 step = 0;
 };
 
 // One of a scene's objects as the game's code has it (Inspect::
@@ -402,6 +423,8 @@ public:
     // What the game is doing now, and its scenes, for boards that know
     // their game (empty otherwise).
     virtual GameState game_state() const { return {}; }
+    // The places in work RAM the board knows, in address order.
+    virtual std::vector<RamName> ram_names() const { return {}; }
     // The scenes stay as they are until the board looks at its ROMs again
     // (graphics_changed()).
     virtual const std::vector<SceneInfo> &scenes() const {
@@ -440,6 +463,10 @@ public:
     virtual std::vector<LiveObject> live_objects() const { return {}; }
     // The enemies on screen now and where their pictures are.
     virtual std::vector<LivePicture> enemy_pictures() const { return {}; }
+    // Called before each frame the timeline runs; after it, births() are
+    // the enemies that came in during it.
+    virtual void before_frame() {}
+    virtual std::vector<Birth> births() const { return {}; }
     // The objects of scenes()[scene], one for each (empty: not known).
     virtual std::vector<ObjectLook> object_looks(int scene) const {
         (void)scene;

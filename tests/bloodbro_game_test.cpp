@@ -597,6 +597,62 @@ int main() {
               "no free space: nothing written, and why");
     }
 
+    {
+        // Which spawn each enemy that came in during a frame came from. The
+        // script: an enemy 05 that doesn't wait; if more than 5 are left,
+        // go to 5020; an enemy 05 again, 10 frames; wait. At 5020: an
+        // enemy 07. The moves put them at 100,50, 200,60 and 30,40.
+        std::vector<u8> prog(0x6000, 0);
+        const auto put = [&](u32 a, std::initializer_list<int> bytes) {
+            for (int b : bytes) prog[a++] = static_cast<u8>(b);
+        };
+        put(0x5000, {0x05, 0x00, 0x00, 0x00, 0x51, 0x00, 0xf6, 0x05, 0x00, 0x00, 0x50, 0x20,
+                     0x05, 0x0a, 0x00, 0x00, 0x51, 0x40, 0xf1, 0x3c});
+        put(0x5020, {0x07, 0x05, 0x00, 0x00, 0x51, 0x80});
+        put(0x5100, {0x01, 0x05, 0x04, 0x00, 0x00, 0x64, 0x00, 0x00, 0x00, 0x32, 0x00, 0x00});
+        put(0x5140, {0x01, 0x05, 0x04, 0x00, 0x00, 0xc8, 0x00, 0x00, 0x00, 0x3c, 0x00, 0x00});
+        put(0x5180, {0x01, 0x05, 0x04, 0x00, 0x00, 0x1e, 0x00, 0x00, 0x00, 0x28, 0x00, 0x00});
+        Ram e;
+        const auto word = [&](u32 a, u16 v) {
+            e.byte(a, static_cast<u8>(v >> 8));
+            e.byte(a + 1, static_cast<u8>(v));
+        };
+        const auto script = [&](u32 a) {
+            word(ram::kScript, static_cast<u16>(a >> 16));
+            word(ram::kScript + 2, static_cast<u16>(a));
+        };
+        const auto enemy = [&](int i, u8 type, int x, int y, u32 moves) {
+            const u32 slot = ram::kEnemySlots + static_cast<u32>(i) * ram::kSlotSize;
+            e.byte(slot, type);
+            word(slot + 0x18, static_cast<u16>(x));
+            word(slot + 0x1c, static_cast<u16>(y));
+            word(slot + 0x34, static_cast<u16>(moves >> 16));
+            word(slot + 0x36, static_cast<u16>(moves));
+        };
+        script(0x5000);
+        enemy(4, 0x0b, 0, 0, 0);  // on before the frame
+        const bloodbro::SlotsBefore before = bloodbro::slots_before(e.view());
+        check(before.script == 0x5000 && before.types[4] == 0x0b, "before the frame: the step, the slots");
+        enemy(0, 0x05, 201, 61, 0x5141);
+        enemy(1, 0x05, 99, 50, 0x5101);
+        enemy(2, 0x07, 30, 40, 0x510c);
+        enemy(3, 0x09, 0, 0, 0);
+        script(0x5012);
+        const std::vector<Birth> b = bloodbro::births(e.view(), prog, before);
+        check(b.size() == 4, "four came in (the one on before didn't)");
+        if (b.size() == 4)
+            check(b[0].slot == ram::kEnemySlots && b[0].step == 0x500c && b[1].step == 0x5000 && b[2].step == 0x5020 &&
+                      b[3].step == 0,
+                  "each from its spawn: the nearest of its type, either way of the If; none of an enemy 09");
+        script(0x5000);
+        const std::vector<Birth> none = bloodbro::births(e.view(), prog, before);
+        check(none.size() == 4 && std::all_of(none.begin(), none.end(), [](const Birth &x) { return x.step == 0; }),
+              "the script didn't move on: none from it");
+        const std::vector<LivePicture> pics = bloodbro::enemy_pictures(e.view(), prog, {});
+        check(pics.size() == 5 && pics[0].x == 201 && pics[0].y == 61 + bloodbro::kScreenDy && pics[0].x0 == pics[0].x1,
+              "where they are, as spawns have it; no picture without frames");
+    }
+
     r.byte(ram::kSceneId, 0x55);
     check(bloodbro::game_state(r.view(), scenes).section == "ending", "the ending");
     check(bloodbro::game_state(r.view(), {}).section.empty(), "no scenes known: nothing told");

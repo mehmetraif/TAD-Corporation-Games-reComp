@@ -365,6 +365,8 @@ bool Board::move_tile_object(int scene, int object, int dx, int dy, std::span<co
                                       out, error);
 }
 
+std::vector<RamName> Board::ram_names() const { return bloodbro::ram_names(); }
+
 std::vector<LivePicture> Board::enemy_pictures() const {
     return bloodbro::enemy_pictures(work_ram(), main_rom_, {frames_, frames_alt_});
 }

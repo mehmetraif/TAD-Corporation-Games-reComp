@@ -24,6 +24,7 @@ constexpr u32 kFirstScene = 0x85c24;    // a new game begins at the scene after 
 constexpr u32 kScene = 0x85c28;         // the scene, counted from 0
 constexpr u32 kSceneId = 0x85c29;       // the scene as stage and screen: 0x23 is 2-3; 0x55 the ending
 constexpr u32 kScript = 0x859e4;        // the step the enemy script is at (a long)
+constexpr u32 kScriptWait = 0x859e8;    // the frames till it runs that step (18306)
 constexpr u32 kFade = 0x86c5a;          // the palette's fade: 1-3 while it fades in or out (1158, 11c8)
 constexpr u32 kEnemySlots = 0x818a0;    // the enemies, kSlotSize bytes each
 constexpr int kEnemyCount = 27;
@@ -36,6 +37,8 @@ constexpr int kScreenDy = -16;
 // The scenes of the program ROM (empty if it isn't one this knows).
 std::vector<SceneInfo> find_scenes(std::span<const u8> program);
 GameState game_state(const RamView &ram, const std::vector<SceneInfo> &scenes);
+// Inspect::ram_names().
+std::vector<RamName> ram_names();
 // Inspect::edit_script() on `program`.
 bool edit_script(std::span<const u8> program, int scene, const ScriptEdit &edit, u32 free_from, ScriptWrites &out,
                  std::string &error);
@@ -53,6 +56,16 @@ struct FrameTables {
 FrameTables find_frame_tables(std::span<const u8> program);
 // The enemies on screen and where their pictures are.
 std::vector<LivePicture> enemy_pictures(const RamView &ram, std::span<const u8> program, const FrameTables &t);
+// Before a frame runs: the step the enemy script is at and what the enemy
+// slots hold, for births().
+struct SlotsBefore {
+    u32 script = 0;
+    std::array<u8, ram::kEnemyCount> types{};
+};
+SlotsBefore slots_before(const RamView &ram);
+// The enemies that came in during the frame run since `before`, each with
+// the spawn of the script it came from (Inspect::births()).
+std::vector<Birth> births(const RamView &ram, std::span<const u8> program, const SlotsBefore &before);
 // Frame `frame`'s sprites around (0, 0), drawn with the slot's attribute
 // word `attr` (its colour in the low bits).
 std::vector<SpriteInfo> frame_sprites(std::span<const u8> program, const FrameTables &t, u32 frame, u32 attr);

@@ -14,6 +14,7 @@
 #include <string>
 #include <vector>
 
+#include "boards/bloodbro/bloodbro_game.h"
 #include "boards/game.h"
 #include "boards/inspect.h"
 #include "cpu/m68k/m68k.h"
@@ -95,6 +96,9 @@ public:
     bool edit_script(int scene, const ScriptEdit &edit, u32 free_from, ScriptWrites &out,
                      std::string &error) const override;
     std::vector<LivePicture> enemy_pictures() const override;
+    void before_frame() override { before_ = slots_before(work_ram()); }
+    std::vector<Birth> births() const override { return bloodbro::births(work_ram(), main_rom_, before_); }
+    std::vector<RamName> ram_names() const override;
     bool move_tile_object(int scene, int object, int dx, int dy, std::span<const u8> program, ScriptWrites &out,
                           std::string &error) const override;
     void trace_writes(u32 from, u32 to, WriteTrace fn) override;
@@ -177,6 +181,7 @@ private:
     std::vector<SceneInfo> scenes_;  // found in the program ROM
     u32 frames_ = 0, frames_alt_ = 0;  // the animation frame tables, found there too
     int start_scene_ = 0;            // the editor's: where new games begin
+    SlotsBefore before_;             // the enemies as the frame running began (births())
     std::vector<u32> frame_;
 };
 

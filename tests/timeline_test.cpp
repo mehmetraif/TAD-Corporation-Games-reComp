@@ -140,6 +140,30 @@ int main(int argc, char **argv) {
     t.set_shield(true);
     expect(t.save(file, error) && u.load(file, error) && u.shield(), "can't be hit: saved and loaded");
     t.set_shield(false);
+    // A write to work RAM at a frame: there each time the game runs there,
+    // saved and loaded (on boards that can write it).
+    if (Inspect *ins = game.inspect(); ins && ins->work_ram().words.size() > 0x100) {
+        const u32 at = ins->work_ram().base + 0x101;
+        t.seek(200);
+        if (ins->poke(at, ins->work_ram().byte(at))) {
+            t.poke(200, at, 0x5a);
+            expect(t.stale(), "a write to RAM: the frames from it run again");
+            t.seek(t.current());
+            expect(ins->work_ram().byte(at) == 0x5a, "the write is there at its frame");
+            t.seek(300);
+            t.seek(200);
+            expect(ins->work_ram().byte(at) == 0x5a, "... and again, gone back to");
+            u.set_shield(false);
+            expect(t.save(file, error) && u.load(file, error) && u.pokes() == t.pokes(), "writes to RAM: saved and loaded");
+            u.seek(200);
+            expect(check.inspect()->work_ram().byte(at) == 0x5a, "... and there in the loaded timeline");
+            t.unpoke(200, at);
+            expect(t.pokes().empty(), "taken back");
+            t.seek(frames);
+            u.load(file, error);
+            std::printf("  writes to work RAM checked\n");
+        }
+    }
     std::filesystem::remove(file);
 
     // Cut: the inputs after it go, the game goes on from there.

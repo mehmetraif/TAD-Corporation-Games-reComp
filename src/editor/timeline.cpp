@@ -2,6 +2,7 @@
 #include "editor/timeline.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <fstream>
 #include <sstream>
 
@@ -67,8 +68,39 @@ void Timeline::set_shield(bool on) {
     changed_from(0);
 }
 
+void Timeline::poke(int f, u32 address, u8 value) {
+    if (f < 1) return;
+    auto &at = pokes_[f];
+    if (const auto it = at.find(address); it != at.end() && it->second == value) return;
+    at[address] = value;
+    changed_from(f - 1);
+}
+
+void Timeline::unpoke(int f, u32 address) {
+    const auto it = pokes_.find(f);
+    if (it == pokes_.end() || !it->second.erase(address)) return;
+    if (it->second.empty()) pokes_.erase(it);
+    changed_from(f - 1);
+}
+
+u32 Timeline::spawn_step(u32 slot, int f) const {
+    for (auto it = births_.upper_bound(f); it != births_.begin();) {
+        --it;
+        for (const Birth &b : it->second)
+            if (b.slot == slot) return b.step;
+    }
+    return 0;
+}
+
 void Timeline::run(const Inputs &in) {
+    Inspect *board = game_.inspect();
+    if (board) board->before_frame();
     game_.run_frame(in);
+    if (board) {
+        std::vector<Birth> born = board->births();
+        if (born.empty()) births_.erase(current_);
+        else births_[current_] = std::move(born);
+    }
     // Player 1 can't be hit: its shield's bits kept set, and its time kept
     // up, while it's about (as frontend::Agent does).
     if (Inspect *inspect = game_.inspect(); shield_ && inspect) {
@@ -79,6 +111,10 @@ void Timeline::run(const Inputs &in) {
             if (aids.shield_time && ram.byte(aids.shield_time) < aids.shield_min) inspect->poke(aids.shield_time, aids.shield_min);
         }
     }
+    // The writes to work RAM as the next frame is reached.
+    if (Inspect *inspect = game_.inspect(); inspect && !pokes_.empty())
+        if (const auto it = pokes_.find(current_ + 1); it != pokes_.end())
+            for (const auto &[address, value] : it->second) inspect->poke(address, value);
     const int f = current_++;
     if (states_ && current_ % kInterval == 0 && !snapshots_.count(current_)) game_.save_state(snapshots_[current_]);
     if (is_keyframe(f) && !thumbnails_.count(f)) picture(game_, thumbnails_[f]);
@@ -173,6 +209,7 @@ void Timeline::invalidate_from(int f) {
     thumbnails_.erase(thumbnails_.lower_bound(std::max(f - 1, 0)), thumbnails_.end());
     // What the game did from f on comes again when it runs.
     if (frame_states_.size() > static_cast<size_t>(std::max(f, 0))) frame_states_.resize(static_cast<size_t>(std::max(f, 0)));
+    births_.erase(births_.lower_bound(std::max(f, 0)), births_.end());
     section_pictures_.erase(section_pictures_.lower_bound(std::max(f - kSectionPicture, 0)), section_pictures_.end());
     if (current_ > f) stale_ = true;
     if (old_from_ >= static_cast<int>(frame_states_.size())) old_from_ = std::numeric_limits<int>::max();
@@ -278,6 +315,12 @@ bool Timeline::save(const std::filesystem::path &path, std::string &error) const
     if (const Inspect *inspect = game_.inspect(); inspect && inspect->start_scene() > 0)
         out << "start-scene " << inspect->start_scene() << "\n";
     if (shield_) out << "shield\n";
+    for (const auto &[f, writes] : pokes_)
+        for (const auto &[address, value] : writes) {
+            char line[48];
+            std::snprintf(line, sizeof line, "poke %d %x %02x\n", f, address, value);
+            out << line;
+        }
     for (int lane = 0; lane < static_cast<int>(kLanes.size()); ++lane)
         for (const Press &p : presses(lane))
             out << "press " << kLanes[static_cast<size_t>(lane)].name << " " << p.start << " " << p.length << "\n";
@@ -298,6 +341,7 @@ bool Timeline::load(const std::filesystem::path &path, std::string &error) {
     std::string line;
     int number = 0, start_scene = 0;
     bool shield = false;
+    std::map<int, std::map<u32, u8>> pokes;
     while (std::getline(in, line)) {
         ++number;
         line = line.substr(0, line.find('#'));
@@ -313,6 +357,16 @@ bool Timeline::load(const std::filesystem::path &path, std::string &error) {
         }
         if (word == "shield") {
             shield = true;
+            continue;
+        }
+        if (word == "poke") {
+            int f = -1;
+            std::string address, value;
+            if (!(words >> f >> address >> value) || f < 1) {
+                error = path.string() + ":" + std::to_string(number) + ": not a write to RAM";
+                return false;
+            }
+            pokes[f][static_cast<u32>(std::stoul(address, nullptr, 16))] = static_cast<u8>(std::stoul(value, nullptr, 16));
             continue;
         }
         if (word == "length") {
@@ -338,6 +392,7 @@ bool Timeline::load(const std::filesystem::path &path, std::string &error) {
     inputs_ = std::move(inputs);
     if (Inspect *inspect = game_.inspect()) inspect->set_start_scene(start_scene);
     shield_ = shield;
+    pokes_ = std::move(pokes);
     invalidate_from(0);
     seek(std::min(current_, length()));
     return true;

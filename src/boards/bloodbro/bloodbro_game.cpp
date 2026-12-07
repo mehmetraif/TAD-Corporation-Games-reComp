@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <map>
 #include <optional>
 #include <string>
@@ -143,12 +144,13 @@ std::pair<u32, u32> hidden_spawn(std::span<const u8> p, u32 a) {
 //   f1     w           wait w frames
 //   f2     -  o.l a.l  if object o (its flags) is broken (bit 2), go to a
 //   f3     -  o.l a.l  if object o's bit 1 is clear, go to a
-//   f4     n  a.l      if n > RAM 8005a, go to a
-//   f5     -  a.l      unless two play, go to a
-//   f6     n  a.l      if more than n enemies are left, go to a
-//   f7     n  a.l      if n < RAM 8086d + 80f2d, go to a
-//   f8     n  a.l      if bit n of RAM 80052 is set, go to a
-//   f9-ff  n  a.l      if RAM 8004f & n, go to a
+//   f4     n  a.l      if n > RAM 8005a (the rank), go to a
+//   f5     -  a.l      unless bit 2 of RAM 80058 (two play), go to a
+//   f6     n  a.l      if n < RAM 85c21 (the enemies left), go to a
+//   f7     n  a.l      if n < RAM 8086d + 80f2d (the players' dynamite), go to a
+//   f8     n  a.l      if bit n of RAM 80052 (a random byte) is set, go to a
+//   f9-ff  n  a.l      if RAM 8004f (the frame count) & n, go to a
+// (the interpreter at 18324; ram_names() says what the RAM is).
 std::vector<SpawnStep> steps_of(std::span<const u8> p, const Code &code, u32 script) {
     std::map<u32, SpawnStep> steps;
     std::vector<u32> work{script};
@@ -222,18 +224,37 @@ std::vector<SpawnStep> steps_of(std::span<const u8> p, const Code &code, u32 scr
                 if (op == 0xf2 || op == 0xf3) {
                     st.target = long_at(p, a + 6);
                     st.object = object - 1;  // its flags, at +1
+                    st.reads = {object};
                     size = 10;
                     std::snprintf(buf, sizeof buf, op == 0xf2 ? "if object %05x broke" : "if object %05x's bit 1 is clear",
                                   st.object);
                 } else {
                     st.target = object;
                     switch (op) {
-                    case 0xf4: std::snprintf(buf, sizeof buf, "if %d > RAM 8005a", n); break;
-                    case 0xf5: std::snprintf(buf, sizeof buf, "unless two play"); break;
-                    case 0xf6: std::snprintf(buf, sizeof buf, "if more than %d enemies are left", n); break;
-                    case 0xf7: std::snprintf(buf, sizeof buf, "if %d < RAM 8086d + 80f2d", n); break;
-                    case 0xf8: std::snprintf(buf, sizeof buf, "if bit %d of RAM 80052 is set", n); break;
-                    default: std::snprintf(buf, sizeof buf, "if RAM 8004f & %02x", n); break;
+                    case 0xf4:
+                        std::snprintf(buf, sizeof buf, "if the rank is under %d", n);
+                        st.reads = {0x8005a};
+                        break;
+                    case 0xf5:
+                        std::snprintf(buf, sizeof buf, "unless two play");
+                        st.reads = {ram::kGameFlags};
+                        break;
+                    case 0xf6:
+                        std::snprintf(buf, sizeof buf, "if more than %d enemies are left", n);
+                        st.reads = {ram::kEnemiesLeft};
+                        break;
+                    case 0xf7:
+                        std::snprintf(buf, sizeof buf, "if the players have more than %d dynamite", n);
+                        st.reads = {0x8086d, 0x80f2d};
+                        break;
+                    case 0xf8:
+                        std::snprintf(buf, sizeof buf, "at random (bit %d of the random byte)", n);
+                        st.reads = {0x80052};
+                        break;
+                    default:
+                        std::snprintf(buf, sizeof buf, "if the frame count & %02x", n);
+                        st.reads = {0x8004f};
+                        break;
                     }
                 }
                 st.text = std::string(buf) + ", go to";
@@ -668,6 +689,7 @@ GameState game_state(const RamView &ram, const std::vector<SceneInfo> &scenes) {
         g.enemies_left = ram.byte(ram::kEnemiesLeft);
         g.script = (u32{ram.byte(ram::kScript)} << 24) | (u32{ram.byte(ram::kScript + 1)} << 16) |
                    (u32{ram.byte(ram::kScript + 2)} << 8) | ram.byte(ram::kScript + 3);
+        g.script_wait = ram.byte(ram::kScriptWait);
     }
     if (flags & 0x80) {  // a game
         g.playing = true;
@@ -683,8 +705,40 @@ GameState game_state(const RamView &ram, const std::vector<SceneInfo> &scenes) {
         g.scene = -1;
         g.enemies = g.enemies_left = -1;
         g.script = 0;
+        g.script_wait = -1;
     }
     return g;
+}
+
+// Read from the code (the address that writes or reads each).
+std::vector<RamName> ram_names() {
+    return {
+        {0x8004e, 2, "frame count", "Goes up by 1 a frame (a46). The script's f9-ff steps test its low byte."},
+        {0x8004f, 1, "frame count, low byte", "Tested by the script's f9-ff steps (if it & n), and bit 0 by the hit tests (every other frame)."},
+        {0x80052, 1, "random byte", "The low byte of the random number at 80054, drawn again by 4f0. The script's f8 steps test a bit."},
+        {0x80054, 4, "random number"},
+        {0x80058, 1, "game flags", "Bit 7: a game is on. Bit 2: two play. Bits 0-2: the attract mode's demo."},
+        {0x8005a, 1, "rank", "How hard the game is now: set as a scene begins (by the scene, the difficulty, more with two players), "
+                             "1 more every few seconds, 16 less when a player dies. The script's f4 steps test it.", true},
+        {0x80821, 1, "player 1 flags", "Bit 1: it can't be hit (as just after it comes back)."},
+        {0x80825, 1, "player 1 can't be hit for", "Frames, counted down.", true},
+        {0x8086c, 1, "player 1 lives", "", true},
+        {0x8086d, 1, "player 1 dynamite", "Shown under its icon at the bottom (5424). The script's f7 steps test both players'.", true},
+        {0x80ee1, 1, "player 2 flags"},
+        {0x80f2c, 1, "player 2 lives", "", true},
+        {0x80f2d, 1, "player 2 dynamite", "", true},
+        {ram::kEnemySlots, static_cast<int>(ram::kSlotSize) * ram::kEnemyCount, "enemy slots",
+         "27 slots of 96 bytes: the Enemy window says what each byte is."},
+        {ram::kScript, 4, "enemy script step", "The step the scene's enemy script runs next."},
+        {ram::kScriptWait, 1, "enemy script wait", "Frames till it runs that step (1: the next frame).", true},
+        {ram::kAttractScreen, 1, "attract screen", "0 high scores, 4 TAD logo, 2 title, 1 demo."},
+        {ram::kEnemies, 1, "enemy gauge, full", "", true},
+        {ram::kEnemiesLeft, 1, "enemies left", "The script's f6 steps test it.", true},
+        {ram::kFirstScene, 1, "first scene", "A new game begins at the scene after this one (ff: the first)."},
+        {ram::kScene, 1, "scene", "Counted from 0.", true},
+        {ram::kSceneId, 1, "scene id", "Stage and screen: 23 is 2-3; 55 the ending."},
+        {ram::kFade, 1, "palette fade", "1-3 while it fades in or out."},
+    };
 }
 
 std::vector<LiveObject> live_objects(const RamView &ram, const std::vector<SceneInfo> &scenes, int scene) {
@@ -1311,13 +1365,97 @@ std::vector<LivePicture> enemy_pictures(const RamView &ram, std::span<const u8> 
         if (type == 0 || type >= 0x50) continue;
         const std::vector<SpriteInfo> parts = frame_at(p, t, word(slot + 0x08), word(slot + 0x06),
                                                        static_cast<s16>(word(slot + 0x18)), static_cast<s16>(word(slot + 0x1c)));
-        if (parts.empty()) continue;
-        LivePicture l{slot, type, parts[0].x, parts[0].y, parts[0].x, parts[0].y};
-        for (const SpriteInfo &s : parts) {
-            l.x0 = std::min(l.x0, s.x), l.y0 = std::min(l.y0, s.y);
-            l.x1 = std::max(l.x1, s.x + 16 * s.w), l.y1 = std::max(l.y1, s.y + 16 * s.h);
+        LivePicture l;
+        l.slot = slot;
+        l.type = type;
+        l.x = static_cast<s16>(word(slot + 0x18));
+        l.y = static_cast<s16>(word(slot + 0x1c)) + kScreenDy;
+        l.x0 = l.x1 = l.x;
+        l.y0 = l.y1 = l.y;
+        for (size_t k = 0; k < parts.size(); ++k) {
+            const SpriteInfo &s = parts[k];
+            l.x0 = k ? std::min(l.x0, s.x) : s.x, l.y0 = k ? std::min(l.y0, s.y) : s.y;
+            l.x1 = std::max(k ? l.x1 : s.x, s.x + 16 * s.w), l.y1 = std::max(k ? l.y1 : s.y, s.y + 16 * s.h);
         }
         out.push_back(l);
+    }
+    return out;
+}
+
+SlotsBefore slots_before(const RamView &ram) {
+    SlotsBefore b;
+    b.script = static_cast<u32>(ram.byte(ram::kScript) << 24 | ram.byte(ram::kScript + 1) << 16 |
+                                ram.byte(ram::kScript + 2) << 8 | ram.byte(ram::kScript + 3));
+    for (int i = 0; i < ram::kEnemyCount; ++i)
+        b.types[static_cast<size_t>(i)] = ram.byte(ram::kEnemySlots + static_cast<u32>(i) * ram::kSlotSize);
+    return b;
+}
+
+// A slot holds an enemy while its type is 01-4f (the loop at 184ee). One
+// that came in during a frame came from a spawn the script ran in it, if it
+// ran any (its step moved on): from the step it was at, on through spawns
+// that don't wait, go-tos and either way of an If, to a wait or a spawn
+// that waits (18324). A spawn (184b4) puts the enemy where its moves begin
+// (01: x and y), so of those of its type, the nearest is its own; the moves
+// it is on (its +34) settle the rest.
+std::vector<Birth> births(const RamView &ram, std::span<const u8> p, const SlotsBefore &before) {
+    std::vector<Birth> out;
+    const auto word = [&](u32 a) { return static_cast<u16>((ram.byte(a) << 8) | ram.byte(a + 1)); };
+    const auto on = [](int type) { return type > 0 && type < 0x50; };
+    for (int i = 0; i < ram::kEnemyCount; ++i) {
+        const u32 slot = ram::kEnemySlots + static_cast<u32>(i) * ram::kSlotSize;
+        const int type = ram.byte(slot);
+        if (on(type) && type != before.types[static_cast<size_t>(i)]) out.push_back({slot, 0});
+    }
+    const u32 script = static_cast<u32>(word(ram::kScript) << 16 | word(ram::kScript + 2));
+    if (out.empty() || script == before.script) return out;
+    std::vector<u32> spawns, work{before.script};
+    std::vector<u32> seen;
+    while (!work.empty() && seen.size() < 64) {
+        u32 a = work.back();
+        work.pop_back();
+        while (a && a % 2 == 0 && a + 10 <= p.size() && std::find(seen.begin(), seen.end(), a) == seen.end() &&
+               seen.size() < 64) {
+            seen.push_back(a);
+            const u8 op = p[a];
+            if (op == 0 || op == 0xf1) break;
+            if (op < 0x80) {
+                spawns.push_back(a);
+                if (p[a + 1]) break;
+                a += 6;
+            } else if (op < 0xf1) {
+                a = long_at(p, a + 2);
+            } else if (op == 0xf2 || op == 0xf3) {
+                work.push_back(long_at(p, a + 6));
+                a += 10;
+            } else {
+                work.push_back(long_at(p, a + 2));
+                a += 6;
+            }
+        }
+    }
+    std::vector<bool> used(spawns.size());
+    for (Birth &b : out) {
+        const int type = ram.byte(b.slot);
+        const int x = static_cast<s16>(word(b.slot + 0x18)), y = static_cast<s16>(word(b.slot + 0x1c));
+        const u32 moves = static_cast<u32>(word(b.slot + 0x34) << 16 | word(b.slot + 0x36));
+        long best = -1;
+        u64 least = ~u64{0};
+        for (size_t k = 0; k < spawns.size(); ++k) {
+            const u32 s = spawns[k];
+            if (used[k] || p[s] != type) continue;
+            const u32 m = long_at(p, s + 2);
+            u64 d = 0;
+            if (m + 12 <= p.size() && p[m] == 1)
+                d = static_cast<u64>(std::abs(x - static_cast<s16>(word_at(p, m + 4))) +
+                                     std::abs(y - static_cast<s16>(word_at(p, m + 8))))
+                    << 32;
+            d += moves >= m ? moves - m : 0xffffffffu;
+            if (d < least) least = d, best = static_cast<long>(k);
+        }
+        if (best < 0) continue;
+        used[static_cast<size_t>(best)] = true;
+        b.step = spawns[static_cast<size_t>(best)];
     }
     return out;
 }

@@ -148,9 +148,27 @@ public:
     void set_shield(bool on);
     bool shield() const { return shield_; }
 
+    // A byte of work RAM written as frame `f` (1 on) is reached, after frame
+    // f - 1 runs (Inspect::poke()): each time the game runs there it holds
+    // `value` then, to see what the game does with it. The frames from f
+    // run again.
+    void poke(int f, u32 address, u8 value);
+    // Takes back the write to `address` at f.
+    void unpoke(int f, u32 address);
+    // Every write: frame -> address -> value.
+    const std::map<int, std::map<u32, u8>> &pokes() const { return pokes_; }
+
+    // The step of the scene's enemy script that the enemy in `slot` at
+    // frame f came in from (Inspect::births()), as frames up to f ran; 0:
+    // not known.
+    u32 spawn_step(u32 slot, int f) const;
+    // Frame -> the enemies that came in during it.
+    const std::map<int, std::vector<Birth>> &births() const { return births_; }
+
     // A text file of the presses ("press p1_b1 120 6" and "length N"), the
     // scene new games begin at ("start-scene N", Inspect::set_start_scene),
-    // and "shield" when player 1 can't be hit (set_shield()).
+    // "shield" when player 1 can't be hit (set_shield()), and the writes to
+    // work RAM ("poke F ADDRESS VALUE", hex address and value; poke()).
     bool save(const std::filesystem::path &path, std::string &error) const;
     bool load(const std::filesystem::path &path, std::string &error);
 
@@ -175,6 +193,8 @@ private:
     bool states_ = false;  // the game has save states
     bool stale_ = false;   // the inputs of a frame already run changed
     bool shield_ = false;  // set_shield()
+    std::map<int, std::map<u32, u8>> pokes_;
+    std::map<int, std::vector<Birth>> births_;  // frame -> the enemies that came in during it
     int old_from_ = std::numeric_limits<int>::max();
 };
 
