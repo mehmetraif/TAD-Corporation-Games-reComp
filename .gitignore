@@ -13,3 +13,8 @@ compile_commands.json
 *.7z
 roms/
 /user/
+# Code tadrecomp-gen generates from a dump, and coverage files
+/tadgen/
+*_m68k.cpp
+*_m68k_[0-9][0-9].cpp
+*.cover
