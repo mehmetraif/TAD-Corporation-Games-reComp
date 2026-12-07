@@ -4,6 +4,7 @@
 // the tilemaps in video RAM and the sprites on screen.
 #pragma once
 
+#include <span>
 #include <string>
 #include <vector>
 
@@ -49,6 +50,103 @@ struct SpriteInfo {
     std::vector<u32> tiles;  // w * h codes within the bank, row by row, unflipped
 };
 
+// The main CPU's work RAM, as 16-bit words from `base` on its bus: what the
+// editor reads the game's state from (the stage, the enemies left...).
+struct RamView {
+    u32 base = 0;
+    std::span<const u16> words;
+    u8 byte(u32 address) const {
+        const u32 i = (address - base) >> 1;
+        if (address < base || i >= words.size()) return 0;
+        return static_cast<u8>(address & 1 ? words[i] : words[i] >> 8);
+    }
+};
+
+// What the game is doing, read from its RAM by a board that knows its game.
+struct GameState {
+    // The part of the game: "high scores", "title", "demo 1-1", "1-1",
+    // "ending"... Empty: the board can't tell.
+    std::string section;
+    int scene = -1;         // in Inspect::scenes(); -1: none
+    int enemies_left = -1;  // the scene's enemy gauge, -1: none
+    int enemies = -1;       // ... full
+    u32 script = 0;         // the step the scene's enemy script is at (SpawnStep::at), 0: none
+};
+
+// A scene's tile map in the program ROM: the cells of the top left w x h of
+// a tile layer, row by row, each a word as video RAM holds it (map_word()).
+struct SceneMap {
+    int layer = 0;    // in Inspect::tile_layers()
+    u32 address = 0;  // in the program ROM, the region "maincpu"
+    int w = 16, h = 16;
+};
+
+// A number in the program ROM that the editor can change in place: `size`
+// bytes (1 or 2), big-endian, at `address` in the region "maincpu". Words
+// are signed.
+struct RomValue {
+    u32 address = 0;  // 0: none
+    int size = 2;
+    int value = 0;    // as the ROM has it now
+    explicit operator bool() const { return address != 0; }
+};
+
+// Something a scene puts on screen as it begins, from a record its setup
+// routine reads: what can be shot to pieces (and a few things that can't).
+// Positions are the picture's pixels: the box's centre, and half its size.
+struct SceneObject {
+    u32 record = 0;  // in the program ROM
+    u32 slot = 0;    // where the game keeps it in work RAM
+    int type = 0;
+    RomValue x, y, hp, half_w, half_h;  // hp, half_w, half_h: none for what can't be hit
+    int screen_dy = 0;                  // the picture's y is y.value + screen_dy
+};
+
+// A step of a scene's enemy script: the game runs it from the scene's start,
+// one step after another, waiting between enemies.
+struct SpawnStep {
+    enum class Kind { Spawn, Wait, Goto, If, End };
+    u32 at = 0;  // in the program ROM
+    Kind kind = Kind::End;
+    std::string text;  // what it does, in words
+    // Spawn: the enemy's type, the frames until the next step, and where
+    // it comes in (from the data its moves start with: x and y on the
+    // picture's pixels, y.value + screen_dy). Types that can take its
+    // place: those the game runs with the same code.
+    RomValue type, wait, x, y;
+    int screen_dy = 0;
+    u32 moves = 0;       // the enemy's moves, in the program ROM
+    int shared = 1;      // spawns of the scene that start with these moves
+    std::vector<int> alike;
+    u32 target = 0;      // Goto, If: the step it goes to
+};
+
+// A scene of the game (one screen of a stage), as its program ROM defines
+// it. Addresses are the program ROM's (the 68000's).
+struct SceneInfo {
+    std::string name;         // "1-1"
+    int enemies = 0;          // the enemy gauge: how many to beat
+    int left = 0, right = 0;  // the players walk between these x
+    u32 entry = 0;            // the scene's entry in the scene table
+    u32 setup = 0;            // the routine that sets the scene up
+    std::vector<SceneMap> maps;  // a layer without one keeps the scene before's
+    std::vector<SceneObject> objects;
+    u32 script = 0;              // its enemy script's first step
+    std::vector<SpawnStep> steps;  // ... and every step it can get to, in address order
+};
+
+// Something on screen that can hit or be hit, as the game has it in work RAM
+// now: its box on the picture's pixels (centre and half size).
+struct LiveObject {
+    enum class Kind { Enemy, Object };
+    Kind kind = Kind::Enemy;
+    u32 slot = 0;
+    int type = 0;
+    int x = 0, y = 0, half_w = 0, half_h = 0;
+    int hp = 0;
+    bool broken = false;  // shot to pieces, going
+};
+
 class Inspect {
 public:
     virtual ~Inspect() = default;
@@ -64,6 +162,37 @@ public:
     virtual void set_cell(int layer, int col, int row, const Cell &cell) = 0;
 
     virtual std::vector<SpriteInfo> sprites() const = 0;
+
+    // The layers the picture is drawn from, back to front, and the ones the
+    // editor hides (bit n: layer n). Only the picture changes: the game runs
+    // the same. Hidden layers show from the next frame drawn.
+    virtual std::vector<std::string> layers() const { return {}; }
+    virtual void set_hidden_layers(u32 mask) { (void)mask; }
+
+    // The main CPU's work RAM (no video RAM), if the board shows it.
+    virtual RamView work_ram() const { return {}; }
+
+    // What the game is doing now, and its scenes, for boards that know
+    // their game (empty otherwise).
+    virtual GameState game_state() const { return {}; }
+    // The scenes stay as they are until the board looks at its ROMs again
+    // (graphics_changed()).
+    virtual const std::vector<SceneInfo> &scenes() const {
+        static const std::vector<SceneInfo> none;
+        return none;
+    }
+    // Makes the next game started begin at scene `scene` of scenes() (0: as
+    // the game does). It changes the game: a timeline has to run again.
+    virtual void set_start_scene(int scene) { (void)scene; }
+    virtual int start_scene() const { return 0; }
+    // What can hit or be hit on screen now.
+    virtual std::vector<LiveObject> live_objects() const { return {}; }
+    // A cell as a scene map holds it (the word video RAM has for it).
+    virtual u16 map_word(int layer, const Cell &cell) const {
+        (void)layer;
+        (void)cell;
+        return 0;
+    }
 };
 
 }  // namespace tad

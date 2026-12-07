@@ -1,0 +1,150 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The editor's timeline on a set (timeline_test --roms PATH): going to a
+// frame, by snapshots, gives the same picture as playing to it from reset
+// with the same inputs, before and after the inputs are edited; presses,
+// keyframes and phases read back as they were made; a timeline file loads
+// back the same.
+#include <cstdio>
+#include <filesystem>
+#include <string>
+#include <vector>
+
+#include "editor/timeline.h"
+#include "frontend/options.h"
+#include "romset/crc32.h"
+
+using namespace tad;
+using editor::Timeline;
+
+namespace {
+
+int failures = 0;
+
+void expect(bool ok, const char *what) {
+    if (!ok) {
+        std::printf("FAILED: %s\n", what);
+        ++failures;
+    }
+}
+
+u32 picture(Game &g) {
+    const VideoInfo v = g.video();
+    return romset::crc32({reinterpret_cast<const u8 *>(g.frame()), static_cast<size_t>(v.width) * v.height * 4});
+}
+
+// The picture after `frames` frames of the timeline's inputs, played from
+// reset on a game of its own.
+u32 truth(Game &g, const Timeline &t, int frames) {
+    g.reset();
+    for (int f = 0; f < frames; ++f) g.run_frame(t.inputs(f));
+    return picture(g);
+}
+
+int lane(const char *name) {
+    for (size_t i = 0; i < editor::kLanes.size(); ++i)
+        if (std::string(editor::kLanes[i].name) == name) return static_cast<int>(i);
+    return -1;
+}
+
+}  // namespace
+
+int main(int argc, char **argv) {
+    std::filesystem::path roms;
+    int frames = 600;
+    for (int i = 1; i + 1 < argc; ++i) {
+        const std::string a = argv[i];
+        if (a == "--roms") roms = argv[++i];
+        else if (a == "--frames") frames = std::atoi(argv[++i]);
+    }
+    if (roms.empty()) {
+        std::fprintf(stderr, "usage: timeline_test --roms PATH [--frames N]\n");
+        return 2;
+    }
+    frontend::Options o;
+    o.roms = roms;
+    o.game.clear();
+    frontend::Session a, b;
+    std::string error;
+    if (!frontend::open_session(o, a, error) || !frontend::open_session(o, b, error)) {
+        std::printf("%s\n", error.c_str());
+        return 1;
+    }
+    Game &game = *a.game;
+    Game &check = *b.game;
+    Timeline t(game);
+
+    // Play: a coin, start, then fire and move, as live inputs.
+    const int coin = lane("coin1"), start = lane("start1"), fire = lane("p1_b1"), left = lane("p1_left");
+    for (int f = 0; f < frames; ++f) {
+        Inputs in;
+        if (f >= 30 && f < 36) in.player[0] |= kCoin;
+        if (f >= 90 && f < 96) in.player[0] |= kStart;
+        if (f >= 200 && f % 20 < 4) in.player[0] |= kButton1;
+        if (f >= 300 && f < 340) in.player[0] |= kLeft;
+        t.advance(in);
+    }
+    expect(t.length() == frames && t.current() == frames, "playing makes the timeline");
+    const u32 end = picture(game);
+    expect(end == truth(check, t, frames), "the picture played is the picture from reset");
+
+    // Going back and forth.
+    for (int to : {frames / 2, 1, frames - 1, Timeline::kInterval, Timeline::kInterval + 1, frames / 3, frames}) {
+        t.seek(to);
+        expect(t.current() == to, "seek goes to the frame");
+        if (picture(game) != truth(check, t, to)) {
+            std::printf("  at frame %d\n", to);
+            expect(false, "a frame gone to by snapshots is the frame from reset");
+        }
+    }
+
+    // What was played reads back as presses, keyframes and phases.
+    const std::vector<editor::Press> coins = t.presses(coin);
+    expect(coins.size() == 1 && coins[0].start == 30 && coins[0].length == 6, "the coin press");
+    expect(t.presses(left).size() == 1 && t.presses(left)[0].length == 40, "the stick press");
+    const std::vector<int> keys = t.keyframes();
+    expect(!keys.empty() && keys.front() == 30, "the first keyframe is the coin");
+    const editor::Phases p = t.phases();
+    expect(p.credit == 30 && p.playing == 90, "attract until the coin, credit until start");
+    expect(t.thumbnail(30) != nullptr, "a picture at the coin's keyframe");
+
+    // Edits: start later, fire longer, a press moved. The game is the same
+    // as one played from reset with the edited inputs.
+    t.seek(frames / 2);
+    t.remove(t.presses(start)[0]);
+    t.set(start, 150, 156, true);
+    t.set(fire, 210, 260, true);
+    t.move(t.presses(left)[0], 360);
+    expect(t.current() == frames / 2, "edits keep the frame");
+    expect(picture(game) == truth(check, t, frames / 2), "after edits, the frame is the frame from reset");
+    t.seek(frames);
+    expect(picture(game) == truth(check, t, frames), "after edits, the last frame too");
+    expect(t.phases().playing == 150, "the start moved");
+    expect(t.presses(left)[0].start == 360, "the stick press moved");
+
+    // Saved and loaded back.
+    const std::filesystem::path file = std::filesystem::temp_directory_path() / "tad_timeline_test.txt";
+    expect(t.save(file, error), "the timeline saves");
+    Timeline u(check);
+    expect(u.load(file, error), "the timeline loads");
+    expect(u.length() == t.length(), "the same length");
+    for (size_t l = 0; l < editor::kLanes.size(); ++l) {
+        const auto x = t.presses(static_cast<int>(l)), y = u.presses(static_cast<int>(l));
+        bool same = x.size() == y.size();
+        for (size_t i = 0; same && i < x.size(); ++i) same = x[i].start == y[i].start && x[i].length == y[i].length;
+        if (!same) expect(false, editor::kLanes[l].name);
+    }
+    u.seek(frames);
+    t.seek(frames);
+    expect(picture(check) == picture(game), "the loaded timeline plays the same");
+    std::filesystem::remove(file);
+
+    // Cut: the inputs after it go, the game goes on from there.
+    t.cut(250);
+    expect(t.length() == 250 && t.current() == 250, "cut ends the timeline there");
+    t.advance(Inputs{});
+    expect(t.length() == 251, "playing on adds to it");
+
+    std::printf("%s: %d frames, %zu snapshots (%zu KiB): %s\n", roms.string().c_str(), frames, t.snapshot_count(),
+                t.snapshot_bytes() / 1024, failures ? "FAILED" : "ok");
+    return failures ? 1 : 0;
+}

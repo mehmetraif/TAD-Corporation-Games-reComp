@@ -5,6 +5,7 @@
 
 #include <vector>
 
+#include "common/state.h"
 #include "common/types.h"
 
 namespace tad::m68k {
@@ -42,6 +43,14 @@ struct Registers {
     u8 x = 0, n = 0, z = 0, v = 0, c = 0;
     bool stopped = false;  // STOP: waiting for an interrupt
     bool halted = false;   // double bus fault
+
+    // Member by member, without the padding at the end.
+    void state(State &st) {
+        st(d), st(a), st(other_sp), st(pc);
+        st(t), st(s), st(ipl_mask);
+        st(x), st(n), st(z), st(v), st(c);
+        st(stopped), st(halted);
+    }
 
     u16 sr() const {
         return static_cast<u16>((t << 15) | (s << 13) | (ipl_mask << 8) | (x << 4) | (n << 3) | (z << 2) |
@@ -94,6 +103,16 @@ public:
     // Cycles the bus takes beyond the instruction's own (wait states), from
     // a bus handler; run() counts them.
     void add_cycles(s64 cycles) { total_cycles_ += static_cast<u64>(cycles); }
+
+    // Its state (common/state.h): registers, IPL pins, cycles.
+    void state(State &s) {
+        s.tag(state_tag("M68K"));
+        r_.state(s);
+        s(irq_level_);
+        s(last_irq_level_);
+        s(total_cycles_);
+        s(address_errors_);
+    }
 
     // Code generated from the ROM this CPU runs (nullptr: interpret all).
     void attach(const Program *program);

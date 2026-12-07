@@ -140,4 +140,25 @@ void OplSound::run_until(s64 z80_cycle) {
     }
 }
 
+void OplSound::state(State &s) {
+    s.tag(state_tag("SOPL"));
+    cpu_.state(s);
+    link_.state(s);
+    ym_.state(s);
+    oki_.state(s);
+    s(ram_);
+    // The bank as its number (-1: the region's own 8000-ffff).
+    int bank = -1;
+    for (size_t i = 0; i < banks_.size(); ++i)
+        if (banks_[i].data() == bank_.data()) bank = static_cast<int>(i);
+    s(bank);
+    if (s.loading() && bank >= 0 && static_cast<size_t>(bank) < banks_.size()) bank_ = banks_[static_cast<size_t>(bank)];
+    s(cycles_);
+    s(ym_phase_);
+    s(oki_phase_);
+    s(oki_out_);
+    s(prev_coins_);
+    s(coin_timer_);
+}
+
 }  // namespace tad::seibu

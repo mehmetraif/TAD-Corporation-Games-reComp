@@ -15,8 +15,21 @@ export SDL_VIDEO_DRIVER=offscreen SDL_AUDIO_DRIVER=dummy
 # (6x2 foreground tiles) open in the editor.
 "$build/tadedit" --roms "$demo" --open 3:1:2x2c --ui-frames 40 --ui-screenshot "$out/tadedit.png"
 "$build/tadedit" --roms "$demo" --open 2:1:6x2 --ui-frames 40 --ui-screenshot "$out/tadedit-tiles.png"
+# A timeline: a coin, start, the stick and fire; stopped on frame 400.
+timeline=$build/synthetic/demo.tadtimeline
+cat > "$timeline" <<'TL'
+length 900
+press coin1 120 6
+press start1 220 6
+press p1_left 300 90
+press p1_right 470 120
+press p1_b1 330 12
+press p1_b1 400 12
+press p1_b1 520 30
+TL
+"$build/tadedit" --roms "$demo" --timeline "$timeline" --at 400 --ui-frames 3 --ui-screenshot "$out/tadedit-timeline.png"
 # The programs write PNGs uncompressed: compress their pixel data.
-python3 - "$out/tadedit.png" "$out/tadedit-tiles.png" <<'PY'
+python3 - "$out/tadedit.png" "$out/tadedit-tiles.png" "$out/tadedit-timeline.png" <<'PY'
 import struct, sys, zlib
 for path in sys.argv[1:]:
     data = open(path, 'rb').read()

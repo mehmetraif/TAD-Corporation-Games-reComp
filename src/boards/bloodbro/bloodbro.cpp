@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "boards/bloodbro/bloodbro.h"
 
+#include "boards/bloodbro/bloodbro_game.h"
+
 #include <algorithm>
 
 #include "cpu/m68k/m68k_native.h"
@@ -122,6 +124,12 @@ u16 Board::input_word(u32 a) const {
 
 void Board::run_frame(const Inputs &in) {
     in_ = in;
+    // The editor's start scene: the attract mode sets where a new game
+    // begins (ff: the first scene); begin at the one asked for instead.
+    if (start_scene_ > 0 && start_scene_ < static_cast<int>(scenes_.size())) {
+        u16 &w = ram_[(ram::kFirstScene - 0x80000) >> 1];
+        if ((w >> 8) == 0xff) w = static_cast<u16>(((start_scene_ - 1) << 8) | (w & 0xff));
+    }
     sound_.clear_audio();
     sound_.set_coins(((in.player[0] & kCoin) ? 1u : 0u) | ((in.player[1] & kCoin) ? 2u : 0u));
 
@@ -130,8 +138,11 @@ void Board::run_frame(const Inputs &in) {
     constexpr s64 kLineDen = 5939 * kLinesPerFrame;
     for (int line = 0; line < kLinesPerFrame; ++line) {
         if (line == kVblankLine) {
+            // The editor's hidden layers on top of the CRTC's own.
+            const u16 hidden = static_cast<u16>(((hidden_layers_ & 1) ? 0x01 : 0) | ((hidden_layers_ & 2) ? 0x02 : 0) |
+                                                ((hidden_layers_ & 4) ? 0x10 : 0) | ((hidden_layers_ & 8) ? 0x08 : 0));
             const Video::State state = {&ram_[kBgVram],    &ram_[kFgVram],  &ram_[kTextVram],
-                                        &ram_[kSpriteRam], &ram_[kPalette], crtc_[kCrtcLayerDisable],
+                                        &ram_[kSpriteRam], &ram_[kPalette], static_cast<u16>(crtc_[kCrtcLayerDisable] | hidden),
                                         &crtc_[kCrtcScroll]};
             video_.render(state, frame_.data());
             main_.set_irq_level(4);
@@ -158,6 +169,7 @@ Board::Board(romset::LoadedSet &set)
       sound_(kSoundConfig, set.region("audiocpu"), set.region("oki")),
       frame_(static_cast<size_t>(Video::kWidth) * Video::kHeight, 0) {
     main_rom_ = set.region("maincpu");
+    scenes_ = find_scenes(main_rom_);
     main_.attach(m68k::find_program(main_rom_));
     video_.decode(set.region("txtiles"), set.region("bgtiles"), set.region("sprites"));
     reset();
@@ -248,6 +260,13 @@ std::vector<u32> Board::palette() const {
 
 void Board::graphics_changed() {
     video_.decode(set_->region("txtiles"), set_->region("bgtiles"), set_->region("sprites"));
+    scenes_ = find_scenes(main_rom_);
+}
+
+GameState Board::game_state() const { return bloodbro::game_state(work_ram(), scenes_); }
+
+std::vector<LiveObject> Board::live_objects() const {
+    return bloodbro::live_objects(work_ram(), scenes_, game_state().scene);
 }
 
 std::vector<TileLayer> Board::tile_layers() const {
@@ -273,8 +292,12 @@ Cell Board::cell(int layer, int col, int row) const {
 
 void Board::set_cell(int layer, int col, int row, const Cell &c) {
     const int at = layer_word(layer, col, row);
-    if (at >= 0) ram_[static_cast<size_t>(at)] = static_cast<u16>(((c.colour & 15) << 12) | (c.code & 0xfff));
+    if (at >= 0) ram_[static_cast<size_t>(at)] = map_word(layer, c);
 }
+
+RamView Board::work_ram() const { return {0x80000, std::span<const u16>(ram_.data(), kSpriteRam)}; }
+
+std::vector<std::string> Board::layers() const { return {"Background", "Foreground", "Sprites", "Text"}; }
 
 std::vector<SpriteInfo> Board::sprites() const {
     std::vector<SpriteInfo> out;
@@ -301,6 +324,17 @@ std::vector<SpriteInfo> Board::sprites() const {
         out.push_back(std::move(s));
     }
     return out;
+}
+
+void Board::state(State &s) {
+    s.tag(state_tag("BBRO"));
+    main_.state(s);
+    sound_.state(s);
+    s(ram_);
+    s(crtc_);
+    s(main_base_);
+    s(lines_);
+    in_.state(s);
 }
 
 }  // namespace tad::bloodbro

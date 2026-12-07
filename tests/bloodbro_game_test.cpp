@@ -1,0 +1,225 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Checks what the editor reads of Blood Bros.' program, on a program put
+// together here (no game data): the scenes found by the code that loads
+// them, each with its maps (or none, keeping the scene before's), its
+// objects and its enemy script, and the game's state and what is on screen
+// read from its RAM.
+#include <cstdio>
+#include <initializer_list>
+#include <vector>
+
+#include "boards/bloodbro/bloodbro_game.h"
+#include "synthetic.h"
+
+using namespace tad;
+using namespace synthetic;
+
+namespace {
+
+struct Program {
+    std::vector<u8> bytes = std::vector<u8>(0x1800, 0);
+    void words(u32 at, std::initializer_list<u16> ws) {
+        for (u16 w : ws) {
+            bytes[at++] = static_cast<u8>(w >> 8);
+            bytes[at++] = static_cast<u8>(w);
+        }
+    }
+    void put_long(u32 at, u32 v) { words(at, {static_cast<u16>(v >> 16), static_cast<u16>(v)}); }
+};
+
+constexpr u32 kTable = 0x800, kRoutines = 0x900, kBgCopy = 0x200, kFgCopy = 0x240;
+constexpr u32 kObjectA = 0x300, kObjectB = 0x340, kHandlers = 0x400, kRecords = 0x700, kScript = 0xc00, kMoves = 0xd00;
+
+Program program() {
+    Program p;
+    // Some code before, then the scene loader and the setup call after it.
+    p.words(0x100, {0x4e71, 0x41f9, 0, kTable, 0x41f0, 0x0000, 0x13d8, 0x0008, 0x5c29, 0x4e71});
+    p.words(0x140, {0x41f9, 0, kRoutines, 0x2070, 0x0000, 0x4e90, 0x4e75});
+    // The map copiers.
+    p.words(kBgCopy, {0x43f9, 0x0008, 0xc000, 0x3e3c, 0x000f, 0x3c3c, 0x000f, 0x4e75});
+    p.words(kFgCopy, {0x43f9, 0x0008, 0xd000, 0x3e3c, 0x000f, 0x3c3c, 0x000f, 0x4e75});
+    // Three scenes: id, gauge, left, right, y...
+    p.words(kTable, {0x1108, 0x20b8, 0x9000, 0, 0x120c, 0x18c0, 0x9000, 0, 0x2110, 0x20b8, 0x9000, 0});
+    // The routines that put objects' records into their slots, and the
+    // loop over the enemies that calls each one's routine by its type.
+    p.words(kObjectA, {0x1358, 0x0000, 0x1358, 0x0003, 0x1369, 0x0003, 0x004c, 0x3358, 0x0018, 0x4e75});
+    p.words(kObjectB, {0x1358, 0x0000, 0x41e8, 0x0001, 0x3358, 0x0006, 0x3358, 0x0008, 0x4e75});
+    p.words(0x380, {0x41f9, 0x0008, 0x18a0, 0x4e71, 0x4e71, 0x4e71, 0x4e71, 0x4e71, 0x47fa,
+                    static_cast<u16>(kHandlers - 0x392), 0x2673, 0x0000, 0x4e93, 0x4e75});
+    for (u32 t : {0x11u, 0x12u}) p.put_long(kHandlers + 4 * t, 0x600);
+    p.put_long(kHandlers + 4 * 0x15, 0x640);
+    p.put_long(kRoutines, 0xe00);
+    p.put_long(kRoutines + 4, 0xa40);
+    p.put_long(kRoutines + 8, 0xa80);
+    // 1-1 sets both maps up; 1-2 only the background; 2-1 none of them,
+    // and a map past its rts doesn't count.
+    // 1-1 also puts two objects of one kind into slots 831c0 on (a loop of
+    // two) and one of the other into 822c0, and sets its enemy script.
+    p.words(0xe00, {0x41f9, 0, 0x1000, 0x4eb9, 0, kBgCopy, 0x41f9, 0, 0x1200, 0x4eb9, 0, kFgCopy,
+                    0x41fa, static_cast<u16>(kRecords - 0xe1a), 0x43f9, 0x0008, 0x31c0, 0x7e01, 0x4eb9, 0, kObjectA,
+                    0x43e9, 0x0060, 0x51cf, 0xfff4, 0x43f9, 0x0008, 0x22c0, 0x4eb9, 0, kObjectB, 0x4eb9, 0, 0xb00,
+                    0x4e75});
+    p.words(0xb00, {0x23fc, 0, kScript, 0x0008, 0x59e4, 0x4e75});
+    // type, hp, x, y, half width, half height, three longs; then type 2,
+    // -, two words, x, y, a word, hp, -, half width, half height, two longs.
+    p.words(kRecords, {0x0410, 0x0028, 0x0050, 0x0028, 0x0018, 0, 0, 0, 0, 0, 0});
+    p.words(kRecords + 22, {0x040c, 0x00d8, 0x0050, 0x0028, 0x0018, 0, 0, 0, 0, 0, 0});
+    p.words(kRecords + 44, {0x0200, 0, 0, 0x0080, 0x0048, 0, 0x0800, 0x0038, 0x0008, 0, 0, 0, 0});
+    // The script: an enemy 11 (20 frames to the next step); if object
+    // 831c0 is broken go on at c20; wait 60; an enemy 15; go back to the
+    // start. At c20: while more than 5 are left go back; then stop.
+    p.words(kScript, {0x1114, 0, kMoves, 0xf200, 0x0008, 0x31c1, 0, kScript + 0x20, 0xf13c, 0x1540, 0, kMoves + 0x20,
+                      0x8000, 0, kScript});
+    p.words(kScript + 0x20, {0xf605, 0, kScript, 0x0000});
+    // The enemy 11's moves put it at 264, 65; the 15's begin otherwise.
+    p.words(kMoves, {0x0105, 0x0400, 0x0108, 0x0000, 0x0041, 0x0000, 0x2300});
+    p.words(kMoves + 0x20, {0x0200, 0x0000});
+    p.words(0xa40, {0x7000, 0x41f9, 0, 0x1400, 0x4eb9, 0, kBgCopy, 0x4e75});
+    p.words(0xa80, {0x4e75, 0x41f9, 0, 0x1600, 0x4eb9, 0, kBgCopy});
+    return p;
+}
+
+struct Ram {
+    std::vector<u16> words = std::vector<u16>(0x6000 / 2, 0);
+    void byte(u32 address, u8 v) {
+        u16 &w = words[(address - 0x80000) >> 1];
+        w = address & 1 ? static_cast<u16>((w & 0xff00) | v) : static_cast<u16>((w & 0x00ff) | (v << 8));
+    }
+    RamView view() const { return {0x80000, words}; }
+};
+
+}  // namespace
+
+int main() {
+    namespace ram = bloodbro::ram;
+    std::printf("bloodbro: scenes\n");
+    const Program p = program();
+    const std::vector<SceneInfo> scenes = bloodbro::find_scenes(p.bytes);
+    check(scenes.size() == 3, "three scenes, up to the table's end");
+    if (scenes.size() == 3) {
+        check(scenes[0].name == "1-1" && scenes[1].name == "1-2" && scenes[2].name == "2-1", "named by their ids");
+        check(scenes[1].enemies == 12 && scenes[1].left == 0x18 && scenes[1].right == 0xc0, "gauge and walk limits");
+        check(scenes[0].entry == kTable + 0 && scenes[2].entry == kTable + 16 && scenes[1].setup == 0xa40,
+              "their table entries and setup routines");
+        check(scenes[0].maps.size() == 2 && scenes[0].maps[0].layer == 0 && scenes[0].maps[0].address == 0x1000 &&
+                  scenes[0].maps[1].layer == 1 && scenes[0].maps[1].address == 0x1200,
+              "1-1: a background and a foreground map");
+        check(scenes[1].maps.size() == 1 && scenes[1].maps[0].layer == 0 && scenes[1].maps[0].address == 0x1400,
+              "1-2: the background only");
+        check(scenes[2].maps.empty(), "2-1: none (a map after the rts is not its)");
+
+        const std::vector<SceneObject> &o = scenes[0].objects;
+        check(o.size() == 3, "1-1: three objects");
+        if (o.size() == 3) {
+            check(o[0].record == kRecords && o[0].slot == 0x831c0 && o[0].type == 4 && o[0].hp.value == 0x10 &&
+                      o[0].hp.address == kRecords + 1 && o[0].x.value == 40 && o[0].y.value == 80 &&
+                      o[0].half_w.value == 40 && o[0].half_h.value == 24 && o[0].screen_dy == -16,
+                  "the first: its record, slot, hits, box and where they are in the ROM");
+            check(o[1].record == kRecords + 22 && o[1].slot == 0x83220 && o[1].x.value == 216 && o[1].hp.value == 12,
+                  "the loop's second: the next record, the next slot");
+            check(o[2].record == kRecords + 44 && o[2].slot == 0x822c0 && o[2].x.value == 128 &&
+                      o[2].x.address == kRecords + 50 && o[2].hp.value == 8 && o[2].half_w.value == 56,
+                  "then one of the other kind, its record going on from there");
+        }
+        check(scenes[1].objects.empty() && !scenes[1].script, "1-2: no objects, no script");
+
+        check(scenes[0].script == kScript, "1-1's enemy script, from the routine its setup calls");
+        const std::vector<SpawnStep> &st = scenes[0].steps;
+        check(st.size() == 7, "seven steps it can get to");
+        if (st.size() == 7) {
+            using K = SpawnStep::Kind;
+            check(st[0].kind == K::Spawn && st[0].at == kScript && st[0].type.value == 0x11 && st[0].wait.value == 20 &&
+                      st[0].moves == kMoves && st[0].x.value == 264 && st[0].x.address == kMoves + 4 &&
+                      st[0].y.value == 65 && st[0].y.address == kMoves + 8 && st[0].screen_dy == -16,
+                  "an enemy 11, 20 frames on, coming in at 264, 65");
+            check(st[0].alike == std::vector<int>{0x11, 0x12} && st[0].shared == 1, "it can be an 11 or a 12");
+            check(st[1].kind == K::If && st[1].target == kScript + 0x20 && st[1].text.find("831c0 is broken") != std::string::npos,
+                  "if object 831c0 is broken, go to c20");
+            check(st[2].kind == K::Wait && st[2].wait.value == 60, "wait 60 frames");
+            check(st[3].kind == K::Spawn && st[3].type.value == 0x15 && !st[3].x && st[3].alike == std::vector<int>{0x15},
+                  "an enemy 15, whose moves don't begin by putting it somewhere");
+            check(st[4].kind == K::Goto && st[4].target == kScript, "go back to the start");
+            check(st[5].kind == K::If && st[5].target == kScript && st[5].text.find("more than 5") != std::string::npos,
+                  "at c20: while more than 5 enemies are left, go back");
+            check(st[6].kind == K::End, "then stop");
+        }
+    }
+    {
+        Program other = program();
+        other.words(0x110, {0x5c2a});  // it loads another byte: not the loader
+        check(bloodbro::find_scenes(other.bytes).empty(), "another program: no scenes");
+    }
+
+    std::printf("bloodbro: game state\n");
+    Ram r;
+    r.byte(ram::kAttractScreen, 4);
+    check(bloodbro::game_state(r.view(), scenes).section == "TAD logo", "the TAD logo");
+    r.byte(ram::kAttractScreen, 2);
+    check(bloodbro::game_state(r.view(), scenes).section == "title", "the title");
+    r.byte(ram::kAttractScreen, 0);
+    check(bloodbro::game_state(r.view(), scenes).section == "high scores", "the high scores");
+
+    r.byte(ram::kGameFlags, 0x01);
+    r.byte(ram::kAttractScreen, 1);
+    r.byte(ram::kScene, 0);
+    r.byte(ram::kSceneId, 0x11);
+    GameState g = bloodbro::game_state(r.view(), scenes);
+    check(g.section == "demo 1-1" && g.scene == 0, "the demo, in 1-1");
+
+    r.byte(ram::kGameFlags, 0x80);
+    r.byte(ram::kScene, 1);
+    r.byte(ram::kSceneId, 0x12);
+    r.byte(ram::kEnemies, 12);
+    r.byte(ram::kEnemiesLeft, 5);
+    g = bloodbro::game_state(r.view(), scenes);
+    check(g.section == "1-2" && g.scene == 1 && g.enemies == 12 && g.enemies_left == 5,
+          "a game in 1-2, 5 of 12 enemies left");
+
+    r.byte(ram::kSceneId, 0x21);  // the index and the id disagree: between scenes
+    g = bloodbro::game_state(r.view(), scenes);
+    check(g.section == "game" && g.scene == -1 && g.enemies == -1, "between scenes: a game, no scene");
+
+    // On screen: 1-1's objects (one broken) and the enemies (a type of 50 or
+    // more is no enemy).
+    r.byte(ram::kScene, 0);
+    r.byte(ram::kSceneId, 0x11);
+    r.byte(0x859e4 + 2, 0x0c);
+    r.byte(0x859e4 + 3, 0x06);
+    check(bloodbro::game_state(r.view(), scenes).script == kScript + 6, "the step the script is at");
+    const auto word = [&](u32 a, int v) {
+        r.byte(a, static_cast<u8>(v >> 8));
+        r.byte(a + 1, static_cast<u8>(v));
+    };
+    const auto slot = [&](u32 at, u8 type, u8 flags, int x, int y, int dy, int hw, int hh, u8 hp) {
+        r.byte(at, type);
+        r.byte(at + 1, flags);
+        word(at + 0x18, x);
+        word(at + 0x1c, y);
+        word(at + 0x46, dy);
+        word(at + 0x48, hw);
+        word(at + 0x4a, hh);
+        r.byte(at + 0x4c, hp);
+    };
+    slot(0x831c0, 4, 0, 40, 80, 0, 40, 24, 7);
+    slot(0x83220, 4, 0x04, 216, 80, 0, 40, 24, 0);
+    slot(0x818a0, 0x11, 0, 100, 65, 8, 6, 18, 1);
+    slot(0x818a0 + 0x60, 0x55, 0, 10, 10, 0, 4, 4, 1);
+    const std::vector<LiveObject> live = bloodbro::live_objects(r.view(), scenes, 0);
+    check(live.size() == 3, "two objects and an enemy (the third object's slot is empty)");
+    if (live.size() == 3) {
+        check(live[0].kind == LiveObject::Kind::Object && live[0].x == 40 && live[0].y == 64 && live[0].hp == 7 &&
+                  !live[0].broken,
+              "an object's box on the picture: 16 lines up");
+        check(live[1].broken, "the broken one");
+        check(live[2].kind == LiveObject::Kind::Enemy && live[2].type == 0x11 && live[2].x == 100 && live[2].y == 57 &&
+                  live[2].half_w == 6 && live[2].half_h == 18,
+              "the enemy's box: its y offset taken in");
+    }
+
+    r.byte(ram::kSceneId, 0x55);
+    check(bloodbro::game_state(r.view(), scenes).section == "ending", "the ending");
+    check(bloodbro::game_state(r.view(), {}).section.empty(), "no scenes known: nothing told");
+
+    std::printf("%s\n", failures ? "FAILED" : "all passed");
+    return failures ? 1 : 0;
+}

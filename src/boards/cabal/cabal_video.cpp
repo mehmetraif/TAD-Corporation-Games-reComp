@@ -61,8 +61,10 @@ void Video::render(const State &s, u32 *out) const {
     std::vector<u16> pens(static_cast<size_t>(kWidth) * kHeight);
     auto pen_at = [&](int x, int y) -> u16 & { return pens[static_cast<size_t>(y - kTop) * kWidth + x]; };
 
-    // Background: 16x16 tiles of 16x16 pixels, drawn opaque.
-    for (int y = kTop; y < kBottom; ++y) {
+    // Background: 16x16 tiles of 16x16 pixels, drawn opaque (black when hidden).
+    constexpr u16 kBlack = 0xffff;
+    if (s.hidden & 1) std::fill(pens.begin(), pens.end(), kBlack);
+    for (int y = kTop; y < kBottom && !(s.hidden & 1); ++y) {
         const int my = s.flip ? 255 - y : y;
         for (int x = 0; x < kWidth; ++x) {
             const int mx = s.flip ? 255 - x : x;
@@ -74,7 +76,7 @@ void Video::render(const State &s, u32 *out) const {
     }
 
     // Sprites: the first entry is drawn last, on top. Pen 15 is transparent.
-    for (int i = 255; i >= 0; --i) {
+    for (int i = 255; i >= 0 && !(s.hidden & 2); --i) {
         const u16 *spr = s.spriteram + i * 4;
         if (!(spr[0] & 0x100)) continue;
         const u32 code = (spr[1] & 0xfffu) % sprite_count_;
@@ -105,7 +107,7 @@ void Video::render(const State &s, u32 *out) const {
     }
 
     // Text: 32x32 tiles of 8x8 pixels; pen 3 is transparent.
-    for (int y = kTop; y < kBottom; ++y) {
+    for (int y = kTop; y < kBottom && !(s.hidden & 4); ++y) {
         const int my = s.flip ? 255 - y : y;
         for (int x = 0; x < kWidth; ++x) {
             const int mx = s.flip ? 255 - x : x;
@@ -119,7 +121,7 @@ void Video::render(const State &s, u32 *out) const {
     // Palette: xBGR 4:4:4 to XRGB8888.
     std::array<u32, 1024> rgb;
     for (int i = 0; i < 1024; ++i) rgb[i] = gfx::xbgr444(s.palette[i]);
-    for (size_t i = 0; i < pens.size(); ++i) out[i] = rgb[pens[i] & 1023];
+    for (size_t i = 0; i < pens.size(); ++i) out[i] = pens[i] == kBlack ? 0xff000000u : rgb[pens[i] & 1023];
 }
 
 std::vector<GfxBank> Video::banks() const {

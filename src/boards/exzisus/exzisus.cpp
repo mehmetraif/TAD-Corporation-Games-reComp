@@ -192,7 +192,7 @@ void Board::run_frame(const Inputs &in) {
     z80::Cpu *cpus[3] = {&cpu_a_, &cpu_b_, &cpu_c_};
     for (int line = 0; line < kLinesPerFrame; ++line) {
         if (line == kVblankLine) {
-            video_.render(vcu_, flip_, frame_.data());
+            video_.render(vcu_, flip_, hidden_layers_, frame_.data());
             for (z80::Cpu *c : cpus) c->set_irq_line(true);
         }
         ++lines_;
@@ -340,6 +340,8 @@ void Board::set_cell(int layer, int col, int row, const Cell &c) {
     vcu_[layer][static_cast<size_t>(at) + 1] = static_cast<u8>(v >> 8);
 }
 
+std::vector<std::string> Board::layers() const { return {"VCU 0 tilemap", "VCU 0 sprites", "VCU 1 tilemap", "VCU 1 sprites"}; }
+
 std::vector<SpriteInfo> Board::sprites() const {
     std::vector<SpriteInfo> out;
     for (int j = 0; j < 2; ++j) {
@@ -366,6 +368,33 @@ std::vector<SpriteInfo> Board::sprites() const {
         }
     }
     return out;
+}
+
+void Board::state(State &s) {
+    s.tag(state_tag("EXZI"));
+    cpu_a_.state(s);
+    cpu_b_.state(s);
+    cpu_c_.state(s);
+    sound_.state(s);
+    ciu_.state(s);
+    ym_.state(s);
+    s(vcu_);
+    s(shared_ac_);
+    s(shared_ab_);
+    s(ram_b_);
+    s(ram_c_);
+    s(ram_sound_);
+    s(bank_a_);
+    s(bank_b_);
+    s(flip_);
+    s(cycles_);
+    s(sound_cycles_);
+    s(lines_);
+    s(ym_phase_);
+    s(ym_irq_);
+    s(nmi_line_);
+    s(sound_held_);
+    in_.state(s);
 }
 
 }  // namespace tad::exzisus

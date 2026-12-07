@@ -5,6 +5,7 @@
 #include <functional>
 #include <memory>
 
+#include "common/state.h"
 #include "common/types.h"
 
 namespace tad::sound {
@@ -26,6 +27,9 @@ public:
 
     static constexpr u32 kClocksPerSample = 72;
     u32 clock() const { return clock_; }
+
+    // The chip's state (through ymfm's own save_restore) and its timers.
+    void state(State &s);
 
     // Called when the IRQ output changes (timer 1/2 overflow).
     std::function<void(bool)> on_irq;

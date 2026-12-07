@@ -309,7 +309,7 @@ void Board::run_frame(const Inputs &in) {
     constexpr s64 kLineDen = 5960 * kLinesPerFrame;
     for (int line = 0; line < kLinesPerFrame; ++line) {
         if (line == kVblankLine) {
-            video_.render({text_vram_.data(), bg_vram_.data(), ram_.data() + 0x1c00, palette_.data(), flip_},
+            video_.render({text_vram_.data(), bg_vram_.data(), ram_.data() + 0x1c00, palette_.data(), flip_, hidden_layers_},
                           frame_.data());
             irq1_ = true;
             main_.set_irq_level(1);
@@ -467,6 +467,8 @@ void Board::set_cell(int layer, int col, int row, const Cell &c) {
         text_vram_[row * 32 + col] = static_cast<u16>(((c.colour & 63) << 10) | (c.code & 0x3ff));
 }
 
+std::vector<std::string> Board::layers() const { return {"Background", "Sprites", "Text"}; }
+
 std::vector<SpriteInfo> Board::sprites() const {
     std::vector<SpriteInfo> out;
     const u16 *list = ram_.data() + 0x1c00;  // 0x43800
@@ -485,6 +487,34 @@ std::vector<SpriteInfo> Board::sprites() const {
         out.push_back(std::move(s));
     }
     return out;
+}
+
+void Board::state(State &s) {
+    s.tag(state_tag("CABL"));
+    main_.state(s);
+    sound_.state(s);
+    link_.state(s);
+    adpcm_[0].state(s);
+    adpcm_[1].state(s);
+    ym_.state(s);
+    s(ram_);
+    s(text_vram_);
+    s(bg_vram_);
+    s(palette_);
+    s(sound_ram_);
+    s(flip_);
+    s(irq1_);
+    s(main_base_);
+    s(sound_cycles_);
+    s(lines_);
+    s(ym_phase_);
+    s(msm_phase_);
+    in_.state(s);
+    s(prev_coin_);
+    s(coin_timer_);
+    s(counter_x_);
+    s(counter_y_);
+    s(counter_reset_);
 }
 
 }  // namespace tad::cabal

@@ -2,6 +2,7 @@
 // OKI MSM5205 ADPCM decoder (4-bit samples, 12-bit output).
 #pragma once
 
+#include "common/state.h"
 #include "common/types.h"
 
 namespace tad::sound {
@@ -22,6 +23,13 @@ public:
 
     // Current output, 12-bit signed range scaled to 16 bits.
     s32 output() const { return signal_ * 16; }
+
+    void state(State &s) {
+        s(signal_);
+        s(step_);
+        s(reset_line_);
+        s(data_);
+    }
 
 private:
     int signal_ = 0;

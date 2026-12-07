@@ -8,6 +8,7 @@
 #include <span>
 #include <vector>
 
+#include "common/state.h"
 #include "common/types.h"
 #include "sound/msm5205.h"
 
@@ -38,6 +39,18 @@ public:
     bool irq_line() const { return (rst10_irq_ && !rst10_service_) || (rst18_irq_ && !rst18_service_); }
     u8 irq_acknowledge();
 
+    void state(State &s) {
+        s.tag(state_tag("SLNK"));
+        s(main2sub_);
+        s(sub2main_);
+        s(main2sub_pending_);
+        s(sub2main_pending_);
+        s(rst10_irq_);
+        s(rst18_irq_);
+        s(rst10_service_);
+        s(rst18_service_);
+    }
+
 private:
     u8 main2sub_[2] = {};
     u8 sub2main_[2] = {};
@@ -61,6 +74,15 @@ public:
     // One MSM5205 VCK period.
     void clock();
     s32 output() const { return msm_.output(); }
+
+    void state(State &s) {
+        s.tag(state_tag("ADPC"));
+        msm_.state(s);
+        s(current_);
+        s(end_);
+        s(nibble_);
+        s(playing_);
+    }
 
 private:
     std::span<const u8> rom_;

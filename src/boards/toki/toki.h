@@ -40,7 +40,9 @@ public:
         const u16 *fg_vram;    // 32x32 16x16 tiles (foreground layer)
         const u16 *sprites;    // the buffered sprite list: 256 entries of 4 words
         const u16 *scroll;     // the 0x30 scroll/control words
+        u32 hidden = 0;        // the editor's hidden layers: bit 0 background, 1 foreground, 2 sprites, 3 text
     };
+    static constexpr u16 kBlack = 0xffff;  // a pen drawn black (where hidden layers leave nothing)
     // Draws screen line `y` (16..239) as palette indexes into `line` (kWidth).
     void draw_line(const State &state, int y, u16 *line) const;
 
@@ -77,6 +79,8 @@ public:
     Cell cell(int layer, int col, int row) const override;
     void set_cell(int layer, int col, int row, const Cell &cell) override;
     std::vector<SpriteInfo> sprites() const override;
+    std::vector<std::string> layers() const override;
+    void set_hidden_layers(u32 mask) override { hidden_layers_ = mask; }
 
     static constexpr u32 kMainClock = 10'000'000;   // 20 MHz / 2
     static constexpr u32 kSoundClock = 3'579'545;   // 14.31818 MHz / 4: Z80, YM3812
@@ -85,6 +89,11 @@ public:
     static constexpr int kLinesPerFrame = 258;
     static constexpr int kVblankLine = 240;
     static constexpr u32 kCyclesPerLine = 650;
+
+
+protected:
+    bool has_state() const override { return true; }
+    void state(State &s) override;
 
 private:
     const romset::LoadedSet *set_;  // the ROMs, for decoding edited graphics again
@@ -126,6 +135,7 @@ private:
     Inputs in_{};
 
     std::vector<u16> pens_;  // the frame being drawn, as palette indexes
+    u32 hidden_layers_ = 0;  // the editor's: bit n hides layer n
     std::vector<u32> frame_;
 };
 

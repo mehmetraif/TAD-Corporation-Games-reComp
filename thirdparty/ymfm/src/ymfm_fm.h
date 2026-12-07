@@ -211,6 +211,9 @@ public:
 	uint8_t debug_ssg_inverted() const { return m_ssg_inverted; }
 	opdata_cache &debug_cache() { return m_cache; }
 
+	// TAD reComp: rebuild the cached register data after a restore
+	void refresh_cache() { m_regs.cache_operator_data(m_choffs, m_opoffs, m_cache); }
+
 private:
 	// start the attack phase
 	void start_attack(bool is_restart = false);

@@ -47,7 +47,7 @@ void Video::decode(std::span<const u8> gfx0, std::span<const u8> gfx1, std::span
     }
 }
 
-void Video::render(const std::array<u8, 0x2000> *vcu, bool flip, u32 *out) const {
+void Video::render(const std::array<u8, 0x2000> *vcu, bool flip, u32 hidden, u32 *out) const {
     for (int i = 0; i < kWidth * kHeight; ++i) out[i] = palette_[1023];
 
     for (int j = 0; j < 2; ++j) {
@@ -72,6 +72,7 @@ void Video::render(const std::array<u8, 0x2000> *vcu, bool flip, u32 *out) const
                 else
                     sx = obj[2] | ((attr & 0x40) << 2);
             }
+            if (hidden & (1u << (j * 2 + (height == 2 ? 1 : 0)))) continue;  // sx is kept for the next column
             const int sy = 256 - (height << 3) - obj[0];
             for (int xc = 0; xc < 2; ++xc) {
                 u32 goffs = gfx_offs;

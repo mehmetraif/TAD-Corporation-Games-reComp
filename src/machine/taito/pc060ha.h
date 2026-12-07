@@ -6,6 +6,7 @@
 // MAME's taitosnd.cpp (BSD-3-Clause, Philip Bennett); see NOTICE.
 #pragma once
 
+#include "common/state.h"
 #include "common/types.h"
 
 namespace tad::taito {
@@ -33,6 +34,17 @@ public:
     bool nmi_line() const { return nmi_enabled_ && (status_ & (kPort01Full | kPort23Full)); }
     // The slave's reset input, written by the master through mode 4.
     bool slave_reset() const { return slave_reset_; }
+
+    void state(State &s) {
+        s.tag(state_tag("060H"));
+        s(main_mode_);
+        s(sub_mode_);
+        s(status_);
+        s(nmi_enabled_);
+        s(slave_reset_);
+        s(to_slave_);
+        s(to_master_);
+    }
 
 private:
     static constexpr u8 kPort01Full = 0x01, kPort23Full = 0x02;              // master -> slave

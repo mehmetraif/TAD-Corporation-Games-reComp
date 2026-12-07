@@ -62,6 +62,7 @@ add_library(tadcore STATIC
   src/boards/toki/toki_video.cpp
   src/boards/toki/toki_sets.cpp
   src/boards/bloodbro/bloodbro.cpp
+  src/boards/bloodbro/bloodbro_game.cpp
   src/boards/bloodbro/bloodbro_video.cpp
   src/boards/bloodbro/bloodbro_sets.cpp
   src/boards/exzisus/exzisus.cpp
@@ -78,7 +79,7 @@ target_link_libraries(tadfrontend PUBLIC tadcore)
 target_compile_definitions(tadfrontend PUBLIC TADRECOMP_VERSION="${PROJECT_VERSION}")
 
 # --- editor model (no UI): tile edits, undo, patches ------------------------
-add_library(tadeditcore STATIC src/editor/document.cpp)
+add_library(tadeditcore STATIC src/editor/document.cpp src/editor/timeline.cpp)
 target_link_libraries(tadeditcore PUBLIC tadfrontend)
 
 # --- the 68000 recompiler: C++ from the program in a dump -------------------
@@ -248,6 +249,13 @@ if(TADRECOMP_TESTS)
   target_include_directories(romset_test PRIVATE tests)
   add_test(NAME romset COMMAND romset_test)
 
+  # What the editor reads of Blood Bros.' program and RAM (its scenes), on a
+  # program put together by the test.
+  add_executable(bloodbro_game_test tests/bloodbro_game_test.cpp)
+  target_link_libraries(bloodbro_game_test PRIVATE tadcore)
+  target_include_directories(bloodbro_game_test PRIVATE tests)
+  add_test(NAME bloodbro_game COMMAND bloodbro_game_test)
+
   # Each board's synthetic test, then the headless program on the synthetic
   # set's files (loading by name, the CLI, PNG and WAV output).
   foreach(board IN ITEMS cabal toki bloodbro exzisus)
@@ -276,6 +284,20 @@ if(TADRECOMP_TESTS)
   set_tests_properties(editor_demo_headless PROPERTIES FIXTURES_REQUIRED demo_set
                        PASS_REGULAR_EXPRESSION "last frame crc32 [0-9a-f]+")
 
+  # Save states on every board: saved, loaded into the same and a new game.
+  add_executable(state_test tests/state_test.cpp)
+  target_link_libraries(state_test PRIVATE tadfrontend)
+  add_test(NAME save_states COMMAND state_test ${CMAKE_CURRENT_BINARY_DIR}/synthetic)
+  set_tests_properties(save_states PROPERTIES FIXTURES_REQUIRED "cabal_set;toki_set;bloodbro_set;exzisus_set")
+
+  # The editor's timeline: going to frames by snapshots, edited inputs.
+  add_executable(timeline_test tests/timeline_test.cpp)
+  target_link_libraries(timeline_test PRIVATE tadeditcore)
+  foreach(board IN ITEMS cabal toki bloodbro exzisus)
+    add_test(NAME ${board}_timeline COMMAND timeline_test --roms ${CMAKE_CURRENT_BINARY_DIR}/synthetic/${board})
+    set_tests_properties(${board}_timeline PROPERTIES FIXTURES_REQUIRED ${board}_set)
+  endforeach()
+
   # The editor's model on those sets: tile edits, undo, patches, ROM files.
   add_executable(edit_test tests/edit_test.cpp)
   target_link_libraries(edit_test PRIVATE tadeditcore)
@@ -286,9 +308,10 @@ if(TADRECOMP_TESTS)
   if(TARGET tadedit AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_test(NAME editor_window COMMAND tadedit --roms ${CMAKE_CURRENT_BINARY_DIR}/synthetic/bloodbro
              --open 3:1:2x2 --ui-test --ui-frames 30 --ui-screenshot ${CMAKE_CURRENT_BINARY_DIR}/synthetic/tadedit.png)
-    # A stroke on the canvas paints, and Ctrl+Z takes it back.
+    # A stroke on the canvas paints, and Ctrl+Z takes it back; a click on the
+    # timeline's coin lane adds a press there.
     set_tests_properties(editor_window PROPERTIES FIXTURES_REQUIRED bloodbro_set
                          ENVIRONMENT "SDL_VIDEO_DRIVER=offscreen;SDL_AUDIO_DRIVER=dummy"
-                         PASS_REGULAR_EXPRESSION "painted [1-9][0-9]* pixels.*after Ctrl\\+Z, 0 pixels differ")
+                         PASS_REGULAR_EXPRESSION "painted [1-9][0-9]* pixels.*after Ctrl\\+Z, 0 pixels differ.*timeline: coin1 held at 3 for 8,")
   endif()
 endif()

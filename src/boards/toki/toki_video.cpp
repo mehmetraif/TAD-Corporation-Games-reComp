@@ -76,16 +76,21 @@ void Video::draw_line(const State &s, int y, u16 *line) const {
 
     const int bg_x = scroll_x(s.scroll, 0x05, 0x06), bg_y = scroll_x(s.scroll, 0x0d, 0x0e);
     const int fg_x = scroll_x(s.scroll, 0x15, 0x16), fg_y = scroll_x(s.scroll, 0x1d, 0x1e);
-    if (s.scroll[0x28] & 0x100) {
-        draw_layer(s.bg_vram, bg_, bg_count_, kBgColorBase, bg_x, bg_y, true);
-        draw_layer(s.fg_vram, fg_, fg_count_, kFgColorBase, fg_x, fg_y, false);
+    // The layer in front, and the one behind it (drawn opaque, or black
+    // where the editor hides it).
+    const bool bg_back = s.scroll[0x28] & 0x100;
+    const bool back_hidden = (s.hidden & (bg_back ? 1u : 2u)) != 0;
+    if (back_hidden) std::fill(line, line + kWidth, kBlack);
+    if (bg_back) {
+        if (!back_hidden) draw_layer(s.bg_vram, bg_, bg_count_, kBgColorBase, bg_x, bg_y, true);
+        if (!(s.hidden & 2)) draw_layer(s.fg_vram, fg_, fg_count_, kFgColorBase, fg_x, fg_y, false);
     } else {
-        draw_layer(s.fg_vram, fg_, fg_count_, kFgColorBase, fg_x, fg_y, true);
-        draw_layer(s.bg_vram, bg_, bg_count_, kBgColorBase, bg_x, bg_y, false);
+        if (!back_hidden) draw_layer(s.fg_vram, fg_, fg_count_, kFgColorBase, fg_x, fg_y, true);
+        if (!(s.hidden & 1)) draw_layer(s.bg_vram, bg_, bg_count_, kBgColorBase, bg_x, bg_y, false);
     }
 
     // Sprites: the list is drawn from its end, so the first entry is on top.
-    for (int offs = 0x400 - 4; offs >= 0; offs -= 4) {
+    for (int offs = 0x400 - 4; offs >= 0 && !(s.hidden & 4); offs -= 4) {
         const u16 *w = s.sprites + offs;
         if (w[2] == 0xf000 || w[0] == 0xffff) continue;
         int x = (w[2] + (w[0] & 0xf0)) & 0x1ff;
@@ -115,7 +120,7 @@ void Video::draw_line(const State &s, int y, u16 *line) const {
 
     // Text: not scrolled.
     const u16 *row = s.text_vram + (sy >> 3) * 32;
-    for (int x = 0; x < kWidth; ++x) {
+    for (int x = 0; x < kWidth && !(s.hidden & 8); ++x) {
         const int tx = flip ? 255 - x : x;
         const u16 tile = row[tx >> 3];
         const u32 code = (tile & 0xfffu) % char_count_;

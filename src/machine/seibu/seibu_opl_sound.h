@@ -53,6 +53,9 @@ public:
     const std::vector<s16> &audio() const { return audio_; }
     int sample_rate() const { return static_cast<int>(config_.z80_clock / sound::Ym3812::kClocksPerSample); }
 
+    // Its state: the Z80, the link, the chips, RAM, the ROM bank, timing.
+    void state(State &s);
+
 private:
     struct Bus final : z80::Bus {
         OplSound &s;

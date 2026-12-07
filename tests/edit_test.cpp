@@ -2,8 +2,9 @@
 // Checks the editor's model on the synthetic sets the board tests write
 // (argument: the folder holding cabal/, toki/, bloodbro/ and exzisus/):
 // every board's tile banks, tilemaps and sprites as the editor sees them,
-// tile edits with undo, patches saved, loaded and applied at start, ROM files
-// written back out (inverted ones too), and PNG pictures in and out.
+// tile edits with undo, program ROM bytes, patches saved, loaded and applied
+// at start, ROM files written back out (inverted ones too), and PNG pictures
+// in and out.
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -183,6 +184,37 @@ void bloodbro(const fs::path &roms, const fs::path &tmp) {
     }
 }
 
+// Program ROM bytes, as scene maps are written: one undo step a stroke,
+// in the patch and the ROM files.
+void program_bytes(const fs::path &roms) {
+    std::printf("bloodbro: program ROM bytes\n");
+    frontend::Session s;
+    if (!open(roms, s)) return check(false, "set opens");
+    Document doc(s);
+    const std::span<const u8> prog = doc.region("maincpu");
+    if (prog.size() < 0x100) return check(false, "the program ROM is there");
+    const u32 at = static_cast<u32>(prog.size()) - 0x40;
+    const std::vector<u8> before(prog.begin() + at, prog.begin() + at + 4);
+    const u8 a[2] = {static_cast<u8>(~before[0]), 0x12}, b[2] = {0x34, 0x56};
+    doc.begin_edit();
+    doc.write_bytes("maincpu", at, a);
+    doc.write_bytes("maincpu", at, b);  // the same cells again in the stroke
+    doc.write_bytes("maincpu", at + 2, a);
+    doc.end_edit();
+    check(prog[at] == 0x34 && prog[at + 1] == 0x56 && prog[at + 2] == a[0] && prog[at + 3] == 0x12,
+          "written into the program the game runs");
+    check(doc.take_bytes_changed() && !doc.take_bytes_changed(), "the change is told once");
+    const romset::Patch p = doc.patch();
+    check(p.regions.size() == 1 && p.regions[0].region == "maincpu", "the patch has the program ROM's bytes");
+    check(doc.rom_files().region("maincpu")[at] == 0x34, "so have the ROM files");
+    doc.undo();
+    check(std::equal(before.begin(), before.end(), prog.begin() + at) && doc.take_bytes_changed(),
+          "one undo takes the stroke back");
+    check(doc.patch().empty(), "all undone: the patch is empty");
+    doc.redo();
+    check(prog[at] == 0x34 && prog[at + 2] == a[0], "redo puts it again");
+}
+
 void exzisus(const fs::path &roms, const fs::path &tmp) {
     std::printf("exzisus: inverted tile ROMs\n");
     frontend::Session s;
@@ -240,6 +272,7 @@ int main(int argc, char **argv) {
     fs::create_directories(tmp);
     for (const char *b : {"cabal", "toki", "bloodbro", "exzisus"}) generic(b, sets / b);
     bloodbro(sets / "bloodbro", tmp);
+    program_bytes(sets / "bloodbro");
     exzisus(sets / "exzisus", tmp);
     png(tmp);
     std::printf("%s\n", failures ? "FAILED" : "all passed");

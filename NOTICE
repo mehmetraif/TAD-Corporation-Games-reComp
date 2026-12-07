@@ -9,7 +9,9 @@ Third-party code
 ----------------
 
 thirdparty/ymfm: ymfm, Copyright (c) 2021 Aaron Giles, BSD-3-Clause
-  (thirdparty/ymfm/LICENSE). Used for the YM2151 and YM3812.
+  (thirdparty/ymfm/LICENSE). Used for the YM2151 and YM3812. Changed here:
+  fm_engine_base::save_restore also keeps the channel bookkeeping, so that a
+  restored chip goes on exactly as the saved one (marked "TAD reComp").
 
 Dear ImGui, Copyright (c) 2014-2026 Omar Cornut, MIT license: the editor's
   user interface (tadedit). Fetched when building; not in this repository.
