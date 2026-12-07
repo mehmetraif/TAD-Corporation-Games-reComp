@@ -91,12 +91,6 @@ std::vector<SceneObject> objects_of(std::span<const u8> p, const Code &code, u32
     return out;
 }
 
-std::string hex(u32 v) {
-    char buf[16];
-    std::snprintf(buf, sizeof buf, "%05x", v);
-    return buf;
-}
-
 // The first step of a scene's enemy script: its setup routine calls one
 // that sets it (move.l #script, $859e4: 23fc xxxx xxxx 0008 59e4).
 u32 script_of(std::span<const u8> p, u32 setup, u32 end) {
@@ -163,7 +157,7 @@ std::vector<SpawnStep> steps_of(std::span<const u8> p, const Code &code, u32 scr
             } else if (op < 0xf1) {
                 st.kind = SpawnStep::Kind::Goto;
                 st.target = long_at(p, a + 2);
-                st.text = "go to " + hex(st.target);
+                st.text = "go to";
                 work.push_back(st.target);
                 on = false;
             } else if (op == 0xf1) {
@@ -177,9 +171,10 @@ std::vector<SpawnStep> steps_of(std::span<const u8> p, const Code &code, u32 scr
                 const u32 object = long_at(p, a + 2);
                 if (op == 0xf2 || op == 0xf3) {
                     st.target = long_at(p, a + 6);
+                    st.object = object - 1;  // its flags, at +1
                     size = 10;
-                    std::snprintf(buf, sizeof buf, op == 0xf2 ? "if object %05x is broken" : "if object %05x's bit 1 is clear",
-                                  object - 1);
+                    std::snprintf(buf, sizeof buf, op == 0xf2 ? "if object %05x broke" : "if object %05x's bit 1 is clear",
+                                  st.object);
                 } else {
                     st.target = object;
                     switch (op) {
@@ -191,7 +186,7 @@ std::vector<SpawnStep> steps_of(std::span<const u8> p, const Code &code, u32 scr
                     default: std::snprintf(buf, sizeof buf, "if RAM 8004f & %02x", n); break;
                     }
                 }
-                st.text = std::string(buf) + ", go to " + hex(st.target);
+                st.text = std::string(buf) + ", go to";
                 work.push_back(st.target);
             }
             steps[a] = st;
@@ -307,6 +302,16 @@ std::vector<SceneInfo> find_scenes(std::span<const u8> p) {
         if (code.object_a && code.object_b) s.objects = objects_of(p, code, s.setup, static_cast<u32>(end));
         s.script = script_of(p, s.setup, static_cast<u32>(end));
         if (s.script) s.steps = steps_of(p, code, s.script);
+        // An object a step looks at, by its record (as the scene's objects
+        // are shown) rather than its RAM slot.
+        for (SpawnStep &st : s.steps)
+            for (const SceneObject &o : s.objects)
+                if (st.object && o.slot == st.object) {
+                    char ram[16], record[16];
+                    std::snprintf(ram, sizeof ram, "%05x", st.object);
+                    std::snprintf(record, sizeof record, "%05x", o.record);
+                    if (const size_t at = st.text.find(ram); at != std::string::npos) st.text.replace(at, 5, record);
+                }
         out.push_back(std::move(s));
     }
     return out;
@@ -443,7 +448,7 @@ SlotField enemy_field(int offset) {
     case 0x13: return {"animation step", 0, S::Number, "From 0, as its animation runs; it shoots at some steps."};
     case 0x14: return {"animation (where in the ROM)", 4, S::Hex, "Its next frame number is read from there."};
     case 0x18: return {"x", 4, S::Fixed, "In pixels, with a fraction."};
-    case 0x1c: return {"y", 4, S::Fixed, "In pixels, with a fraction."};
+    case 0x1c: return {"y", 4, S::Fixed, "In pixels, with a fraction. On the picture (as the Enemies tab has it) it's 16 less."};
     case 0x24: return {"x speed", 4, S::Fixed, "Pixels a frame. Some moves add more with the difficulty."};
     case 0x28: return {"y speed", 4, S::Fixed, "Pixels a frame."};
     case 0x30: return {"move", 0, S::Hex, "The command of its moves it's running (10 and up last; below 10 they're done at once)."};

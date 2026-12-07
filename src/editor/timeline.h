@@ -12,6 +12,7 @@
 #pragma once
 
 #include <filesystem>
+#include <limits>
 #include <map>
 #include <string>
 #include <vector>
@@ -90,8 +91,14 @@ public:
     void invalidate() { invalidate_from(0); }
     // The game changes from frame f on (its program ROM was edited): the
     // frames after f run again when gone to. What they did (the sections)
-    // stays shown until then, and the picture stays as it is.
+    // stays shown until then (from old_from() on), and the picture stays as
+    // it is: seek(current()) runs it again.
     void changed_from(int f);
+    // A frame already run is out of date (its inputs or the game changed).
+    bool stale() const { return stale_; }
+    // What the frames from here on did is from before the game changed
+    // (INT_MAX: none is).
+    int old_from() const { return old_from_; }
     // Runs the frame on screen again, for a picture drawn differently (the
     // editor hid a layer).
     void redraw() {
@@ -155,6 +162,7 @@ private:
     int current_ = 0;
     bool states_ = false;  // the game has save states
     bool stale_ = false;   // the inputs of a frame already run changed
+    int old_from_ = std::numeric_limits<int>::max();
 };
 
 }  // namespace tad::editor

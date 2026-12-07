@@ -67,6 +67,8 @@ void Timeline::run(const Inputs &in) {
     if (states_ && current_ % kInterval == 0 && !snapshots_.count(current_)) game_.save_state(snapshots_[current_]);
     if (is_keyframe(f) && !thumbnails_.count(f)) picture(game_, thumbnails_[f]);
     note_state(f);
+    if (f == old_from_)
+        old_from_ = f + 1 < static_cast<int>(frame_states_.size()) ? f + 1 : std::numeric_limits<int>::max();
 }
 
 void Timeline::note_state(int f) {
@@ -149,6 +151,7 @@ void Timeline::invalidate_from(int f) {
     if (frame_states_.size() > static_cast<size_t>(std::max(f, 0))) frame_states_.resize(static_cast<size_t>(std::max(f, 0)));
     section_pictures_.erase(section_pictures_.lower_bound(std::max(f - kSectionPicture, 0)), section_pictures_.end());
     if (current_ > f) stale_ = true;
+    if (old_from_ >= static_cast<int>(frame_states_.size())) old_from_ = std::numeric_limits<int>::max();
 }
 
 void Timeline::changed_from(int f) {
@@ -157,6 +160,7 @@ void Timeline::changed_from(int f) {
     thumbnails_.erase(thumbnails_.lower_bound(std::max(f - 1, 0)), thumbnails_.end());
     section_pictures_.erase(section_pictures_.lower_bound(std::max(f - kSectionPicture, 0)), section_pictures_.end());
     if (current_ > f) stale_ = true;
+    if (f < static_cast<int>(frame_states_.size())) old_from_ = std::min(old_from_, f);
 }
 
 void Timeline::cut(int f) {

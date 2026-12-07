@@ -17,7 +17,9 @@ EPROMs for your board.
 ```
 
 It takes the programs' options (`--roms`, `--game`, `--patch`, `--saves`...).
-With `--saves DIR` it remembers its window layout there. `--open B:CODE[:WxH[c]]`
+The windows dock into the editor's: drag a window's tab to another place,
+or out to float it; *Windows > Reset layout* puts them back. With
+`--saves DIR` it remembers the layout there. `--open B:CODE[:WxH[c]]`
 opens tiles at the start: the bank's number in the Tiles list, the first
 tile's code in hex, the block's size, and `c` if its tiles go down columns.
 `--timeline FILE` loads a timeline, and `--at N` stops it at frame N.
@@ -40,7 +42,7 @@ as in its screenshots:
 | `wheel DY [X Y]` | scroll, at X Y |
 | `screenshot FILE` | the window as a PNG, once the frame is drawn |
 | `windows FILE` | each window's name, position and size, as text |
-| `place NAME X Y [W H]` | move (and size) a window, and bring it to the front |
+| `place NAME X Y [W H]` | take a window out of the dock, move (and size) it, and bring it to the front |
 | `echo WORDS` | print |
 | `quit` | stop before the end |
 
@@ -65,7 +67,14 @@ games' own graphics. `scripts/editor-screenshots.sh` takes them again.
 | Timeline | The game since reset, frame by frame, with a lane for each control. See below. |
 | Scenes | Blood Bros. only: the game's scenes, where new games begin, and each scene's enemy script and objects. See below. |
 
-Ctrl+Z / Ctrl+Y undo and redo; Ctrl+S saves the patch.
+Ctrl+Z / Ctrl+Y undo and redo; Ctrl+S saves the patch. Quitting with edits
+not saved asks first.
+
+A number of the program ROM (in the Scenes and Enemy windows): drag it to
+change it, or click it and type. Each drag, or what you type, is one undo
+step. One that isn't as the dump has it is tinted: its tooltip says what
+the dump has, and a right-click puts that back. While the game is paused,
+an edit runs the frame on screen again.
 
 ![tadedit with the foreground tiles: a 6x2 block, a stone platform, open in the editor](images/tadedit-tiles.png)
 
@@ -102,11 +111,13 @@ show them (hover over the frame number to see how many there are).
   or shorter. Right-click a press to take it away. The game runs again
   from the change.
 - **Record from here** throws away the inputs after now: play on and
-  you're recording.
+  you're recording. It asks first: the timeline's edits have no undo yet.
 - **Save** and **Load** write and read the inputs as a `.tadtimeline` text
   file: `length N`, then lines like `press p1_b1 120 6` (a lane, the first
   frame, and how many frames it's held).
 
+After an edit of the program ROM, what the phase lane shows past the frame
+on screen is from before the edit (hatched) until the game runs there again.
 Ctrl and the mouse wheel zoom the timeline. The save states take about
 70 KB each, so an hour of play holds about 250 MB.
 
@@ -135,8 +146,11 @@ back by conditions (an object broken, how many enemies are left, one or
 two players...). The *Enemies* tab lists every step it can get to; the
 one the game runs next is green. A spawn has the enemy's type (it can
 become another type the game moves with the same code), the frames until
-the next step (the game takes fewer with two players, or few enemies left
-after 1-2), and X and Y, where it comes in on the picture. Those are the
+the next step (*Then wait*: the game takes fewer with two players, or few
+enemies left after 1-2; to make an enemy come sooner, lower the wait of the
+step before it), and X and Y, where it comes in on the picture. A
+condition names the object it looks at by its record, as the *Objects* tab
+does; click where it goes to see that step. Those are the
 first of the moves it starts with, which a few spawns can share (*x2*):
 they all move.
 

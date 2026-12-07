@@ -119,7 +119,8 @@ struct SpawnStep {
     u32 moves = 0;       // the enemy's moves, in the program ROM
     int shared = 1;      // spawns of the scene that start with these moves
     std::vector<int> alike;
-    u32 target = 0;      // Goto, If: the step it goes to
+    u32 target = 0;      // Goto, If: the step it goes to (`text` ends "go to")
+    u32 object = 0;      // If: the work RAM slot of the object it looks at
 };
 
 // A scene of the game (one screen of a stage), as its program ROM defines

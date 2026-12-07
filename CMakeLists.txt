@@ -161,13 +161,13 @@ if(TADRECOMP_FRONTEND)
     list(APPEND TADRECOMP_PROGRAMS ${set_name})
   endforeach()
 
-  # The editor: Dear ImGui (MIT) over SDL3's renderer, fetched at a fixed
+  # The editor: Dear ImGui (MIT, its docking branch) over SDL3's renderer, fetched at a fixed
   # tag. Offline, point FETCHCONTENT_SOURCE_DIR_IMGUI at a copy of it.
   if(TADRECOMP_EDITOR)
     include(FetchContent)
     FetchContent_Declare(imgui
       GIT_REPOSITORY https://github.com/ocornut/imgui.git
-      GIT_TAG v1.93.1
+      GIT_TAG v1.93.1-docking
       GIT_SHALLOW TRUE)
     FetchContent_MakeAvailable(imgui)
     add_library(tadimgui STATIC
