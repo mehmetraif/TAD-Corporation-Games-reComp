@@ -63,6 +63,7 @@ struct FrameState {
     u8 enemies_left = 0xff, enemies = 0xff;  // ff: none
     s8 scene = -1;
     u32 script = 0;  // GameState::script
+    bool fading = false;  // GameState::fading
 };
 
 class Timeline {
@@ -141,8 +142,15 @@ public:
     static constexpr int kThumbW = 64, kThumbH = 56;
     const std::vector<u32> *thumbnail(int f) const;
 
-    // A text file of the presses ("press p1_b1 120 6" and "length N"), and
-    // the scene new games begin at ("start-scene N", Inspect::set_start_scene).
+    // Player 1 can't be hit, every frame: as just after it comes back
+    // (Inspect::play_aids()'s shield), it blinks and nothing hits it, so a
+    // scene can be played through. The game changes: the frames run again.
+    void set_shield(bool on);
+    bool shield() const { return shield_; }
+
+    // A text file of the presses ("press p1_b1 120 6" and "length N"), the
+    // scene new games begin at ("start-scene N", Inspect::set_start_scene),
+    // and "shield" when player 1 can't be hit (set_shield()).
     bool save(const std::filesystem::path &path, std::string &error) const;
     bool load(const std::filesystem::path &path, std::string &error);
 
@@ -166,6 +174,7 @@ private:
     int current_ = 0;
     bool states_ = false;  // the game has save states
     bool stale_ = false;   // the inputs of a frame already run changed
+    bool shield_ = false;  // set_shield()
     int old_from_ = std::numeric_limits<int>::max();
 };
 

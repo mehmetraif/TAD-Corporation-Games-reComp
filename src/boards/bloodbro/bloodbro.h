@@ -92,6 +92,8 @@ public:
     const std::vector<SceneInfo> &scenes() const override { return scenes_; }
     void set_start_scene(int scene) override { start_scene_ = scene; }
     int start_scene() const override { return start_scene_; }
+    bool edit_script(int scene, const ScriptEdit &edit, u32 free_from, ScriptWrites &out,
+                     std::string &error) const override;
     void trace_writes(u32 from, u32 to, WriteTrace fn) override;
     std::vector<SlotTable> slot_tables() const override;
     SlotField slot_field(int table, int offset) const override;

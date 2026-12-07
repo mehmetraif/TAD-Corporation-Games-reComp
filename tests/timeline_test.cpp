@@ -136,6 +136,10 @@ int main(int argc, char **argv) {
     u.seek(frames);
     t.seek(frames);
     expect(picture(check) == picture(game), "the loaded timeline plays the same");
+    expect(!u.shield(), "player 1 can be hit, as saved");
+    t.set_shield(true);
+    expect(t.save(file, error) && u.load(file, error) && u.shield(), "can't be hit: saved and loaded");
+    t.set_shield(false);
     std::filesystem::remove(file);
 
     // Cut: the inputs after it go, the game goes on from there.

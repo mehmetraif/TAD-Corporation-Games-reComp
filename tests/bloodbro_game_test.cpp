@@ -493,6 +493,67 @@ int main() {
     check(bloodbro::find_sound_calls(snd.bytes).routine == 0 && bloodbro::find_sound_calls(snd.bytes).calls.empty(),
           "no such routine: no calls");
 
+    // Hiding and copying spawns: the script is written again in the free
+    // space (0xff) after the program, and its setter pointed at it.
+    {
+        using K = SpawnStep::Kind;
+        constexpr u32 kFree = 0x4000;
+        std::vector<u8> rom = program().bytes;
+        rom.resize(0x5000, 0xff);
+        const auto apply = [&](const ScriptEdit &e, ScriptWrites &out) {
+            std::string error;
+            if (!bloodbro::edit_script(rom, 0, e, kFree, out, error)) {
+                std::printf("edit_script: %s\n", error.c_str());
+                return std::vector<SpawnStep>{};
+            }
+            for (const ScriptWrites::Write &w : out.writes) std::copy(w.bytes.begin(), w.bytes.end(), rom.begin() + w.address);
+            return bloodbro::find_scenes(rom)[0].steps;
+        };
+        const auto used = [&] {
+            return std::count_if(rom.begin() + kFree, rom.end(), [](u8 b) { return b != 0xff; });
+        };
+        ScriptWrites out;
+        // Hide the enemy 11 and copy it; the old script stays where it is.
+        std::vector<SpawnStep> st = apply({{kScript}, {}, {kScript}}, out);
+        const u32 script = bloodbro::find_scenes(rom)[0].script;
+        check(script >= kFree + 16 && st.size() == 8 && st[0].at == script, "the script moved to the free space, whole");
+        check(std::all_of(out.writes.begin(), out.writes.end(),
+                          [&](const ScriptWrites::Write &w) { return w.address >= kFree || (w.address >= 0xb02 && w.address + w.bytes.size() <= 0xb06); }),
+              "the old script is kept; only its setter's long changed");
+        if (st.size() == 8) {
+            check(st[0].kind == K::Spawn && st[0].hidden && st[0].type.value == 0x11 && st[0].wait.value == 0 &&
+                      !st[0].wait && st[0].moves == kMoves,
+                  "the enemy 11 hidden, its wait gone to its copy");
+            check(st[1].kind == K::Spawn && !st[1].hidden && st[1].type.value == 0x11 && st[1].wait.value == 20 &&
+                      st[1].moves >= kFree && st[1].x.value == 264 + 16 && st[1].y.value == 65 && st[1].shared == 1,
+                  "the copy: the wait, and moves of its own a little to the right");
+            check(rom[st[1].moves + 12] == 0x08 && rom[st[1].moves + 14] == 0 && rom[st[1].moves + 17] == 0x0c,
+                  "its moves go on with the enemy's after their first");
+            check(st[2].kind == K::If && st[2].target == st[6].at && st[6].kind == K::If && st[6].target == st[0].at &&
+                      st[5].kind == K::Goto && st[5].target == st[0].at && st[7].kind == K::End,
+                  "each step points where the one it went to went");
+            check(st[3].kind == K::Wait && st[3].wait.value == 60 && st[4].type.value == 0x15, "the rest as it was");
+            check(out.copies == std::vector<u32>{st[1].at} &&
+                      std::count(out.moved.begin(), out.moved.end(), std::pair<u32, u32>{kScript, script}) == 1,
+                  "where the steps went, and the copy");
+        }
+        // Show it again: the script moves again, its old place free.
+        const long before = used();
+        st = apply({{}, {st.size() == 8 ? st[0].at : 0}, {}}, out);
+        check(st.size() == 8 && !st[0].hidden && st[0].wait.value == 0 && st[0].kind == K::Spawn &&
+                  st[0].at == bloodbro::find_scenes(rom)[0].script,
+              "shown again, as a spawn that waits none");
+        check(used() == before - 6, "the script's old place is free again (6 bytes of the hiding gone)");
+        // A spawn that waits, hidden: the wait stays a step, and changes in place.
+        st = apply({{st.size() == 8 ? st[1].at : 0}, {}, {}}, out);
+        check(st.size() == 8 && st[1].hidden && st[1].wait.value == 20 && st[1].wait.address == st[1].at + 1 &&
+                  rom[st[1].at] == 0xf1 && st[2].at == st[1].at + 14,
+              "hidden with its wait: a wait step, the jump, the spawn");
+        std::string error;
+        check(!bloodbro::edit_script(rom, 0, {}, static_cast<u32>(rom.size()), out, error) && !error.empty(),
+              "no free space: nothing written, and why");
+    }
+
     r.byte(ram::kSceneId, 0x55);
     check(bloodbro::game_state(r.view(), scenes).section == "ending", "the ending");
     check(bloodbro::game_state(r.view(), {}).section.empty(), "no scenes known: nothing told");

@@ -114,6 +114,26 @@ u32 script_of(std::span<const u8> p, u32 setup, u32 end) {
     return 0;
 }
 
+// A spawn the editor hid (edit_script()) is the wait the spawn had, a jump
+// over it, then the spawn as it was:
+//   f1 w  80 48 (a + 14).l  t w m.l      (a wait of w > 0 frames)
+//         80 48 (a + 12).l  t 0 m.l      (none)
+// The jump's second byte, which the game skips, marks it: the game's own
+// jumps are f0 ff.
+constexpr u8 kHideJump = 0x80, kHideMark = 0x48;
+
+// Where a hidden spawn's spawn is, and the step's size; 0 if the step at
+// `a` isn't one.
+std::pair<u32, u32> hidden_spawn(std::span<const u8> p, u32 a) {
+    if (a + 14 <= p.size() && p[a] == 0xf1 && p[a + 2] == kHideJump && p[a + 3] == kHideMark &&
+        long_at(p, a + 4) == a + 14 && p[a + 8] > 0 && p[a + 8] < 0x80)
+        return {a + 8, 14};
+    if (a + 12 <= p.size() && p[a] == kHideJump && p[a + 1] == kHideMark && long_at(p, a + 2) == a + 12 &&
+        p[a + 6] > 0 && p[a + 6] < 0x80)
+        return {a + 6, 12};
+    return {0, 0};
+}
+
 // A scene's enemy script, every step it can get to. A step is a byte and
 // what follows it:
 //   00                 stop
@@ -142,7 +162,27 @@ std::vector<SpawnStep> steps_of(std::span<const u8> p, const Code &code, u32 scr
             u32 size = 6;
             bool on = true;
             char buf[96];
-            if (op == 0) {
+            if (const auto [spawn, hidden_size] = hidden_spawn(p, a); spawn) {
+                st.kind = SpawnStep::Kind::Spawn;
+                st.hidden = true;
+                st.type = rom_byte(p, spawn);
+                // Its wait is the wait step's (none: 0, which can't change
+                // in place).
+                if (op == 0xf1) st.wait = rom_byte(p, a + 1);
+                else st.wait.value = 0;
+                st.moves = long_at(p, spawn + 2);
+                st.screen_dy = kScreenDy;
+                if (st.moves + 12 <= p.size() && p[st.moves] == 1) {
+                    st.x = rom_word(p, st.moves + 4);
+                    st.y = rom_word(p, st.moves + 8);
+                }
+                const u32 routine = long_at(p, code.handlers + 4u * p[spawn]);
+                for (int t = 1; t < 0x50 && code.handlers; ++t)
+                    if (long_at(p, code.handlers + 4u * t) == routine) st.alike.push_back(t);
+                std::snprintf(buf, sizeof buf, "enemy %02x, hidden, then %d frames", p[spawn], st.wait.value);
+                st.text = buf;
+                size = hidden_size;
+            } else if (op == 0) {
                 st.kind = SpawnStep::Kind::End;
                 st.text = "stop";
                 on = false;
@@ -444,11 +484,182 @@ std::vector<SceneInfo> find_scenes(std::span<const u8> p) {
     return out;
 }
 
+// The script is written again, whole, in the order its steps are in now,
+// each step pointed at where those it goes to went. A hidden spawn is as
+// hidden_spawn() says. A copy comes right after its spawn, which then waits
+// none (the copy waits what it did, so the steps after come as they did),
+// with moves of its own: the spawn's first move (01: where it comes in),
+// kCopyDx to the right, then a jump (08) on to the spawn's moves after it.
+bool edit_script(std::span<const u8> p, int scene, const ScriptEdit &edit, u32 free_from, ScriptWrites &out,
+                 std::string &error) {
+    constexpr int kCopyDx = 16;
+    constexpr size_t kMargin = 16;  // 0xff bytes kept round what's written
+    using K = SpawnStep::Kind;
+    out = {};
+    const std::vector<SceneInfo> scenes = find_scenes(p);
+    if (scene < 0 || scene >= static_cast<int>(scenes.size())) {
+        error = "There's no such scene.";
+        return false;
+    }
+    const SceneInfo &sc = scenes[static_cast<size_t>(scene)];
+    const std::vector<SpawnStep> &steps = sc.steps;  // in address order
+    if (!sc.script || steps.empty()) {
+        error = "The scene's enemy script wasn't found.";
+        return false;
+    }
+    const auto has = [](const std::vector<u32> &v, u32 a) { return std::find(v.begin(), v.end(), a) != v.end(); };
+
+    // Each step's size. One that goes on to the next has to have it right
+    // after, as they'll be written one after the other.
+    std::vector<u32> size(steps.size());
+    for (size_t i = 0; i < steps.size(); ++i) {
+        const SpawnStep &st = steps[i];
+        const u8 op = p[st.at];
+        size[i] = st.hidden                                  ? hidden_spawn(p, st.at).second
+                  : st.kind == K::Wait || st.kind == K::End ? 2
+                  : st.kind == K::If && op <= 0xf3          ? 10
+                                                            : 6;
+        const bool on = st.kind == K::Spawn || st.kind == K::Wait || st.kind == K::If;
+        const bool last = i + 1 == steps.size();
+        if ((!last && steps[i + 1].at < st.at + size[i]) || (on && (last || steps[i + 1].at != st.at + size[i]))) {
+            error = "The scene's enemy script has steps in each other: it can't be moved.";
+            return false;
+        }
+    }
+
+    std::vector<u8> code;        // the script as it'll be, from where it goes
+    std::map<u32, size_t> to;    // a step's address now -> where it'll be in `code`
+    std::vector<std::pair<size_t, u32>> links;    // a long in `code` that points at a step (its address now)
+    std::vector<std::pair<size_t, size_t>> owns;  // ... at a place in `code`
+    std::vector<std::pair<size_t, size_t>> own_moves;  // ... at copy_moves[i]
+    std::vector<std::vector<u8>> copy_moves;
+    std::vector<size_t> copies;
+    const auto put8 = [&](u8 b) { code.push_back(b); };
+    const auto put32 = [&](u32 v) {
+        for (int sh = 24; sh >= 0; sh -= 8) code.push_back(static_cast<u8>(v >> sh));
+    };
+    // A spawn; where its moves' long is.
+    const auto spawn = [&](u8 type, u8 wait, u32 moves, bool hidden) {
+        if (hidden) {
+            if (wait) {
+                put8(0xf1);
+                put8(wait);
+            }
+            const size_t jump = code.size();
+            put8(kHideJump);
+            put8(kHideMark);
+            owns.push_back({code.size(), jump + 12});
+            put32(0);
+        }
+        put8(type);
+        put8(wait);
+        const size_t m = code.size();
+        put32(moves);
+        return m;
+    };
+    for (size_t i = 0; i < steps.size(); ++i) {
+        const SpawnStep &st = steps[i];
+        to[st.at] = code.size();
+        if (st.kind != K::Spawn) {
+            code.insert(code.end(), p.begin() + st.at, p.begin() + st.at + size[i]);
+            if (st.kind == K::End) code[code.size() - 1] = 0;
+            if (st.kind == K::Goto || st.kind == K::If) links.push_back({code.size() - 4, st.target});
+            continue;
+        }
+        const u8 type = p[st.hidden ? hidden_spawn(p, st.at).first : st.at];
+        const u8 wait = static_cast<u8>(st.wait.value);
+        const bool hidden = (st.hidden || has(edit.hide, st.at)) && !has(edit.show, st.at);
+        const bool copy = has(edit.copy, st.at);
+        spawn(type, copy ? 0 : wait, st.moves, hidden);
+        if (!copy) continue;
+        copies.push_back(code.size());
+        const size_t m = spawn(type, wait, st.moves, false);
+        if (st.x && st.moves + 12 <= p.size()) {
+            std::vector<u8> mv(p.begin() + st.moves, p.begin() + st.moves + 12);
+            const u16 x = static_cast<u16>(word_at(p, st.moves + 4) + kCopyDx);
+            mv[4] = static_cast<u8>(x >> 8);
+            mv[5] = static_cast<u8>(x);
+            const u32 rest = st.moves + 12;
+            for (const u8 b : {u8{0x08}, u8{0}, static_cast<u8>(rest >> 24), static_cast<u8>(rest >> 16),
+                               static_cast<u8>(rest >> 8), static_cast<u8>(rest)})
+                mv.push_back(b);
+            own_moves.push_back({m, copy_moves.size()});
+            copy_moves.push_back(std::move(mv));
+        }
+    }
+
+    std::vector<u8> rom(p.begin(), p.end());
+    // Where the editor put the script before: free again.
+    if (std::all_of(steps.begin(), steps.end(), [&](const SpawnStep &st) { return st.at >= free_from; }))
+        for (size_t i = 0; i < steps.size(); ++i)
+            std::fill(rom.begin() + steps[i].at, rom.begin() + steps[i].at + size[i], u8{0xff});
+    // The first even place from free_from with n bytes of 0xff and the
+    // margin round them.
+    const auto place = [&](size_t n) -> std::optional<u32> {
+        size_t run = 0;
+        for (size_t a = free_from; a < rom.size(); ++a) {
+            run = rom[a] == 0xff ? run + 1 : 0;
+            if (run < n + 2 * kMargin + 1) continue;
+            size_t at = a + 1 - run + kMargin;
+            at += at & 1;
+            if (at + n + kMargin <= a + 1) return static_cast<u32>(at);
+        }
+        return std::nullopt;
+    };
+    const auto set32 = [](std::vector<u8> &v, size_t at, u32 value) {
+        for (int i = 0; i < 4; ++i) v[at + i] = static_cast<u8>(value >> (24 - 8 * i));
+    };
+    for (auto &[at, i] : own_moves) {
+        const std::optional<u32> m = place(copy_moves[i].size());
+        if (!m) {
+            error = "The program ROM has no room left for it.";
+            return false;
+        }
+        std::copy(copy_moves[i].begin(), copy_moves[i].end(), rom.begin() + *m);
+        set32(code, at, *m);
+    }
+    const std::optional<u32> base = place(code.size());
+    if (!free_from || !base) {
+        error = "The program ROM has no room left for it.";
+        return false;
+    }
+    for (const auto &[at, step] : links)
+        if (const auto it = to.find(step); it != to.end()) set32(code, at, *base + static_cast<u32>(it->second));
+    for (const auto &[at, place_in_code] : owns) set32(code, at, *base + static_cast<u32>(place_in_code));
+    std::copy(code.begin(), code.end(), rom.begin() + *base);
+    // What sets the script (move.l #step, $859e4) of a step that moved.
+    for (size_t a = 0; a + 10 <= rom.size(); a += 2) {
+        if (word_at(rom, a) != 0x23fc || long_at(rom, a + 6) != ram::kScript) continue;
+        if (const auto it = to.find(long_at(rom, a + 2)); it != to.end())
+            set32(rom, a + 2, *base + static_cast<u32>(it->second));
+    }
+
+    for (const auto &[at, place_in_code] : to) out.moved.push_back({at, *base + static_cast<u32>(place_in_code)});
+    for (const size_t c : copies) out.copies.push_back(*base + static_cast<u32>(c));
+    // The bytes that change, a run at a time.
+    for (size_t a = 0; a < rom.size();) {
+        if (rom[a] == p[a]) {
+            ++a;
+            continue;
+        }
+        size_t end = a + 1, same = 0;
+        while (end < rom.size() && same < 8) {
+            same = rom[end] == p[end] ? same + 1 : 0;
+            ++end;
+        }
+        end -= same;
+        out.writes.push_back({static_cast<u32>(a), std::vector<u8>(rom.begin() + a, rom.begin() + end)});
+        a = end;
+    }
+    return true;
+}
+
 GameState game_state(const RamView &ram, const std::vector<SceneInfo> &scenes) {
     GameState g;
     if (scenes.empty() || ram.words.empty()) return g;
     const u8 flags = ram.byte(ram::kGameFlags), id = ram.byte(ram::kSceneId);
     const int index = ram.byte(ram::kScene);
+    g.fading = ram.byte(ram::kFade) >= 1 && ram.byte(ram::kFade) <= 3;
     const bool in_scene = index < static_cast<int>(scenes.size()) && scenes[static_cast<size_t>(index)].name == scene_name(id);
     if (in_scene) {
         g.scene = index;

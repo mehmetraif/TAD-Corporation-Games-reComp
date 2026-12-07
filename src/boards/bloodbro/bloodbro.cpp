@@ -354,6 +354,11 @@ void Board::graphics_changed() {
 
 GameState Board::game_state() const { return bloodbro::game_state(work_ram(), scenes_); }
 
+bool Board::edit_script(int scene, const ScriptEdit &edit, u32 free_from, ScriptWrites &out,
+                        std::string &error) const {
+    return bloodbro::edit_script(main_rom_, scene, edit, free_from, out, error);
+}
+
 std::vector<LiveObject> Board::live_objects() const {
     return bloodbro::live_objects(work_ram(), scenes_, game_state().scene);
 }

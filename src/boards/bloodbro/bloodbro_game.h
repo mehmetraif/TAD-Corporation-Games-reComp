@@ -24,6 +24,7 @@ constexpr u32 kFirstScene = 0x85c24;    // a new game begins at the scene after 
 constexpr u32 kScene = 0x85c28;         // the scene, counted from 0
 constexpr u32 kSceneId = 0x85c29;       // the scene as stage and screen: 0x23 is 2-3; 0x55 the ending
 constexpr u32 kScript = 0x859e4;        // the step the enemy script is at (a long)
+constexpr u32 kFade = 0x86c5a;          // the palette's fade: 1-3 while it fades in or out (1158, 11c8)
 constexpr u32 kEnemySlots = 0x818a0;    // the enemies, kSlotSize bytes each
 constexpr int kEnemyCount = 27;
 constexpr u32 kSlotSize = 0x60;
@@ -35,6 +36,9 @@ constexpr int kScreenDy = -16;
 // The scenes of the program ROM (empty if it isn't one this knows).
 std::vector<SceneInfo> find_scenes(std::span<const u8> program);
 GameState game_state(const RamView &ram, const std::vector<SceneInfo> &scenes);
+// Inspect::edit_script() on `program`.
+bool edit_script(std::span<const u8> program, int scene, const ScriptEdit &edit, u32 free_from, ScriptWrites &out,
+                 std::string &error);
 // The enemies on screen, and the objects of the scene (`scene` in scenes).
 std::vector<LiveObject> live_objects(const RamView &ram, const std::vector<SceneInfo> &scenes, int scene);
 

@@ -61,8 +61,24 @@ bool Timeline::is_keyframe(int f) const {
     return f == 0 ? any(inputs_[0]) : !same_controls(inputs_[static_cast<size_t>(f)], inputs_[static_cast<size_t>(f - 1)]);
 }
 
+void Timeline::set_shield(bool on) {
+    if (on == shield_) return;
+    shield_ = on;
+    changed_from(0);
+}
+
 void Timeline::run(const Inputs &in) {
     game_.run_frame(in);
+    // Player 1 can't be hit: its shield's bits kept set, and its time kept
+    // up, while it's about (as frontend::Agent does).
+    if (Inspect *inspect = game_.inspect(); shield_ && inspect) {
+        const PlayAids aids = inspect->play_aids();
+        const RamView ram = inspect->work_ram();
+        if (const u8 flags = aids.shield ? ram.byte(aids.shield) : 0) {
+            if ((flags & aids.shield_bits) != aids.shield_bits) inspect->poke(aids.shield, static_cast<u8>(flags | aids.shield_bits));
+            if (aids.shield_time && ram.byte(aids.shield_time) < aids.shield_min) inspect->poke(aids.shield_time, aids.shield_min);
+        }
+    }
     const int f = current_++;
     if (states_ && current_ % kInterval == 0 && !snapshots_.count(current_)) game_.save_state(snapshots_[current_]);
     if (is_keyframe(f) && !thumbnails_.count(f)) picture(game_, thumbnails_[f]);
@@ -86,6 +102,7 @@ void Timeline::note_state(int f) {
     }
     s.scene = static_cast<s8>(std::clamp(g.scene, -1, 127));
     s.script = g.script;
+    s.fading = g.fading;
     if (static_cast<size_t>(f) >= frame_states_.size()) frame_states_.resize(static_cast<size_t>(f) + 1);
     frame_states_[static_cast<size_t>(f)] = s;
     // The section's picture, a little way into it.
@@ -260,6 +277,7 @@ bool Timeline::save(const std::filesystem::path &path, std::string &error) const
     out << "length " << length() << "\n";
     if (const Inspect *inspect = game_.inspect(); inspect && inspect->start_scene() > 0)
         out << "start-scene " << inspect->start_scene() << "\n";
+    if (shield_) out << "shield\n";
     for (int lane = 0; lane < static_cast<int>(kLanes.size()); ++lane)
         for (const Press &p : presses(lane))
             out << "press " << kLanes[static_cast<size_t>(lane)].name << " " << p.start << " " << p.length << "\n";
@@ -279,6 +297,7 @@ bool Timeline::load(const std::filesystem::path &path, std::string &error) {
     std::vector<Inputs> inputs;
     std::string line;
     int number = 0, start_scene = 0;
+    bool shield = false;
     while (std::getline(in, line)) {
         ++number;
         line = line.substr(0, line.find('#'));
@@ -290,6 +309,10 @@ bool Timeline::load(const std::filesystem::path &path, std::string &error) {
                 error = path.string() + ":" + std::to_string(number) + ": not a scene";
                 return false;
             }
+            continue;
+        }
+        if (word == "shield") {
+            shield = true;
             continue;
         }
         if (word == "length") {
@@ -314,6 +337,7 @@ bool Timeline::load(const std::filesystem::path &path, std::string &error) {
     }
     inputs_ = std::move(inputs);
     if (Inspect *inspect = game_.inspect()) inspect->set_start_scene(start_scene);
+    shield_ = shield;
     invalidate_from(0);
     seek(std::min(current_, length()));
     return true;

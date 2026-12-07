@@ -78,6 +78,7 @@ struct GameState {
     int enemies = -1;       // ... full
     u32 script = 0;         // the step the scene's enemy script is at (SpawnStep::at), 0: none
     bool playing = false;   // a game is on (not the attract mode)
+    bool fading = false;    // the palette is fading in or out
 };
 
 // Where the game keeps what a player of its own needs (frontend::Agent):
@@ -144,6 +145,9 @@ struct SpawnStep {
     std::vector<int> alike;
     u32 target = 0;      // Goto, If: the step it goes to (`text` ends "go to")
     u32 object = 0;      // If: the work RAM slot of the object it looks at
+    // Spawn: the editor hid it (Inspect::edit_script()): the game waits as
+    // it would after it, and sends nothing in.
+    bool hidden = false;
 };
 
 // What a scene's routine of each frame makes fall, read from its code: a
@@ -183,6 +187,25 @@ struct SceneInfo {
     std::vector<SpawnStep> steps;  // ... and every step it can get to, in address order
     u32 routine = 0;               // the routine it runs each frame
     std::vector<SceneFall> falls;  // ... and what that makes fall
+};
+
+// A change to a scene's enemy script that doesn't fit where it is
+// (Inspect::edit_script()): the spawns (SpawnStep::at) to hide, to show
+// again, and to copy (the copy comes in with it, a little to the right).
+struct ScriptEdit {
+    std::vector<u32> hide, show, copy;
+};
+
+// What Inspect::edit_script() writes to the program ROM (the region
+// "maincpu"), and where the script's steps went.
+struct ScriptWrites {
+    struct Write {
+        u32 address = 0;
+        std::vector<u8> bytes;
+    };
+    std::vector<Write> writes;
+    std::vector<std::pair<u32, u32>> moved;  // a step's address before, after
+    std::vector<u32> copies;                 // the copies' steps
 };
 
 // Something on screen that can hit or be hit, as the game has it in work RAM
@@ -381,6 +404,17 @@ public:
     // the game does). It changes the game: a timeline has to run again.
     virtual void set_start_scene(int scene) { (void)scene; }
     virtual int start_scene() const { return 0; }
+    // The writes to the program ROM that make scenes()[scene]'s enemy
+    // script as `edit` says: the board writes the script again, whole, into
+    // free space (0xff bytes from `free_from` on) and points the scene at
+    // it, so it runs on the PCB too. False, with why in `error`, when it
+    // can't.
+    virtual bool edit_script(int scene, const ScriptEdit &edit, u32 free_from, ScriptWrites &out,
+                             std::string &error) const {
+        (void)scene, (void)edit, (void)free_from, (void)out;
+        error = "This game's enemy scripts aren't known.";
+        return false;
+    }
     // What can hit or be hit on screen now.
     virtual std::vector<LiveObject> live_objects() const { return {}; }
     // The objects of scenes()[scene], one for each (empty: not known).

@@ -58,7 +58,7 @@ games' own graphics. `scripts/editor-screenshots.sh` takes them again.
 
 | Window | |
 |--------|--|
-| Game | The game, running, in a white frame with a dark margin a tenth of the picture wide around it, where marks and boxes off the picture show. Click it to give it the keyboard (the same keys as `tadrecomp`). With *Sprite boxes*, each sprite on screen is outlined. Click a sprite to open its tiles in the editor; Ctrl+click adds it to the sprite group (see PNG in and out). Right-click for a menu of everything under the mouse, front to back: the sprites behind the one on top and, on Blood Bros., the enemy or object there and the scene layout's objects and marks; pick one there. *Layers* hides layers of the picture; right-click one to see it alone. On Blood Bros., *Hit boxes* and *Scene layout* (see below). F5 (or P, while the game has the keys) pauses, F6 steps a frame, F3 goes back to reset. While the game has the keys, the arrows, Space and Alt are its controls only, and Ctrl+Z (Left Ctrl and Z both fire) doesn't undo. |
+| Game | The game, running, in a white frame with a dark margin a tenth of the picture wide around it, where marks and boxes off the picture show. Click it to give it the keyboard (the same keys as `tadrecomp`). With *Sprite boxes*, each sprite on screen is outlined. Click a sprite to open its tiles in the editor; Ctrl+click adds it to the sprite group (see PNG in and out). Right-click for a menu of everything under the mouse, front to back: the sprites behind the one on top and, on Blood Bros., the enemy or object there and the scene layout's objects and marks; pick one there. *Layers* hides layers of the picture; right-click one to see it alone. On Blood Bros., *Hit boxes* and *Scene layout* (see below), and *Can't be hit*: player 1 blinks as just after it comes back and nothing hits it, so a scene can be played through; the timeline keeps it (it saves it as `shield`) and runs again with it. F5 (or P, while the game has the keys) pauses, F6 steps a frame, F3 goes back to reset. While the game has the keys, the arrows, Space and Alt are its controls only, and Ctrl+Z (Left Ctrl and Z both fire) doesn't undo. |
 | Tiles | Every tile of a bank (text, background, foreground, sprites; each board has its own), in the colour you choose. Click a tile to open it. *W* and *H* open a block of several tiles as one picture. *Down columns* numbers the block's tiles down each column, as Blood Bros.' sprites do. *Sheet PNG out* and *in* take the whole bank as one picture. |
 | Editor | The open tiles as one picture. Pencil, fill and picker tools: the left button uses one pen and the right button the other; X swaps them. It also has flip, copy/paste and clear, and PNG out and in. |
 | Palette | The palette as the game has it at this moment. Click a colour of the bank you're on to draw in it. *Save* and *Load* write it out and read it back into the ROMs (see Colours). |
@@ -139,15 +139,15 @@ The **Scenes** window's first tab lists them: the enemy gauge, where the
 players can walk, the ROM addresses of the background and foreground maps
 (*kept*: the scene keeps the one before it), and the first frame each is
 played on the timeline (*go* goes there). Click a scene to see it on the
-game and in the other tabs: the game goes to it, a second after its enemy
-script begins (the first scene of a stage has the stage's card before),
+game and in the other tabs: the game goes to it once its colours are in
+(as its enemy script begins, the palette fades in from black for about
+three seconds; the first scene of a stage has the stage's card before),
 where the timeline plays it; where it doesn't, a new game that begins there
 is put on the timeline (a coin and start, as a player would) and runs on to
 it. That throws away what was played on the timeline, so it asks first,
 unless the timeline holds nothing but such a game. **Edit scene** (beside
-*New games begin at*) does that for the scene picked there, and stops the
-game paused on the scene's first lit frame of play, the frame its enemy
-script begins on once the picture has faded in. *New games begin at* makes the
+*New games begin at*) does that for the scene picked there, whether the
+timeline plays it or not, and stops the game paused there. *New games begin at* makes the
 game start at any scene, so you can get to *4-4* without playing there. It
 changes only where a game starts, not the ROMs, and the timeline saves it
 (`start-scene N`).
@@ -160,11 +160,27 @@ one the game runs next is green. A spawn has the enemy's type (it can
 become another type the game moves with the same code), the frames until
 the next step (*Then wait*: the game takes fewer with two players, or few
 enemies left after 1-2; to make an enemy come sooner, lower the wait of the
-step before it), and X and Y, where it comes in on the picture. A
-condition names the object it looks at by its record, as the *Objects* tab
-does; click where it goes to see that step. Those are the
-first of the moves it starts with, which a few spawns can share (*x2*):
-they all move.
+step before it), and X and Y, where it comes in on the picture: the first
+of the moves it starts with, which a few spawns can share (*x2*): they all
+move. A condition names the object it looks at by its record, as the
+*Objects* tab does; click where it goes to see that step. The arrows left
+of the steps go from each jump to where it goes, as a disassembler draws
+them: blue always, green when the condition holds; those of the step
+picked or under the mouse are brighter.
+
+Click a step to pick it, Ctrl+click to pick more, Shift+click to pick a run.
+*Hide* (or clearing a spawn's *Shown*) keeps the game waiting as it would
+after the enemy, but sends it in no more; *Show* sends it in again. *Copy*
+sends each enemy picked in twice: the copy comes in with it, a little to
+the right, with moves of its own, so its mark can be dragged elsewhere (the
+enemy's wait goes to the copy, so the steps after come as they did).
+Right-click a step for the same. None of that fits in the script where it
+is, so the editor writes the script again, whole, in the program ROM's free
+space (the 0xff bytes the dump ends with, from 60000 on Blood Bros.) and
+points the scene at it: it runs on the PCB too, and it's one undo step. A
+hidden spawn is a wait, then a jump over the spawn (`80 48`, a jump the
+game's own scripts don't use), then the spawn as it was. Hidden spawns'
+marks on the game are grey.
 
 **Objects.** What a scene's setup routine puts on screen as it begins: the
 things that can be shot to pieces (and a few that can't), each with its
