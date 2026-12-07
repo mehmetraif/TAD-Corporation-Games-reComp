@@ -3,9 +3,11 @@
 #include "cpu/m68k/m68k.h"
 
 #include <array>
+#include <vector>
 #include <utility>
 
 #include "cpu/m68k/m68k_alu.h"
+#include "cpu/m68k/m68k_native.h"
 
 namespace tad::m68k {
 
@@ -83,6 +85,14 @@ struct Operand {
     u8 reg;
     u32 value;  // address (Mem) or data (Imm)
 };
+
+// Coverage: a bit per word address.
+bool coverage_on = false;
+std::vector<u8> coverage_bits;
+void mark_covered(u32 pc) {
+    pc &= kAddressMask;
+    coverage_bits[pc >> 4] |= static_cast<u8>(1u << ((pc >> 1) & 7));
+}
 
 }  // namespace
 
@@ -287,6 +297,16 @@ struct Exec {
     void privilege_violation() {
         exception(8, instr_pc);
         cycles += 34;
+    }
+    // Takes an address error raised during an instruction; a second one
+    // while doing so halts the CPU.
+    void take(const AddressError &ae) {
+        ++cpu.address_errors_;
+        try {
+            address_error(ae);
+        } catch (const AddressError &) {
+            r.halted = true;  // double fault
+        }
     }
 };
 
@@ -1160,6 +1180,7 @@ int Cpu::step() {
         } else {
             const bool trace = r_.t;
             e.instr_pc = r_.pc;
+            if (coverage_on) mark_covered(r_.pc);
             const u16 op = e.fetch();
             e.ir = op;
             table()[op](e, op);
@@ -1171,21 +1192,134 @@ int Cpu::step() {
             }
         }
     } catch (const AddressError &ae) {
-        ++address_errors_;
-        try {
-            e.address_error(ae);
-        } catch (const AddressError &) {
-            r_.halted = true;  // double fault
-        }
+        e.take(ae);
     }
     total_cycles_ += static_cast<u64>(e.cycles);
     return e.cycles;
 }
 
 s64 Cpu::run(s64 cycles) {
-    s64 done = 0;
-    while (done < cycles) done += step();
-    return done;
+    const u64 start = total_cycles_;
+    if (cycles <= 0) return 0;
+    const u64 end = start + static_cast<u64>(cycles);
+    while (total_cycles_ < end) {
+        // Native code, where there is some for PC and the interpreter would
+        // run an instruction there (no interrupt to take, not stopped,
+        // halted or tracing). It returns at the next point where the
+        // interpreter would do anything else.
+        if (!native_.empty() && !r_.halted && !r_.stopped && !r_.t) {
+            const u32 pc = r_.pc;
+            const int level = irq_level_;
+            const bool irq = level > r_.ipl_mask || (level == 7 && last_irq_level_ != 7);
+            if (!irq && !(pc & 1) && (pc >> 1) < native_.size()) {
+                if (const NativeFn fn = native_[pc >> 1]) {
+                    last_irq_level_ = level;
+                    Native c{*this, r_, bus_, total_cycles_, end, irq_level_, level};
+                    const u64 before = total_cycles_;
+                    fn(c);
+                    if (total_cycles_ != before) continue;
+                }
+            }
+        }
+        step();
+    }
+    return static_cast<s64>(total_cycles_ - start);
+}
+
+void Cpu::attach(const Program *program) {
+    program_ = program;
+    native_.clear();
+    if (!program) return;
+    native_.assign(program->rom_size / 2, nullptr);
+    for (u32 i = 0; i < program->chunk_count; ++i) {
+        const NativeChunk &chunk = program->chunks[i];
+        for (u32 j = 0; j < chunk.count; ++j) {
+            const u32 pc = chunk.pcs[j];
+            if (!(pc & 1) && pc < program->rom_size) native_[pc >> 1] = chunk.fn;
+        }
+    }
+}
+
+// --- what generated code calls --------------------------------------------------
+
+void Native::step() { cpu.step(); }
+
+void Native::exception(u16 ir, unsigned vector, u32 return_pc, int before, int after) {
+    Exec e(cpu);
+    e.ir = ir;
+    e.cycles = before;
+    try {
+        e.exception(vector, return_pc);
+        e.cycles += after;
+        if (r.pc & 1) throw AddressError{r.pc, true, true};
+    } catch (const AddressError &ae) {
+        e.take(ae);
+    }
+    now += static_cast<u64>(e.cycles);
+}
+
+void Native::pc_address_error(u16 ir, int before) {
+    Exec e(cpu);
+    e.ir = ir;
+    e.cycles = before;
+    e.take(AddressError{r.pc, true, true});
+    now += static_cast<u64>(e.cycles);
+}
+
+// --- coverage ------------------------------------------------------------------------
+
+void set_coverage(bool on) {
+    coverage_on = on;
+    if (on && coverage_bits.empty()) coverage_bits.assign((kAddressMask + 1) / 16, 0);
+}
+
+std::vector<u32> covered() {
+    std::vector<u32> out;
+    for (size_t i = 0; i < coverage_bits.size(); ++i) {
+        if (!coverage_bits[i]) continue;
+        for (unsigned b = 0; b < 8; ++b)
+            if (coverage_bits[i] & (1u << b)) out.push_back(static_cast<u32>((i * 8 + b) * 2));
+    }
+    return out;
+}
+
+// --- the interpreter's handler for each opcode, for the recompiler -------------------
+
+Op classify(u16 opcode) {
+    static const std::array<Op, 65536> kinds = [] {
+        const std::pair<Handler, Op> named[] = {
+            {op_illegal, Op::Illegal}, {op_linea, Op::LineA}, {op_linef, Op::LineF},
+            {op_imm, Op::Imm}, {op_imm_ccr, Op::ImmCcr}, {op_imm_sr, Op::ImmSr},
+            {op_bit_dynamic, Op::BitDynamic}, {op_bit_static, Op::BitStatic}, {op_movep, Op::Movep},
+            {op_move, Op::Move}, {op_negx, Op::Negx}, {op_neg, Op::Neg}, {op_not, Op::Not}, {op_clr, Op::Clr},
+            {op_move_from_sr, Op::MoveFromSr}, {op_move_to_ccr, Op::MoveToCcr}, {op_move_to_sr, Op::MoveToSr},
+            {op_nbcd, Op::Nbcd}, {op_swap, Op::Swap}, {op_pea, Op::Pea}, {op_ext, Op::Ext},
+            {op_movem_to_mem, Op::MovemToMem}, {op_movem_to_reg, Op::MovemToReg}, {op_tst, Op::Tst},
+            {op_tas, Op::Tas}, {op_trap, Op::Trap}, {op_link, Op::Link}, {op_unlk, Op::Unlk},
+            {op_move_usp, Op::MoveUsp}, {op_reset, Op::Reset}, {op_nop, Op::Nop}, {op_stop, Op::Stop},
+            {op_rte, Op::Rte}, {op_rts, Op::Rts}, {op_trapv, Op::Trapv}, {op_rtr, Op::Rtr}, {op_jsr, Op::Jsr},
+            {op_jmp, Op::Jmp}, {op_lea, Op::Lea}, {op_chk, Op::Chk}, {op_addq_subq, Op::AddqSubq},
+            {op_scc, Op::Scc}, {op_dbcc, Op::Dbcc}, {op_bcc, Op::Bcc}, {op_moveq, Op::Moveq},
+            {op_ea_to_dn<kOr>, Op::OrEaDn}, {op_ea_to_dn<kAnd>, Op::AndEaDn}, {op_ea_to_dn<kSub>, Op::SubEaDn},
+            {op_ea_to_dn<kAdd>, Op::AddEaDn}, {op_ea_to_dn<kCmp>, Op::CmpEaDn},
+            {op_dn_to_ea<kOr>, Op::OrDnEa}, {op_dn_to_ea<kAnd>, Op::AndDnEa}, {op_dn_to_ea<kSub>, Op::SubDnEa},
+            {op_dn_to_ea<kAdd>, Op::AddDnEa}, {op_dn_to_ea<kEor>, Op::EorDnEa},
+            {op_addr<kAdd>, Op::Adda}, {op_addr<kSub>, Op::Suba}, {op_addr<kCmp>, Op::Cmpa},
+            {op_addx_subx<true>, Op::Addx}, {op_addx_subx<false>, Op::Subx},
+            {op_abcd_sbcd<true>, Op::Abcd}, {op_abcd_sbcd<false>, Op::Sbcd}, {op_cmpm, Op::Cmpm},
+            {op_mulu, Op::Mulu}, {op_muls, Op::Muls}, {op_divu, Op::Divu}, {op_divs, Op::Divs},
+            {op_exg, Op::Exg}, {op_shift_reg, Op::ShiftReg}, {op_shift_mem, Op::ShiftMem},
+        };
+        std::array<Op, 65536> out{};
+        for (u32 op = 0; op < 65536; ++op) {
+            const Handler h = table()[op];
+            out[op] = Op::Illegal;
+            for (const auto &[handler, kind] : named)
+                if (handler == h) out[op] = kind;
+        }
+        return out;
+    }();
+    return kinds[opcode];
 }
 
 }  // namespace tad::m68k

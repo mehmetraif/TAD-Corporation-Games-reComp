@@ -3,6 +3,7 @@
 
 #include <algorithm>
 
+#include "cpu/m68k/m68k_native.h"
 #include "video/gfx.h"
 
 namespace tad::toki {
@@ -135,7 +136,7 @@ void Board::run_frame(const Inputs &in) {
         }
         ++lines_;
         const s64 line_end = lines_ * kCyclesPerLine;
-        while (main_cycles_ < line_end) main_cycles_ += main_.step();
+        if (main_cycles() < line_end) main_.run(line_end - main_cycles());
         sync_sound();
         if (line >= Video::kFirstLine && line < Video::kFirstLine + Video::kHeight)
             video_.draw_line(state, line, &pens_[static_cast<size_t>(line - Video::kFirstLine) * Video::kWidth]);
@@ -158,6 +159,7 @@ Board::Board(romset::LoadedSet &set)
       pens_(static_cast<size_t>(Video::kWidth) * Video::kHeight, 0),
       frame_(static_cast<size_t>(Video::kWidth) * Video::kHeight, 0) {
     main_rom_ = set.region("maincpu");
+    main_.attach(m68k::find_program(main_rom_));
     video_.decode(set.region("chars"), set.region("sprites"), set.region("bgtiles"), set.region("fgtiles"));
     reset();
 }
@@ -176,7 +178,8 @@ void Board::reset() {
     sound_.reset();
     main_.reset();
     main_.set_irq_level(0);
-    main_cycles_ = lines_ = 0;
+    main_base_ = main_.total_cycles();
+    lines_ = 0;
     std::fill(pens_.begin(), pens_.end(), 0);
     std::fill(frame_.begin(), frame_.end(), 0);
 }

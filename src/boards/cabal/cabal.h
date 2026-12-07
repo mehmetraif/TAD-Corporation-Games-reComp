@@ -142,7 +142,9 @@ private:
     bool irq1_ = false;
 
     // Time: CPU cycles since reset, and scanlines started since reset.
-    s64 main_cycles_ = 0;
+    u64 main_base_ = 0;  // the 68000's cycle count at reset
+    // The 68000's cycles since reset; during an instruction, those before it.
+    s64 main_cycles() const { return static_cast<s64>(main_.total_cycles() - main_base_); }
     s64 sound_cycles_ = 0;
     s64 lines_ = 0;
     u32 ym_phase_ = 0;   // Z80 clocks towards the next YM2151 sample (64)
