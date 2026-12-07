@@ -58,7 +58,7 @@ games' own graphics. `scripts/editor-screenshots.sh` takes them again.
 
 | Window | |
 |--------|--|
-| Game | The game, running, in a white frame with a dark margin around it (15% of the picture's width at the sides, 10% of its height above and below), where marks and boxes off the picture show. Click it to give it the keyboard (the same keys as `tadrecomp`). With *Sprite boxes*, each sprite on screen is outlined. Click a sprite to open its tiles in the editor; Ctrl+click adds it to the sprite group (see PNG in and out). Right-click for a menu of everything under the mouse, front to back: the sprites behind the one on top and, on Blood Bros., the enemy or object there and the scene layout's objects and marks; pick one there. *Layers* hides layers of the picture; right-click one to see it alone. On Blood Bros., *Hit boxes* and *Scene layout* (see below), and *Can't be hit*: player 1 blinks as just after it comes back and nothing hits it, so a scene can be played through; the timeline keeps it (it saves it as `shield`) and runs again with it. F5 (or P, while the game has the keys) pauses, F6 steps a frame, F3 goes back to reset. While the game has the keys, the arrows, Space and Alt are its controls only, and Ctrl+Z (Left Ctrl and Z both fire) doesn't undo. |
+| Game | The game, running, in a white frame with a dark margin around it (20% of the picture's width at the sides, 10% of its height above and below), where marks and boxes off the picture show. Click it to give it the keyboard (the same keys as `tadrecomp`). With *Sprite boxes*, each sprite on screen is outlined. Click a sprite to open its tiles in the editor; Ctrl+click adds it to the sprite group (see PNG in and out). Right-click for a menu of everything under the mouse, front to back: the sprites behind the one on top and, on Blood Bros., the enemy or object there and the scene layout's objects and marks; pick one there. *Layers* hides layers of the picture; right-click one to see it alone. On Blood Bros., *Hit boxes* and *Scene layout* (see below), and *Can't be hit*: player 1 blinks as just after it comes back and nothing hits it, so a scene can be played through; the timeline keeps it (it saves it as `shield`) and runs again with it. F5 (or P, while the game has the keys) pauses, F6 steps a frame, F3 goes back to reset. While the game has the keys, the arrows, Space and Alt are its controls only, and Ctrl+Z (Left Ctrl and Z both fire) doesn't undo. |
 | Tiles | Every tile of a bank (text, background, foreground, sprites; each board has its own), in the colour you choose. Click a tile to open it. *W* and *H* open a block of several tiles as one picture. *Down columns* numbers the block's tiles down each column, as Blood Bros.' sprites do. *Sheet PNG out* and *in* take the whole bank as one picture. |
 | Editor | The open tiles as one picture. Pencil, fill and picker tools: the left button uses one pen and the right button the other; X swaps them. It also has flip, copy/paste and clear, and PNG out and in. |
 | Palette | The palette as the game has it at this moment. Click a colour of the bank you're on to draw in it. *Save* and *Load* write it out and read it back into the ROMs (see Colours). |
@@ -75,8 +75,11 @@ not saved asks first.
 A number of the program ROM (in the Scenes and Enemy windows): drag it to
 change it, or click it and type. Each drag, or what you type, is one undo
 step. One that isn't as the dump has it is tinted: its tooltip says what
-the dump has, and a right-click puts that back. While the game is paused,
-an edit runs the frame on screen again.
+the dump has, and a right-click puts that back. An edit shows on screen at
+once, paused or running: the timeline runs again from the first frame that
+reads the number (for an enemy's type or wait, where the script gets to
+that step; for its X and Y, where it gets to any step with the same
+moves), and while you drag, it does so a few times a second.
 
 ![tadedit with the foreground tiles: a 6x2 block, a stone platform, open in the editor](images/tadedit-tiles.png)
 

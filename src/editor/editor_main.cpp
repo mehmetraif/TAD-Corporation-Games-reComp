@@ -68,7 +68,7 @@ constexpr u32 kBackdrop = 0xff302030;  // behind transparent pens
 // The Game window shows this much past each edge of the picture (a part of
 // its size), where enemies come in from outside it: more at the sides,
 // where most do.
-constexpr float kGameMarginX = 0.15f, kGameMarginY = 0.10f;
+constexpr float kGameMarginX = 0.20f, kGameMarginY = 0.10f;
 // The game's pixels shown past the picture's edges: [-x, width + x).
 int margin_x(const VideoInfo &v) { return static_cast<int>(v.width * kGameMarginX); }
 int margin_y(const VideoInfo &v) { return static_cast<int>(v.height * kGameMarginY); }
@@ -330,7 +330,10 @@ private:
     int first_frame_of(int first_scene, int last_scene) const;
     // Changes a number in the program ROM (an edit of scene `scene`): the
     // timeline runs again from where that scene first comes.
-    void set_rom(const RomValue &v, int value, int scene);
+    // `from`: the first frame that reads it (-1: the scene's first).
+    void set_rom(const RomValue &v, int value, int scene, int from = -1);
+    int spawn_read_at(int scene, const SpawnStep &st, bool moves) const;
+    u64 rerun_after_ = 0;  // SDL_GetTicks() when an edit's frames may run again
     // A number of the program ROM in a table: drag it, or click it and type;
     // one undo step for each. Changed from the dump, it's tinted, and a
     // right-click puts the dump's back. True: *out is the new value.
@@ -495,6 +498,7 @@ private:
         RomValue x, y;  // as they were when the drag began
         int scene = -1;
         ImVec2 from;
+        int read_at = -1;  // the first frame that reads them (set_rom())
     };
     std::optional<Drag> drag_;
     // The Enemy window: a traced run of the picked scene (scene_trace.h).
@@ -900,10 +904,17 @@ void App::run(int frames, const fs::path &screenshot) {
         if (doc_.take_bytes_changed()) timeline_.changed_from(0);
         if (!reach_scene()) run_game();
         feed_sound();
-        // An edit while paused: the frame on screen runs again with it, once
-        // the edit is done (a drag or typing edits as it goes).
-        if (paused_ && timeline_.stale() && !ImGui::IsMouseDown(ImGuiMouseButton_Left) && !ImGui::IsAnyItemActive())
-            timeline_.seek(timeline_.current());
+        // An edit: the frames from the first that reads what changed run
+        // again up to the one on screen, so it shows at once; while a drag
+        // or typing goes on, as often as leaves the editor time to draw.
+        if (timeline_.stale()) {
+            const bool editing = ImGui::IsMouseDown(ImGuiMouseButton_Left) || ImGui::IsAnyItemActive();
+            const u64 now = SDL_GetTicks();
+            if (!editing || now >= rerun_after_) {
+                timeline_.seek(timeline_.current());
+                rerun_after_ = SDL_GetTicks() + std::max<u64>(100, 2 * (SDL_GetTicks() - now));
+            }
+        }
         palette_ = doc_.inspect().palette();
         // The sprites on screen (boards list unused entries too, off it).
         sprites_ = doc_.inspect().sprites();
@@ -2773,6 +2784,8 @@ void App::scene_layout(const std::vector<SceneInfo> &scenes, int scene, ImVec2 o
         if (!drag_) ImGui::SetTooltip("%s", under->what.c_str());
         if (ImGui::IsItemActivated()) {
             drag_ = Drag{under->x, under->y, scene, mouse};
+            for (const SpawnStep &st : sc.steps)
+                if (under->step && st.at == under->step) drag_->read_at = spawn_read_at(scene, st, true);
             doc_.begin_edit();
             if (under->step) pick_spawn(under->step);
             if (under->object) pick_object(under->object);
@@ -2783,8 +2796,8 @@ void App::scene_layout(const std::vector<SceneInfo> &scenes, int scene, ImVec2 o
         if (ImGui::IsItemActive()) {
             const int dx = static_cast<int>(std::lround((mouse.x - drag_->from.x) / sx));
             const int dy = static_cast<int>(std::lround((mouse.y - drag_->from.y) / sy));
-            set_rom(drag_->x, drag_->x.value + dx, drag_->scene);
-            set_rom(drag_->y, drag_->y.value + dy, drag_->scene);
+            set_rom(drag_->x, drag_->x.value + dx, drag_->scene, drag_->read_at);
+            set_rom(drag_->y, drag_->y.value + dy, drag_->scene, drag_->read_at);
         } else {
             doc_.end_edit();
             drag_.reset();
@@ -3373,7 +3386,7 @@ void App::enemies_tab(const std::vector<SceneInfo> &scenes, const GameState &g, 
                 for (int t : st.alike) {
                     char name[8];
                     std::snprintf(name, sizeof name, "%02x", t);
-                    if (ImGui::Selectable(name, t == st.type.value)) set_rom(st.type, t, scene);
+                    if (ImGui::Selectable(name, t == st.type.value)) set_rom(st.type, t, scene, spawn_read_at(scene, st, false));
                 }
                 ImGui::EndCombo();
             } else if (st.alike.size() <= 1) {
@@ -3389,12 +3402,12 @@ void App::enemies_tab(const std::vector<SceneInfo> &scenes, const GameState &g, 
             ImGui::TextDisabled("0");
             ImGui::SetItemTooltip("The next step comes at once (show it to wait more).");
         } else if (rom_input("##wait", st.wait, 0, &v)) {
-            set_rom(st.wait, std::max(v, 1), scene);
+            set_rom(st.wait, std::max(v, 1), scene, spawn_read_at(scene, st, false));
         }
         ImGui::TableNextColumn();
-        if (rom_input("##x", st.x, 0, &v)) set_rom(st.x, v, scene);
+        if (rom_input("##x", st.x, 0, &v)) set_rom(st.x, v, scene, spawn_read_at(scene, st, true));
         ImGui::TableNextColumn();
-        if (rom_input("##y", st.y, st.screen_dy, &v)) set_rom(st.y, v, scene);
+        if (rom_input("##y", st.y, st.screen_dy, &v)) set_rom(st.y, v, scene, spawn_read_at(scene, st, true));
         if (st.hidden) ImGui::PopStyleColor();
         ImGui::PopID();
     }
@@ -3529,7 +3542,53 @@ void App::objects_tab(const std::vector<SceneInfo> &scenes, int scene) {
     ImGui::EndTable();
 }
 
-void App::set_rom(const RomValue &v, int value, int scene) {
+// The first frame on the timeline that can read spawn `st` of
+// scenes()[scene] (with `moves`, the moves it starts with too, in any scene
+// that has them). The game reads a step as it runs it, in a frame that
+// begins where the script waited: at the step, or at one that gets to it
+// without ending the frame (a jump to it, a condition before it or going to
+// it, a spawn before it that waits none). Each frame says where it waits,
+// so the first frame after one that waits at such a step; else the scene's
+// first frame.
+int App::spawn_read_at(int scene, const SpawnStep &st, bool moves) const {
+    using K = SpawnStep::Kind;
+    const std::vector<SceneInfo> &scenes = doc_.inspect().scenes();
+    std::vector<std::pair<int, u32>> waits;  // scene, step
+    int first = first_frame_of(scene, scene);
+    for (size_t i = 0; i < scenes.size(); ++i) {
+        const std::vector<SpawnStep> &steps = scenes[i].steps;
+        std::vector<u32> to;  // the steps that read it, and those that get to them at once
+        for (const SpawnStep &x : steps)
+            if ((static_cast<int>(i) == scene && x.at == st.at) || (moves && x.kind == K::Spawn && x.moves == st.moves))
+                to.push_back(x.at);
+        if (to.empty()) continue;
+        if (static_cast<int>(i) != scene) first = std::min(first, first_frame_of(static_cast<int>(i), static_cast<int>(i)));
+        const auto has = [&](u32 a) { return std::find(to.begin(), to.end(), a) != to.end(); };
+        for (bool more = true; more;) {
+            more = false;
+            for (size_t k = 0; k < steps.size(); ++k) {
+                const SpawnStep &p = steps[k];
+                if (has(p.at)) continue;
+                const u32 next = k + 1 < steps.size() ? steps[k + 1].at : 0;
+                const bool at_once = (p.kind == K::Goto && has(p.target)) || (p.kind == K::If && (has(p.target) || has(next))) ||
+                                     (p.kind == K::Spawn && p.wait.value == 0 && has(next));
+                if (at_once) {
+                    to.push_back(p.at);
+                    more = true;
+                }
+            }
+        }
+        for (u32 a : to) waits.push_back({static_cast<int>(i), a});
+    }
+    for (int f = 0; f < timeline_.current(); ++f) {
+        const FrameState *fs = timeline_.state_at(f);
+        if (fs && std::find(waits.begin(), waits.end(), std::pair<int, u32>{fs->scene, fs->script}) != waits.end())
+            return f;
+    }
+    return first;
+}
+
+void App::set_rom(const RomValue &v, int value, int scene, int from) {
     const std::span<const u8> rom = doc_.region("maincpu");
     if (!v || v.address + static_cast<u32>(v.size) > rom.size()) return;
     u8 bytes[4];
@@ -3544,7 +3603,7 @@ void App::set_rom(const RomValue &v, int value, int scene) {
     }
     doc_.write_bytes("maincpu", v.address, std::span<const u8>(bytes, static_cast<size_t>(v.size)));
     if (doc_.take_bytes_changed()) {
-        timeline_.changed_from(first_frame_of(scene, scene));
+        timeline_.changed_from(from >= 0 ? from : first_frame_of(scene, scene));
         traced_.stale = true;
     }
 }
