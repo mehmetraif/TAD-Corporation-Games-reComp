@@ -505,18 +505,22 @@ std::vector<CatalogTable> Board::catalog_tables() const {
 
 // Player 1 (at 80820): its lives at +4c, its crosshair at +78 and +7c, as
 // the enemies' positions are (the picture's y is 16 less). +1 bit 0 is it
-// about; with bit 1 set, nothing hits it (the enemies' aim at 1a97e passes
-// it by) till the timer at +5 runs out: as it comes back, blinking (16148
-// sets the timer to $60). Dynamite is the third button. What can't be
+// blinking; with bit 1 set, nothing hits it (the enemies' aim at 1a97e
+// passes it by, the grab at 17204 too) till the timer at +5 runs out: as it
+// comes back, blinking (16148 sets the timer to $60). Both bits: bit 1
+// alone goes as an animation ends (16662), in the frame, before the grab
+// looks at it. Dynamite is the third button. What can't be
 // killed has 99 hits (the hit code at 5f36 takes a shot's damage off, and
 // at 0 or less the thing is hit for good).
 PlayAids Board::play_aids() const {
     PlayAids a;
     a.lives = 0x8086c;
     a.shield = 0x80821;
-    a.shield_bits = 0x02;
+    a.shield_bits = 0x03;
     a.shield_time = 0x80825;
     a.shield_min = 0x40;
+    a.in_game = 0x80820;  // the player's number while it plays (the flags can be 0 then)
+    a.player2 = 0x6c0;    // player 2's 80ee0 on from player 1's 80820
     a.aim_x = 0x80898;
     a.aim_y = 0x8089c;
     a.aim_dy = kScreenDy;

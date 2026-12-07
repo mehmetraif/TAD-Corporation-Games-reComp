@@ -45,6 +45,35 @@ struct Code {
 //   lea     $60(a1), a1        43e9 0060
 //   dbra    d7, -12            51cf fff4
 // each call taking the next record (a0 goes on from one loop to the next).
+// A call the editor sent through a stub (hide_objects()): the records it
+// skips, each tested in turn, then on to the routine:
+//   cmpa.l #record, a0   b1fc rrrr rrrr
+//   beq.w  skip          6700 dddd
+//   ...
+//   jmp    routine       4ef9 xxxx xxxx
+// and at each skip, the slot left empty (type 0: the objects' loop at
+// 5b96 passes it by) and a0 past the record:
+//   clr.b  (a1)          4211
+//   lea    n(a0), a0     41e8 00nn
+//   rts                  4e75
+struct Stub {
+    u32 routine = 0;
+    std::vector<u32> hidden;
+};
+Stub stub_at(std::span<const u8> p, const Code &code, u32 a) {
+    Stub s;
+    for (int i = 0; i < 256 && a + 10 <= p.size(); ++i, a += 10) {
+        if (word_at(p, a) == 0x4ef9) {
+            const u32 r = long_at(p, a + 2);
+            if (r == code.object_a || r == code.object_b) s.routine = r;
+            return s.routine ? s : Stub{};
+        }
+        if (word_at(p, a) != 0xb1fc || word_at(p, a + 6) != 0x6700) return {};
+        s.hidden.push_back(long_at(p, a + 2));
+    }
+    return {};
+}
+
 std::vector<SceneObject> objects_of(std::span<const u8> p, const Code &code, u32 setup, u32 end) {
     std::vector<SceneObject> out;
     std::optional<u32> a0, a1;
@@ -55,8 +84,13 @@ std::vector<SceneObject> objects_of(std::span<const u8> p, const Code &code, u32
         } else if (w == 0x43f9) {
             a1 = long_at(p, a + 2);
         } else if (w == 0x4eb9 && a0 && a1) {
-            const u32 routine = long_at(p, a + 2);
-            if (routine != code.object_a && routine != code.object_b) continue;
+            u32 routine = long_at(p, a + 2);
+            Stub stub;
+            if (routine != code.object_a && routine != code.object_b) {
+                stub = stub_at(p, code, routine);
+                if (!stub.routine) continue;
+                routine = stub.routine;
+            }
             int count = 1;
             if (a >= 2 && (word_at(p, a - 2) & 0xff00) == 0x7e00 && word_at(p, a + 6) == 0x43e9 &&
                 word_at(p, a + 8) == ram::kSlotSize && word_at(p, a + 10) == 0x51cf)
@@ -69,6 +103,8 @@ std::vector<SceneObject> objects_of(std::span<const u8> p, const Code &code, u32
                 o.slot = *a1;
                 o.type = p[r];
                 o.screen_dy = kScreenDy;
+                o.call = a;
+                o.hidden = std::find(stub.hidden.begin(), stub.hidden.end(), r) != stub.hidden.end();
                 if (routine == code.object_a) {
                     // type, hp, x, y, half width, half height, and three
                     // longs: points, the tile script its hits run and where
@@ -506,6 +542,39 @@ std::vector<SceneInfo> find_scenes(std::span<const u8> p) {
     return out;
 }
 
+// The first even place from free_from with n bytes of 0xff, and 16 more
+// round them.
+static std::optional<u32> free_place(const std::vector<u8> &rom, u32 free_from, size_t n) {
+    constexpr size_t kMargin = 16;
+    size_t run = 0;
+    for (size_t a = free_from; a < rom.size(); ++a) {
+        run = rom[a] == 0xff ? run + 1 : 0;
+        if (run < n + 2 * kMargin + 1) continue;
+        size_t at = a + 1 - run + kMargin;
+        at += at & 1;
+        if (at + n + kMargin <= a + 1) return static_cast<u32>(at);
+    }
+    return std::nullopt;
+}
+
+// The bytes of `rom` that aren't as `p` has them, a run at a time.
+static void changes(std::span<const u8> p, const std::vector<u8> &rom, ScriptWrites &out) {
+    for (size_t a = 0; a < rom.size();) {
+        if (rom[a] == p[a]) {
+            ++a;
+            continue;
+        }
+        size_t end = a + 1, same = 0;
+        while (end < rom.size() && same < 8) {
+            same = rom[end] == p[end] ? same + 1 : 0;
+            ++end;
+        }
+        end -= same;
+        out.writes.push_back({static_cast<u32>(a), std::vector<u8>(rom.begin() + a, rom.begin() + end)});
+        a = end;
+    }
+}
+
 // The script is written again, whole, in the order its steps are in now,
 // each step pointed at where those it goes to went. A hidden spawn is as
 // hidden_spawn() says. A copy comes right after its spawn, which then waits
@@ -515,7 +584,6 @@ std::vector<SceneInfo> find_scenes(std::span<const u8> p) {
 bool edit_script(std::span<const u8> p, int scene, const ScriptEdit &edit, u32 free_from, ScriptWrites &out,
                  std::string &error) {
     constexpr int kCopyDx = 16;
-    constexpr size_t kMargin = 16;  // 0xff bytes kept round what's written
     using K = SpawnStep::Kind;
     out = {};
     const std::vector<SceneInfo> scenes = find_scenes(p);
@@ -615,19 +683,7 @@ bool edit_script(std::span<const u8> p, int scene, const ScriptEdit &edit, u32 f
     if (std::all_of(steps.begin(), steps.end(), [&](const SpawnStep &st) { return st.at >= free_from; }))
         for (size_t i = 0; i < steps.size(); ++i)
             std::fill(rom.begin() + steps[i].at, rom.begin() + steps[i].at + size[i], u8{0xff});
-    // The first even place from free_from with n bytes of 0xff and the
-    // margin round them.
-    const auto place = [&](size_t n) -> std::optional<u32> {
-        size_t run = 0;
-        for (size_t a = free_from; a < rom.size(); ++a) {
-            run = rom[a] == 0xff ? run + 1 : 0;
-            if (run < n + 2 * kMargin + 1) continue;
-            size_t at = a + 1 - run + kMargin;
-            at += at & 1;
-            if (at + n + kMargin <= a + 1) return static_cast<u32>(at);
-        }
-        return std::nullopt;
-    };
+    const auto place = [&](size_t n) { return free_place(rom, free_from, n); };
     const auto set32 = [](std::vector<u8> &v, size_t at, u32 value) {
         for (int i = 0; i < 4; ++i) v[at + i] = static_cast<u8>(value >> (24 - 8 * i));
     };
@@ -658,21 +714,101 @@ bool edit_script(std::span<const u8> p, int scene, const ScriptEdit &edit, u32 f
 
     for (const auto &[at, place_in_code] : to) out.moved.push_back({at, *base + static_cast<u32>(place_in_code)});
     for (const size_t c : copies) out.copies.push_back(*base + static_cast<u32>(c));
-    // The bytes that change, a run at a time.
-    for (size_t a = 0; a < rom.size();) {
-        if (rom[a] == p[a]) {
-            ++a;
+    changes(p, rom, out);
+    return true;
+}
+
+std::vector<u8> object_stub(u32 routine, const std::vector<std::pair<u32, u16>> &skip) {
+    std::vector<u8> stub;
+    const auto w = [&](u32 v) {
+        stub.push_back(static_cast<u8>(v >> 8));
+        stub.push_back(static_cast<u8>(v));
+    };
+    const size_t n = skip.size(), head = n * 10 + 6;
+    for (size_t i = 0; i < n; ++i) {
+        w(0xb1fc);
+        w(skip[i].first >> 16);
+        w(skip[i].first);
+        w(0x6700);
+        w(static_cast<u32>(head + i * 8 - (i * 10 + 8)));  // from the beq's extension word
+    }
+    w(0x4ef9);
+    w(routine >> 16);
+    w(routine);
+    for (const auto &[record, size] : skip) {
+        w(0x4211);
+        w(0x41e8);
+        w(size);
+        w(0x4e75);
+    }
+    return stub;
+}
+
+bool hide_objects(std::span<const u8> p, int scene, const std::vector<u32> &hide, const std::vector<u32> &show,
+                  u32 free_from, ScriptWrites &out, std::string &error) {
+    const std::vector<SceneInfo> scenes = find_scenes(p);
+    if (scene < 0 || scene >= static_cast<int>(scenes.size())) {
+        error = "There's no such scene.";
+        return false;
+    }
+    const SceneInfo &sc = scenes[static_cast<size_t>(scene)];
+    const auto in = [](const std::vector<u32> &v, u32 a) { return std::find(v.begin(), v.end(), a) != v.end(); };
+    // Each call of the setup that puts objects in: those it skips now, and
+    // those it is to skip.
+    std::map<u32, std::vector<const SceneObject *>> calls;
+    for (const SceneObject &o : sc.objects) calls[o.call].push_back(&o);
+    std::vector<u8> rom(p.begin(), p.end());
+    const auto set32 = [&](size_t at, u32 v) {
+        for (int i = 0; i < 4; ++i) rom[at + i] = static_cast<u8>(v >> (24 - 8 * i));
+    };
+    struct Change {
+        u32 call = 0, routine = 0;
+        std::vector<const SceneObject *> skip;
+    };
+    std::vector<Change> todo;
+    for (const auto &[call, list] : calls) {
+        std::vector<const SceneObject *> skip;
+        bool changed = false;
+        for (const SceneObject *o : list) {
+            const bool hidden = (o->hidden || in(hide, o->record)) && !in(show, o->record);
+            changed |= hidden != o->hidden;
+            if (hidden) skip.push_back(o);
+        }
+        if (!changed) continue;
+        // The routine: called, or the one the stub goes on to.
+        u32 routine = long_at(p, call + 2);
+        if (word_at(p, routine) == 0xb1fc) {
+            u32 a = routine;
+            size_t n = 0;
+            while (a + 10 <= p.size() && word_at(p, a) == 0xb1fc && word_at(p, a + 6) == 0x6700) a += 10, ++n;
+            if (word_at(p, a) != 0x4ef9) {
+                error = "The setup's call goes somewhere the editor didn't put it.";
+                return false;
+            }
+            // The stub, free again (if it's in the free space).
+            if (routine >= free_from) std::fill(rom.begin() + routine, rom.begin() + routine + n * 18 + 6, u8{0xff});
+            routine = long_at(p, a + 2);
+        }
+        todo.push_back({call, routine, std::move(skip)});
+    }
+    for (const Change &c : todo) {
+        if (c.skip.empty()) {
+            set32(c.call + 2, c.routine);
             continue;
         }
-        size_t end = a + 1, same = 0;
-        while (end < rom.size() && same < 8) {
-            same = rom[end] == p[end] ? same + 1 : 0;
-            ++end;
+        // Each record's size, as the routine reads it.
+        std::vector<std::pair<u32, u16>> skip;
+        for (const SceneObject *o : c.skip) skip.push_back({o->record, static_cast<u16>(o->tiles ? 22 : o->type >= 2 ? 26 : 12)});
+        const std::vector<u8> stub = object_stub(c.routine, skip);
+        const std::optional<u32> at = free_place(rom, free_from, stub.size());
+        if (!free_from || !at) {
+            error = "The program ROM has no room left for it.";
+            return false;
         }
-        end -= same;
-        out.writes.push_back({static_cast<u32>(a), std::vector<u8>(rom.begin() + a, rom.begin() + end)});
-        a = end;
+        std::copy(stub.begin(), stub.end(), rom.begin() + *at);
+        set32(c.call + 2, *at);
     }
+    changes(p, rom, out);
     return true;
 }
 

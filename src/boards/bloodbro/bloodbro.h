@@ -95,6 +95,10 @@ public:
     int start_scene() const override { return start_scene_; }
     bool edit_script(int scene, const ScriptEdit &edit, u32 free_from, ScriptWrites &out,
                      std::string &error) const override;
+    bool hide_objects(int scene, const std::vector<u32> &hide, const std::vector<u32> &show, u32 free_from,
+                      ScriptWrites &out, std::string &error) const override {
+        return bloodbro::hide_objects(main_rom_, scene, hide, show, free_from, out, error);
+    }
     std::vector<LivePicture> enemy_pictures() const override;
     void before_frame() override { before_ = slots_before(work_ram()); }
     std::vector<Birth> births() const override { return bloodbro::births(work_ram(), main_rom_, before_); }

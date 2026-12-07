@@ -86,11 +86,15 @@ struct GameState {
 // player 1's lives, what keeps it from being hit, and its crosshair.
 struct PlayAids {
     u32 lives = 0;             // a byte; 0: not known
-    // While the byte at shield isn't 0 (player 1 is about), its shield_bits
-    // set and the byte at shield_time kept at shield_min at least, nothing
-    // hits player 1 (as just after it comes back). 0: none.
-    u32 shield = 0, shield_time = 0;
+    // While the byte at in_game isn't 0 (player 1 is in the game; 0: while
+    // the byte at shield isn't), its shield_bits set and the byte at
+    // shield_time kept at shield_min at least, nothing hits player 1 (as
+    // just after it comes back). 0: none.
+    u32 shield = 0, shield_time = 0, in_game = 0;
     u8 shield_bits = 0, shield_min = 0;
+    u32 player2 = 0;           // player 2's in_game, shield and shield_time are this far on (0: none)
+    // Whether player 1 (+player2: player 2) is in the game now.
+    bool in(const RamView &ram, u32 on = 0) const { return shield && ram.byte(in_game ? in_game + on : shield + on) != 0; }
     u32 aim_x = 0, aim_y = 0;  // words, positions as the catalog tables have them; 0: none
     int aim_dy = 0;            // the picture's y of such a position's y is y + aim_dy
     u32 bomb = 0;              // the button (Inputs) that throws a bomb; 0: none
@@ -126,6 +130,10 @@ struct SceneObject {
     RomValue x, y, hp, half_w, half_h;  // hp, half_w, half_h: none for what can't be hit
     int screen_dy = 0;                  // the picture's y is y.value + screen_dy
     bool tiles = false;                 // drawn in a tile layer, not as sprites
+    // The editor hid it (Inspect::hide_objects()): the setup leaves its slot
+    // empty. `call`: the setup's call that puts it in.
+    bool hidden = false;
+    u32 call = 0;
 };
 
 // A step of a scene's enemy script: the game runs it from the scene's start,
@@ -440,6 +448,17 @@ public:
     // free space (0xff bytes from `free_from` on) and points the scene at
     // it, so it runs on the PCB too. False, with why in `error`, when it
     // can't.
+    // Hides objects of scenes()[scene] (SceneObject::record) and shows
+    // hidden ones again, in a copy of the program ROM: the bytes to write.
+    // The setup's call that puts them in goes through a few instructions in
+    // the free space from `free_from`, which leave a hidden one's slot
+    // empty. False, and why: it can't.
+    virtual bool hide_objects(int scene, const std::vector<u32> &hide, const std::vector<u32> &show, u32 free_from,
+                              ScriptWrites &out, std::string &error) const {
+        (void)scene, (void)hide, (void)show, (void)free_from, (void)out;
+        error = "This board can't hide objects.";
+        return false;
+    }
     virtual bool edit_script(int scene, const ScriptEdit &edit, u32 free_from, ScriptWrites &out,
                              std::string &error) const {
         (void)scene, (void)edit, (void)free_from, (void)out;

@@ -107,7 +107,7 @@ void Agent::after_frame(const std::function<bool(u32 slot)> &leave) {
     }
     if (aid_.shield && aids_.shield) {
         const u8 flags = r.byte(aids_.shield);
-        if (flags) {
+        if (aids_.in(r)) {
             if ((flags & aids_.shield_bits) != aids_.shield_bits) ins_->poke(aids_.shield, static_cast<u8>(flags | aids_.shield_bits));
             if (aids_.shield_time && r.byte(aids_.shield_time) < aids_.shield_min)
                 ins_->poke(aids_.shield_time, aids_.shield_min);

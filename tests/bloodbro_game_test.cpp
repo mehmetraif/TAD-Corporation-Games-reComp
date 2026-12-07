@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "boards/bloodbro/bloodbro_game.h"
+#include "cpu/m68k/m68k.h"
 #include "synthetic.h"
 
 using namespace tad;
@@ -163,6 +164,21 @@ Program program() {
     p.words(kSinkLayer, {0x0000, 0x8000, 0xfffc, 0x0008, 0xd048, 0x0000, 0x0000});
     return p;
 }
+
+// 64 KB of memory for the 68000, big-endian.
+struct Memory final : m68k::Bus {
+    std::vector<u8> m = std::vector<u8>(0x10000, 0);
+    u8 read8(u32 a) override { return m[a & 0xffff]; }
+    u16 read16(u32 a) override { return static_cast<u16>(m[a & 0xffff] << 8 | m[(a + 1) & 0xffff]); }
+    void write8(u32 a, u8 v) override { m[a & 0xffff] = v; }
+    void write16(u32 a, u16 v) override {
+        m[a & 0xffff] = static_cast<u8>(v >> 8);
+        m[(a + 1) & 0xffff] = static_cast<u8>(v);
+    }
+    void words(u32 a, std::initializer_list<u16> ws) {
+        for (u16 w : ws) write16(a, w), a += 2;
+    }
+};
 
 struct Ram {
     std::vector<u16> words = std::vector<u16>(0x6000 / 2, 0);
@@ -651,6 +667,67 @@ int main() {
         const std::vector<LivePicture> pics = bloodbro::enemy_pictures(e.view(), prog, {});
         check(pics.size() == 5 && pics[0].x == 201 && pics[0].y == 61 + bloodbro::kScreenDy && pics[0].x0 == pics[0].x1,
               "where they are, as spawns have it; no picture without frames");
+    }
+
+    {
+        // A stub that skips a record, run: three records of 22 bytes put
+        // into slots 0x60 apart by a loop (lea, lea, moveq #2, jsr, lea,
+        // dbra) through it; the routine copies the type and passes the
+        // rest. The second is skipped: its slot empty, a0 past it.
+        Memory mem;
+        mem.words(0, {0x0000, 0xf000, 0x0000, 0x0100});  // SSP, PC
+        mem.words(0x100, {0x41f9, 0, 0x1000, 0x43f9, 0, 0x8000, 0x7e02, 0x4eb9, 0, 0x2000, 0x43e9, 0x0060, 0x51cf,
+                          0xfff4, 0x4e72, 0x2700});
+        mem.words(0x300, {0x1298, 0x41e8, 0x0015, 0x4e75});  // move.b (a0)+, (a1); lea 21(a0), a0; rts
+        for (u32 i = 0; i < 3; ++i) {
+            mem.write8(0x1000 + 22 * i, static_cast<u8>(0x11 * (i + 1)));
+            mem.write8(0x8000 + 0x60 * i, 0xee);
+        }
+        const std::vector<u8> stub = bloodbro::object_stub(0x300, {{0x1000 + 22, 22}});
+        std::copy(stub.begin(), stub.end(), mem.m.begin() + 0x2000);
+        m68k::Cpu cpu(mem);
+        cpu.reset();
+        for (int i = 0; i < 200 && !cpu.regs().stopped; ++i) cpu.step();
+        check(cpu.regs().stopped && mem.m[0x8000] == 0x11 && mem.m[0x8060] == 0 && mem.m[0x80c0] == 0x33 &&
+                  cpu.regs().a[0] == 0x1000 + 66,
+              "the stub: the record skipped leaves its slot empty, the others go in");
+        const std::vector<u8> two = bloodbro::object_stub(0x300, {{0x1000, 22}, {0x1000 + 44, 22}});
+        std::copy(two.begin(), two.end(), mem.m.begin() + 0x2000);
+        for (u32 i = 0; i < 3; ++i) mem.write8(0x8000 + 0x60 * i, 0xee);
+        cpu.reset();
+        for (int i = 0; i < 200 && !cpu.regs().stopped; ++i) cpu.step();
+        check(cpu.regs().stopped && mem.m[0x8000] == 0 && mem.m[0x8060] == 0x22 && mem.m[0x80c0] == 0 &&
+                  cpu.regs().a[0] == 0x1000 + 66,
+              "... two skipped");
+    }
+    {
+        // Hiding the scene's objects: the setup's calls go through stubs in
+        // the free space; shown again, the program is as it was.
+        constexpr u32 kFree = 0x4000;
+        std::vector<u8> rom = program().bytes;
+        rom.resize(0x5000, 0xff);
+        const std::vector<u8> before = rom;
+        const auto apply = [&](const std::vector<u32> &hide, const std::vector<u32> &show) {
+            ScriptWrites out;
+            std::string error;
+            if (!bloodbro::hide_objects(rom, 0, hide, show, kFree, out, error)) {
+                std::printf("hide_objects: %s\n", error.c_str());
+                return std::vector<SceneObject>{};
+            }
+            for (const ScriptWrites::Write &w : out.writes) std::copy(w.bytes.begin(), w.bytes.end(), rom.begin() + w.address);
+            return bloodbro::find_scenes(rom)[0].objects;
+        };
+        std::vector<SceneObject> o = apply({kRecords + 22, 0}, {});
+        check(o.size() == 3 && !o[0].hidden && o[1].hidden && !o[2].hidden && o[1].record == kRecords + 22 && o[1].x.value == 0xd8,
+              "the second of the loop hidden, and still listed as it was");
+        o = apply({o.size() == 3 ? o[2].record : 0}, {});
+        check(o.size() == 3 && o[1].hidden && o[2].hidden, "the one of the other kind too");
+        const auto used = std::count_if(rom.begin() + kFree, rom.end(), [](u8 b) { return b != 0xff; });
+        check(used == 24 + 24, "a stub for each call, of one record each");
+        o = apply({}, {kRecords + 22});
+        check(o.size() == 3 && !o[1].hidden && o[2].hidden, "shown again");
+        o = apply({}, {o.size() == 3 ? o[2].record : 0});
+        check(o.size() == 3 && !o[2].hidden && rom == before, "all shown: the program as it was");
     }
 
     r.byte(ram::kSceneId, 0x55);

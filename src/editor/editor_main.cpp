@@ -474,6 +474,8 @@ private:
     // An object picked on the game: the Objects tab opens at it.
     void pick_object(u32 record) {
         hot_object_ = record;
+        object_sel_.assign(1, record);
+        object_anchor_ = record;
         scene_pick_ = -1;
         scenes_tab_ = 2;
         scroll_to_object_ = true;
@@ -495,6 +497,10 @@ private:
         }
     }
     u32 hot_object_ = 0;      // SceneObject::record picked
+    std::vector<u32> object_sel_;  // the objects picked in the Objects tab (Ctrl+, Shift+click), hot_object_ among them
+    u32 object_anchor_ = 0;        // where a Shift+click's run begins
+    // Hides and shows objects (Inspect::hide_objects()): one undo step.
+    void hide_objects(int scene, const std::vector<u32> &hide, const std::vector<u32> &show);
     // The Game window's right-click menu: everything under the mouse, as it
     // was when clicked.
     struct GamePick {
@@ -955,7 +961,9 @@ void App::run(int frames, const fs::path &screenshot) {
             doc_.end_edit();
             end_edit_soon_ = false;
         }
-        doc_.sync();
+        // Graphics edited while the game is paused: its frame is drawn again
+        // with them below, so they show without a step.
+        if (doc_.sync() && paused_) timeline_.picture_changed();
         // Program bytes undone or redone: the game runs again from its start.
         if (doc_.take_bytes_changed()) timeline_.changed_from(0);
         if (!reach_scene()) run_game();
@@ -1506,15 +1514,15 @@ void App::game_window() {
     ImGui::SameLine();
     ImGui::Checkbox("Sprite boxes", &sprite_boxes_);
     ImGui::SameLine();
-    // Player 1 can't be hit: the timeline keeps it, and runs again with it.
+    // The players can't be hit: the timeline keeps it, and runs again with it.
     if (doc_.inspect().play_aids().shield) {
         bool shield = timeline_.shield();
         if (ImGui::Checkbox("Can't be hit", &shield)) {
             timeline_.set_shield(shield);
             timeline_.seek(timeline_.current());
         }
-        ImGui::SetItemTooltip("Player 1 blinks as just after it comes back, and nothing hits it: play a scene\n"
-                              "through. The timeline keeps it (and saves it), and runs again with it.");
+        ImGui::SetItemTooltip("Players 1 and 2 blink as just after they come back, and nothing hits them: play a\n"
+                              "scene through. The timeline keeps it (and saves it), and runs again with it.");
         ImGui::SameLine();
     }
     // Played back, the keys come in where nothing more was played; until
@@ -2956,10 +2964,11 @@ void App::scene_layout(const std::vector<SceneInfo> &scenes, int scene, ImVec2 o
         const ImVec2 a = at(cx - o.half_w.value, cy - o.half_h.value), b = at(cx + o.half_w.value, cy + o.half_h.value);
         const bool hot = hot_object_ == o.record;
         if (hot) dl->AddRect(ImVec2(a.x - 1, a.y - 1), ImVec2(b.x + 1, b.y + 1), IM_COL32(0, 0, 0, 200), 0, 0, 5.0f * scale_);
-        dl->AddRect(a, b, hot ? IM_COL32(130, 255, 255, 255) : IM_COL32(80, 190, 255, 150), 0, 0, hot ? 3.0f * scale_ : 1.0f);
+        dl->AddRect(a, b, hot ? IM_COL32(130, 255, 255, 255) : o.hidden ? IM_COL32(150, 150, 150, 110) : IM_COL32(80, 190, 255, 150), 0, 0,
+                    hot ? 3.0f * scale_ : 1.0f);
         if (over && !enemy_over && mouse.x >= a.x && mouse.x < b.x && mouse.y >= a.y && mouse.y < b.y && (!under || hot)) {
-            std::snprintf(buf, sizeof buf, "object %02x (record %05x), %d hits, at %d,%d\n%s", o.type, o.record,
-                          o.hp ? o.hp.value : 0, cx, cy,
+            std::snprintf(buf, sizeof buf, "object %02x (record %05x)%s, %d hits, at %d,%d\n%s", o.type, o.record,
+                          o.hidden ? ", hidden" : "", o.hp ? o.hp.value : 0, cx, cy,
                           o.tiles ? "drag to move it with its tiles, a cell (16 pixels) at a time" : "drag to move it");
             under = Hit{0, o.record, buf};
         }
@@ -3462,6 +3471,15 @@ void App::enemies_tab(const std::vector<SceneInfo> &scenes, const GameState &g, 
     if (ImGui::Button("Show all")) edit = ScriptEdit{{}, hidden_all, {}};
     ImGui::EndDisabled();
     ImGui::SetItemTooltip("Every enemy of the scene hidden comes in again.");
+    // Every enemy but those picked.
+    std::vector<u32> others;
+    for (u32 a : shown_all)
+        if (!in_sel(a)) others.push_back(a);
+    ImGui::SameLine();
+    ImGui::BeginDisabled(picked.empty() || others.empty());
+    if (ImGui::Button("Hide others")) edit = ScriptEdit{others, {}, {}};
+    ImGui::EndDisabled();
+    ImGui::SetItemTooltip("Every enemy of the scene but those picked: only they come in.");
     ImGui::SameLine();
     if (picked.empty()) ImGui::TextDisabled("Pick enemies (Ctrl+click, Shift+click) to hide, show or copy them.");
     else ImGui::TextDisabled("%zu picked", picked.size());
@@ -3602,6 +3620,13 @@ void App::enemies_tab(const std::vector<SceneInfo> &scenes, const GameState &g, 
             if (ImGui::MenuItem(("Hide" + what).c_str(), nullptr, false, any_shown)) edit = ScriptEdit{them, {}, {}};
             if (ImGui::MenuItem(("Show" + what).c_str(), nullptr, false, any_hidden)) edit = ScriptEdit{{}, them, {}};
             if (ImGui::MenuItem(("Copy" + what).c_str(), nullptr, false, !them.empty())) edit = ScriptEdit{{}, {}, them};
+            {
+                // Every enemy shown but these.
+                std::vector<u32> rest;
+                for (const SpawnStep &o : steps)
+                    if (o.kind == K::Spawn && !o.hidden && std::find(them.begin(), them.end(), o.at) == them.end()) rest.push_back(o.at);
+                if (ImGui::MenuItem("Hide others", nullptr, false, !them.empty() && !rest.empty())) edit = ScriptEdit{rest, {}, {}};
+            }
             if (here && st.at != g.script) {
                 ImGui::Separator();
                 if (ImGui::MenuItem("Play to here")) run_to(st.at);
@@ -3823,11 +3848,46 @@ void App::objects_tab(const std::vector<SceneInfo> &scenes, int scene) {
     ImGui::TextWrapped("What the scene's setup routine (%05x) puts on screen: boxes on the picture (centre, half "
                        "width and height) and the hits they take. Drag a number, or click it and type. Edits change "
                        "the program ROM in place (PCB-compatible) and show when the scene begins again.", sc.setup);
+    const auto in_sel = [&](u32 r) { return std::find(object_sel_.begin(), object_sel_.end(), r) != object_sel_.end(); };
+    // The objects picked, and what to do with them, once the table is drawn.
+    std::vector<u32> picked, shown_all, hidden_all, others;
+    for (const SceneObject &o : sc.objects) {
+        if (in_sel(o.record)) picked.push_back(o.record);
+        (o.hidden ? hidden_all : shown_all).push_back(o.record);
+        if (!o.hidden && !in_sel(o.record)) others.push_back(o.record);
+    }
+    std::optional<std::pair<std::vector<u32>, std::vector<u32>>> change;  // hide, show
+    ImGui::BeginDisabled(picked.empty());
+    if (ImGui::Button("Hide")) change = {{picked, {}}};
+    ImGui::SetItemTooltip("The setup leaves them out: not drawn, nothing to shoot (a tile object's tiles stay in the map).");
+    ImGui::SameLine();
+    if (ImGui::Button("Show")) change = {{{}, picked}};
+    ImGui::EndDisabled();
+    ImGui::SameLine(0, 14 * scale_);
+    ImGui::BeginDisabled(shown_all.empty());
+    if (ImGui::Button("Hide all")) change = {{shown_all, {}}};
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    ImGui::BeginDisabled(hidden_all.empty());
+    if (ImGui::Button("Show all")) change = {{{}, hidden_all}};
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    ImGui::BeginDisabled(picked.empty() || others.empty());
+    if (ImGui::Button("Hide others")) change = {{others, {}}};
+    ImGui::EndDisabled();
+    ImGui::SetItemTooltip("Every object of the scene but those picked.");
+    ImGui::SameLine();
+    if (picked.empty()) ImGui::TextDisabled("Pick objects (Ctrl+click, Shift+click) to hide or show them.");
+    else ImGui::TextDisabled("%zu picked", picked.size());
+    ImGui::SetItemTooltip("The setup's call that puts them in goes through a few instructions in the program ROM's free "
+                          "space, which leave a hidden one's slot empty: it runs on the PCB too. One undo step.");
+
     const ImGuiTableFlags flags = ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_ScrollY |
                                   ImGuiTableFlags_SizingFixedFit;
-    if (!ImGui::BeginTable("objects", 8, flags)) return;
+    if (!ImGui::BeginTable("objects", 9, flags)) return;
     ImGui::TableSetupScrollFreeze(0, 1);
     ImGui::TableSetupColumn("#");
+    ImGui::TableSetupColumn("Shown");
     ImGui::TableSetupColumn("Record");
     ImGui::TableSetupColumn("Type");
     for (const char *c : {"Hits", "X", "Y", "Half W", "Half H"})
@@ -3837,17 +3897,66 @@ void App::objects_tab(const std::vector<SceneInfo> &scenes, int scene) {
         const SceneObject &o = sc.objects[i];
         ImGui::TableNextRow();
         ImGui::PushID(static_cast<int>(o.record));
-        index_cell(i);
+        if (o.hidden) ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
         ImGui::TableNextColumn();
-        char rec[16];
-        std::snprintf(rec, sizeof rec, "%05x", o.record);
         ImGui::AlignTextToFramePadding();
-        if (ImGui::Selectable(rec, hot_object_ == o.record, ImGuiSelectableFlags_SpanAllColumns | ImGuiSelectableFlags_AllowOverlap))
-            hot_object_ = hot_object_ == o.record ? 0 : o.record;
+        char index[24];
+        std::snprintf(index, sizeof index, "%zu", i + 1);
+        if (ImGui::Selectable(index, hot_object_ == o.record || in_sel(o.record),
+                              ImGuiSelectableFlags_SpanAllColumns | ImGuiSelectableFlags_AllowOverlap)) {
+            const ImGuiIO &io = ImGui::GetIO();
+            const auto anchor = std::find_if(sc.objects.begin(), sc.objects.end(),
+                                             [&](const SceneObject &x) { return x.record == object_anchor_; });
+            if (io.KeyShift && anchor != sc.objects.end()) {
+                // A run from the last one clicked.
+                const size_t from = static_cast<size_t>(anchor - sc.objects.begin());
+                object_sel_.clear();
+                for (size_t r = std::min(from, i); r <= std::max(from, i); ++r) object_sel_.push_back(sc.objects[r].record);
+                hot_object_ = o.record;
+            } else if (io.KeyCtrl) {
+                if (in_sel(o.record)) std::erase(object_sel_, o.record);
+                else object_sel_.push_back(o.record);
+                hot_object_ = in_sel(o.record) ? o.record : (object_sel_.empty() ? 0 : object_sel_.back());
+                object_anchor_ = o.record;
+            } else {
+                const bool off = hot_object_ == o.record && object_sel_.size() <= 1;
+                hot_object_ = off ? 0 : o.record;
+                object_sel_.clear();
+                if (!off) object_sel_.push_back(o.record);
+                object_anchor_ = o.record;
+            }
+        }
+        if (ImGui::IsItemClicked(ImGuiMouseButton_Right) && !in_sel(o.record)) {
+            hot_object_ = o.record;
+            object_sel_.assign(1, o.record);
+            object_anchor_ = o.record;
+        }
+        if (ImGui::BeginPopupContextItem("object menu")) {
+            const std::vector<u32> them = picked.size() > 1 && in_sel(o.record) ? picked : std::vector<u32>{o.record};
+            const std::string what = them.size() > 1 ? " the " + std::to_string(them.size()) + " picked" : "";
+            std::vector<u32> rest;
+            for (const SceneObject &x : sc.objects)
+                if (!x.hidden && std::find(them.begin(), them.end(), x.record) == them.end()) rest.push_back(x.record);
+            if (ImGui::MenuItem(("Hide" + what).c_str())) change = {{them, {}}};
+            if (ImGui::MenuItem(("Show" + what).c_str())) change = {{{}, them}};
+            if (ImGui::MenuItem("Hide others", nullptr, false, !rest.empty())) change = {{rest, {}}};
+            ImGui::EndPopup();
+        }
         if (scroll_to_object_ && hot_object_ == o.record) {
             ImGui::SetScrollHereY(0.5f);
             scroll_to_object_ = false;
         }
+        ImGui::TableNextColumn();
+        bool shown = !o.hidden;
+        if (ImGui::Checkbox("##shown", &shown)) {
+            const std::vector<u32> them = picked.size() > 1 && in_sel(o.record) ? picked : std::vector<u32>{o.record};
+            change = shown ? std::pair<std::vector<u32>, std::vector<u32>>{{}, them}
+                           : std::pair<std::vector<u32>, std::vector<u32>>{them, {}};
+        }
+        ImGui::SetItemTooltip("Clear it to hide the object: the setup leaves it out.");
+        ImGui::TableNextColumn();
+        ImGui::AlignTextToFramePadding();
+        ImGui::Text("%05x", o.record);
         ImGui::SetItemTooltip("its record in the program ROM; the game keeps it at %05x", o.slot);
         ImGui::TableNextColumn();
         ImGui::AlignTextToFramePadding();
@@ -3867,9 +3976,27 @@ void App::objects_tab(const std::vector<SceneInfo> &scenes, int scene) {
         if (rom_input("##w", o.half_w, 0, &v)) set_rom(o.half_w, std::max(v, 0), scene);
         ImGui::TableNextColumn();
         if (rom_input("##h", o.half_h, 0, &v)) set_rom(o.half_h, std::max(v, 0), scene);
+        if (o.hidden) ImGui::PopStyleColor();
         ImGui::PopID();
     }
     ImGui::EndTable();
+    if (change) hide_objects(scene, change->first, change->second);
+}
+
+void App::hide_objects(int scene, const std::vector<u32> &hide, const std::vector<u32> &show) {
+    ScriptWrites out;
+    std::string error;
+    if (!doc_.inspect().hide_objects(scene, hide, show, free_from(), out, error)) {
+        message(error);
+        return;
+    }
+    doc_.begin_edit();
+    for (const ScriptWrites::Write &w : out.writes) doc_.write_bytes("maincpu", w.address, w.bytes);
+    doc_.end_edit();
+    if (doc_.take_bytes_changed()) {
+        timeline_.changed_from(first_frame_of(scene, scene));
+        traced_.stale = true;
+    }
 }
 
 // The first frame on the timeline that can read spawn `st` of

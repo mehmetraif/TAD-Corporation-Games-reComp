@@ -241,10 +241,11 @@ bool Document::redo() {
     return true;
 }
 
-void Document::sync() {
-    if (!decode_) return;
+bool Document::sync() {
+    if (!decode_) return false;
     decode_ = false;
     inspect_->graphics_changed();
+    return true;
 }
 
 romset::LoadedSet Document::rom_files() const {

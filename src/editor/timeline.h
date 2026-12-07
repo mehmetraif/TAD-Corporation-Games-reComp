@@ -111,6 +111,11 @@ public:
         stale_ = true;
         seek(current_);
     }
+    // The same, later: the picture is out of date (the graphics were
+    // edited), and seek(current()) runs the frame again.
+    void picture_changed() {
+        if (current_ > 0) stale_ = true;
+    }
 
     // Holds (or lets go of) a lane's control over frames [from, to).
     void set(int lane, int from, int to, bool on);
@@ -142,9 +147,9 @@ public:
     static constexpr int kThumbW = 64, kThumbH = 56;
     const std::vector<u32> *thumbnail(int f) const;
 
-    // Player 1 can't be hit, every frame: as just after it comes back
-    // (Inspect::play_aids()'s shield), it blinks and nothing hits it, so a
-    // scene can be played through. The game changes: the frames run again.
+    // The players can't be hit, every frame: as just after they come back
+    // (Inspect::play_aids()'s shield), they blink and nothing hits them, so
+    // a scene can be played through. The game changes: the frames run again.
     void set_shield(bool on);
     bool shield() const { return shield_; }
 
@@ -167,7 +172,7 @@ public:
 
     // A text file of the presses ("press p1_b1 120 6" and "length N"), the
     // scene new games begin at ("start-scene N", Inspect::set_start_scene),
-    // "shield" when player 1 can't be hit (set_shield()), and the writes to
+    // "shield" when the players can't be hit (set_shield()), and the writes to
     // work RAM ("poke F ADDRESS VALUE", hex address and value; poke()).
     bool save(const std::filesystem::path &path, std::string &error) const;
     bool load(const std::filesystem::path &path, std::string &error);

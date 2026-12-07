@@ -82,7 +82,8 @@ public:
     bool redo();
 
     // Hands edited graphics to the game (decodes them again); once a frame.
-    void sync();
+    // Whether there were any.
+    bool sync();
     // Edited since loading or the last save.
     bool modified() const {
         return saved_ != static_cast<long>(undo_.size()) || pending_ != nullptr || mod_changed_;

@@ -101,14 +101,18 @@ void Timeline::run(const Inputs &in) {
         if (born.empty()) births_.erase(current_);
         else births_[current_] = std::move(born);
     }
-    // Player 1 can't be hit: its shield's bits kept set, and its time kept
-    // up, while it's about (as frontend::Agent does).
+    // The players can't be hit: their shields' bits kept set, and their
+    // time kept up, while they're about (as frontend::Agent does).
     if (Inspect *inspect = game_.inspect(); shield_ && inspect) {
         const PlayAids aids = inspect->play_aids();
         const RamView ram = inspect->work_ram();
-        if (const u8 flags = aids.shield ? ram.byte(aids.shield) : 0) {
-            if ((flags & aids.shield_bits) != aids.shield_bits) inspect->poke(aids.shield, static_cast<u8>(flags | aids.shield_bits));
-            if (aids.shield_time && ram.byte(aids.shield_time) < aids.shield_min) inspect->poke(aids.shield_time, aids.shield_min);
+        for (int player = 0; player < (aids.player2 ? 2 : 1); ++player) {
+            const u32 on = player ? aids.player2 : 0;
+            const u32 shield = aids.shield + on, time = aids.shield_time ? aids.shield_time + on : 0;
+            if (!aids.in(ram, on)) continue;
+            if (const u8 flags = ram.byte(shield); (flags & aids.shield_bits) != aids.shield_bits)
+                inspect->poke(shield, static_cast<u8>(flags | aids.shield_bits));
+            if (time && ram.byte(time) < aids.shield_min) inspect->poke(time, aids.shield_min);
         }
     }
     // The writes to work RAM as the next frame is reached.

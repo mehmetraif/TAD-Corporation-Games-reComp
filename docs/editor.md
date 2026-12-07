@@ -58,9 +58,9 @@ games' own graphics. `scripts/editor-screenshots.sh` takes them again.
 
 | Window | |
 |--------|--|
-| Game | The game, running, in a white frame with a dark margin around it (20% of the picture's width at the sides, 10% of its height above and below), where marks and boxes off the picture show. Click it to give it the keyboard (the same keys as `tadrecomp`). With *Sprite boxes*, each sprite on screen is outlined. Click a sprite to open its tiles in the editor; Ctrl+click adds it to the sprite group (see PNG in and out). On Blood Bros., a click on an enemy or an object goes to it in the Scenes window instead (its step in the Enemies tab, its record in the Objects tab); its sprite is in the right-click menu. Right-click for a menu of everything under the mouse, front to back: the sprites behind the one on top and, on Blood Bros., the enemy or object there and the scene layout's objects and marks; pick one there. *Layers* hides layers of the picture; right-click one to see it alone. On Blood Bros., *Hit boxes* and *Scene layout* (see below), and *Can't be hit*: player 1 blinks as just after it comes back and nothing hits it, so a scene can be played through; the timeline keeps it (it saves it as `shield`) and runs again with it. F5 (or P, while the game has the keys) pauses, F6 steps a frame, F3 goes back to reset. While the game has the keys, the arrows, Space and Alt are its controls only, and Ctrl+Z (Left Ctrl and Z both fire) doesn't undo. |
+| Game | The game, running, in a white frame with a dark margin around it (20% of the picture's width at the sides, 10% of its height above and below), where marks and boxes off the picture show. Click it to give it the keyboard (the same keys as `tadrecomp`). With *Sprite boxes*, each sprite on screen is outlined. Click a sprite to open its tiles in the editor; Ctrl+click adds it to the sprite group (see PNG in and out). On Blood Bros., a click on an enemy or an object goes to it in the Scenes window instead (its step in the Enemies tab, its record in the Objects tab); its sprite is in the right-click menu. Right-click for a menu of everything under the mouse, front to back: the sprites behind the one on top and, on Blood Bros., the enemy or object there and the scene layout's objects and marks; pick one there. *Layers* hides layers of the picture; right-click one to see it alone. On Blood Bros., *Hit boxes* and *Scene layout* (see below), and *Can't be hit*: players 1 and 2 blink as just after they come back and nothing hits them, so a scene can be played through; the timeline keeps it (it saves it as `shield`) and runs again with it. F5 (or P, while the game has the keys) pauses, F6 steps a frame, F3 goes back to reset. While the game has the keys, the arrows, Space and Alt are its controls only, and Ctrl+Z (Left Ctrl and Z both fire) doesn't undo. |
 | Tiles | Every tile of a bank (text, background, foreground, sprites; each board has its own), in the colour you choose. Click a tile to open it. *W* and *H* open a block of several tiles as one picture. *Down columns* numbers the block's tiles down each column, as Blood Bros.' sprites do. *Sheet PNG out* and *in* take the whole bank as one picture. |
-| Editor | The open tiles as one picture. Pencil, fill and picker tools: the left button uses one pen and the right button the other; X swaps them. It also has flip, copy/paste and clear, and PNG out and in. |
+| Editor | The open tiles as one picture. Pencil, fill and picker tools: the left button uses one pen and the right button the other; X swaps them. It also has flip, copy/paste and clear, and PNG out and in. With the game paused, an edit shows on it at once: the frame on screen runs again with the new tiles, no step needed. |
 | Palette | The palette as the game has it at this moment. Click a colour of the bank you're on to draw in it. *Save* and *Load* write it out and read it back into the ROMs (see Colours). |
 | Tilemaps | A tilemap in video RAM, drawn whole. *Pick* opens a cell's tile; *Paint* puts the open tile into cells. On Blood Bros., paint goes into the scene's map in the program ROM too (see below). |
 | Sprites | The sprites on screen, as the board's sprite list has them. Ctrl+click groups several (a character), *Add touching* groups those around them, and *PNG out* and *in* take the group as one picture. |
@@ -202,7 +202,7 @@ sends each enemy picked in twice: the copy comes in with it, a little to
 the right, with moves of its own, so its mark can be dragged elsewhere (the
 enemy's wait goes to the copy, so the steps after come as they did).
 Right-click a step for the same. *Hide all* and *Show all* do it to every
-enemy of the scene. None of that fits in the script where it
+enemy of the scene, and *Hide others* to every enemy but those picked. None of that fits in the script where it
 is, so the editor writes the script again, whole, in the program ROM's free
 space (the 0xff bytes the dump ends with, from 60000 on Blood Bros.) and
 points the scene at it: it runs on the PCB too, and it's one undo step. A
@@ -213,7 +213,15 @@ marks on the game are grey.
 **Objects.** What a scene's setup routine puts on screen as it begins: the
 things that can be shot to pieces (and a few that can't), each with its
 box (centre, half width and height, on the picture) and the hits it takes.
-The *Objects* tab lists them.
+The *Objects* tab lists them. Pick them as steps are picked (Ctrl+click,
+Shift+click). *Hide* (or clearing an object's *Shown*) keeps it off the
+scene, *Show* puts it back; *Hide all*, *Show all* and *Hide others* (all
+but those picked) are beside them, and in the right-click menu. The setup
+routine reads each object's record from the program; the editor points
+its call at a few instructions in the free space that step over the hidden
+records, so they're never made: it runs on the PCB too, and it's one undo
+step. Showing them all again puts the call back as the dump has it. Hidden
+objects' rows, and their boxes in *Scene layout*, are grey.
 
 On the Game window, **Hit boxes** draws what can hit or be hit, as the game
 has it now: enemies red, objects yellow with the hits left, broken ones

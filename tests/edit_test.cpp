@@ -748,9 +748,10 @@ void aids(const fs::path &sets) {
     Inspect &ins = *s.game->inspect();
     check(frontend::Agent(*s.game).usable(), "Blood Bros.: the agent can play");
     const PlayAids aids = ins.play_aids();
-    check(aids.lives == 0x8086c && aids.shield == 0x80821 && aids.shield_bits == 0x02 && aids.shield_time == 0x80825 &&
+    check(aids.lives == 0x8086c && aids.shield == 0x80821 && aids.shield_bits == 0x03 && aids.shield_time == 0x80825 &&
+              aids.in_game == 0x80820 && aids.player2 == 0x6c0 &&
               aids.aim_x == 0x80898 && aids.aim_y == 0x8089c && aids.bomb == kButton3 && aids.no_kill == 99,
-          "Blood Bros.: player 1's lives, shield and crosshair, dynamite, what can't be killed");
+          "Blood Bros.: player 1's lives, the shield (both players), crosshair, dynamite, what can't be killed");
     const RamView r = ins.work_ram();
     check(ins.poke(0x8086c, 7) && ins.poke(0x8086d, 9) && r.byte(0x8086c) == 7 && r.byte(0x8086d) == 9,
           "poke: a byte of a word, either half");

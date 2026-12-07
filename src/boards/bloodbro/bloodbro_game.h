@@ -8,6 +8,7 @@
 #include <array>
 #include <map>
 #include <span>
+#include <utility>
 #include <vector>
 
 #include "boards/inspect.h"
@@ -42,6 +43,13 @@ std::vector<RamName> ram_names();
 // Inspect::edit_script() on `program`.
 bool edit_script(std::span<const u8> program, int scene, const ScriptEdit &edit, u32 free_from, ScriptWrites &out,
                  std::string &error);
+// The instructions a setup's call to `routine` goes through to skip the
+// records in `skip` (record, its size), leaving their slots empty
+// (hide_objects()).
+std::vector<u8> object_stub(u32 routine, const std::vector<std::pair<u32, u16>> &skip);
+// Inspect::hide_objects() on `program`.
+bool hide_objects(std::span<const u8> program, int scene, const std::vector<u32> &hide, const std::vector<u32> &show,
+                  u32 free_from, ScriptWrites &out, std::string &error);
 // Inspect::move_tile_object() on `program`.
 bool move_tile_object(std::span<const u8> program, int scene, int object, int dx, int dy, ScriptWrites &out,
                       std::string &error);
