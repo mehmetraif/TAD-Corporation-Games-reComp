@@ -79,7 +79,7 @@ target_link_libraries(tadfrontend PUBLIC tadcore)
 target_compile_definitions(tadfrontend PUBLIC TADRECOMP_VERSION="${PROJECT_VERSION}")
 
 # --- editor model (no UI): tile edits, undo, patches ------------------------
-add_library(tadeditcore STATIC src/editor/document.cpp src/editor/scene_trace.cpp src/editor/timeline.cpp)
+add_library(tadeditcore STATIC src/editor/document.cpp src/editor/picture.cpp src/editor/scene_trace.cpp src/editor/timeline.cpp)
 target_link_libraries(tadeditcore PUBLIC tadfrontend)
 
 # --- the 68000 recompiler: C++ from the program in a dump -------------------
@@ -324,7 +324,7 @@ if(TADRECOMP_TESTS)
   target_link_libraries(edit_test PRIVATE tadeditcore)
   target_include_directories(edit_test PRIVATE tests)
   add_test(NAME editor COMMAND edit_test ${CMAKE_CURRENT_BINARY_DIR}/synthetic)
-  set_tests_properties(editor PROPERTIES FIXTURES_REQUIRED "cabal_set;toki_set;bloodbro_set;exzisus_set")
+  set_tests_properties(editor PROPERTIES FIXTURES_REQUIRED "cabal_set;toki_set;bloodbro_set;exzisus_set;demo_set")
   # The editor's window, drawn off screen (Linux: SDL's offscreen driver).
   if(TARGET tadedit AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_test(NAME editor_window COMMAND tadedit --roms ${CMAKE_CURRENT_BINARY_DIR}/synthetic/bloodbro

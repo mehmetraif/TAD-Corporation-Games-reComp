@@ -173,6 +173,28 @@ struct SlotField {
     const char *about = nullptr;
 };
 
+// Where the palette's colours are kept, so the editor can change them in
+// the ROMs.
+struct PaletteSource {
+    enum class Kind {
+        None,
+        // Palette RAM of xBGR 4-4-4 words (Inspect::palette_words()), pen i
+        // at `address` + 2i on the main CPU's bus. The program fills it from
+        // tables of the same words in the region `region` (big-endian), or
+        // a word at a time with `move.w #colour, address`.
+        Program,
+        // PROMs in the region `region`: pen i's red, green and blue are the
+        // low 4 bits of the bytes at i, i + green and i + blue, each giving
+        // the level levels[bits] (0-255).
+        Proms,
+    };
+    Kind kind = Kind::None;
+    std::string region;
+    u32 address = 0;
+    u32 green = 0, blue = 0;
+    u8 levels[16] = {};
+};
+
 struct LiveObject {
     enum class Kind { Enemy, Object };
     Kind kind = Kind::Enemy;
@@ -204,6 +226,11 @@ public:
     // the same. Hidden layers show from the next frame drawn.
     virtual std::vector<std::string> layers() const { return {}; }
     virtual void set_hidden_layers(u32 mask) { (void)mask; }
+
+    // Where palette()'s colours come from, and (Program) the palette RAM's
+    // words as they are now.
+    virtual PaletteSource palette_source() const { return {}; }
+    virtual std::vector<u16> palette_words() const { return {}; }
 
     // The main CPU's work RAM (no video RAM), if the board shows it.
     virtual RamView work_ram() const { return {}; }

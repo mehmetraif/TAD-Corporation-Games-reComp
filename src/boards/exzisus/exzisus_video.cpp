@@ -21,11 +21,11 @@ namespace {
 constexpr u8 kTransparent = 15;
 constexpr u32 kObjects = 0x600;  // object list at the start of each chip's RAM
 
-u8 prom_level(u8 v) {
+}  // namespace
+
+u8 Video::prom_level(u8 v) {
     return static_cast<u8>(0x0e * (v & 1) + 0x1f * ((v >> 1) & 1) + 0x43 * ((v >> 2) & 1) + 0x8f * ((v >> 3) & 1));
 }
-
-}  // namespace
 
 void Video::decode(std::span<const u8> gfx0, std::span<const u8> gfx1, std::span<const u8> proms) {
     for (int j = 0; j < 2; ++j) {

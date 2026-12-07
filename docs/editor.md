@@ -58,12 +58,12 @@ games' own graphics. `scripts/editor-screenshots.sh` takes them again.
 
 | Window | |
 |--------|--|
-| Game | The game, running. Click it to give it the keyboard (the same keys as `tadrecomp`). With *Sprite boxes*, each sprite on screen is outlined. Click a sprite to open its tiles in the editor. *Layers* hides layers of the picture; right-click one to see it alone. On Blood Bros., *Hit boxes* and *Scene layout* (see below). F5 pauses, F6 steps a frame, F3 goes back to reset. |
-| Tiles | Every tile of a bank (text, background, foreground, sprites; each board has its own), in the colour you choose. Click a tile to open it. *W* and *H* open a block of several tiles as one picture. *Down columns* numbers the block's tiles down each column, as Blood Bros.' sprites do. |
+| Game | The game, running. Click it to give it the keyboard (the same keys as `tadrecomp`). With *Sprite boxes*, each sprite on screen is outlined. Click a sprite to open its tiles in the editor; Ctrl+click adds it to the sprite group (see PNG in and out). *Layers* hides layers of the picture; right-click one to see it alone. On Blood Bros., *Hit boxes* and *Scene layout* (see below). F5 pauses, F6 steps a frame, F3 goes back to reset. |
+| Tiles | Every tile of a bank (text, background, foreground, sprites; each board has its own), in the colour you choose. Click a tile to open it. *W* and *H* open a block of several tiles as one picture. *Down columns* numbers the block's tiles down each column, as Blood Bros.' sprites do. *Sheet PNG out* and *in* take the whole bank as one picture. |
 | Editor | The open tiles as one picture. Pencil, fill and picker tools: the left button uses one pen and the right button the other; X swaps them. It also has flip, copy/paste and clear, and PNG out and in. |
-| Palette | The palette as the game has it at this moment. Click a colour of the bank you're on to draw in it. |
+| Palette | The palette as the game has it at this moment. Click a colour of the bank you're on to draw in it. *Save* and *Load* write it out and read it back into the ROMs (see Colours). |
 | Tilemaps | A tilemap in video RAM, drawn whole. *Pick* opens a cell's tile; *Paint* puts the open tile into cells. On Blood Bros., paint goes into the scene's map in the program ROM too (see below). |
-| Sprites | The sprites on screen, as the board's sprite list has them. |
+| Sprites | The sprites on screen, as the board's sprite list has them. Ctrl+click groups several (a character), *Add touching* groups those around them, and *PNG out* and *in* take the group as one picture. |
 | Timeline | The game since reset, frame by frame, with a lane for each control. See below. |
 | Scenes | Blood Bros. only: the game's scenes, where new games begin, and each scene's enemy script and objects. See below. |
 
@@ -220,13 +220,53 @@ window, before you judge its colours. *Grey* shows the pens as a grey ramp.
 Pen 15 is transparent on most banks (pen 3 for Cabal's 2-bit text); the
 editor shows it as the dark backdrop.
 
+The Palette window's *Save* writes the palette as it is now: a `.png` of 16
+squares a row (one a pen), or a `.gpl` (a GIMP palette, which GIMP, Aseprite
+and Krita read). *Load* reads one back and writes the colours that differ
+from the palette now where the ROMs keep them, as one undo step; the game
+runs again from its start to show them. Load it at the frame you saved it
+at: the palette changes with the scene, and every pen that differs is
+written.
+
+- **Exzisus** keeps its palette in PROMs: each pen's 4 bits of red, green
+  and blue, rounded to the nearest level its resistors give.
+- **Cabal, Toki and Blood Bros.** keep it in RAM, which the program fills
+  from tables in the program ROM. The editor finds a row of 16 pens as the
+  table that holds it now (every copy of that table changes, as the game
+  shows the same colours wherever it uses it), or a pen as the instruction
+  that sets it. A pen found neither way is left as it is, and the message
+  lists it: in a fade, the colours aren't the table's, so load at a frame
+  where the scene shows fully.
+
 ## PNG in and out
 
-*PNG out* writes the open block with the colour you see; the transparent pen
-gets alpha 0. *PNG in* reads a picture of the same size. Each pixel goes to the
-nearest pen of the block's colour, and pixels with alpha below 128 go to the
-transparent pen. Draw in any program, but keep to the 16 colours of the
-palette entry you exported with, or the colours will be rounded.
+Draw in any program: graphics go out as PNG and come back in.
+
+- **A block** (the Editor's *PNG out* and *PNG in*): the open tiles as one
+  picture, in the colour you see.
+- **A whole bank** (the Tiles window's *Sheet PNG out* and *in*): every
+  tile of it as one sheet, in the Colour and with the Per row the window
+  has. Read it back with the same two.
+- **A character**: the sprites it's made of, put together as the game draws
+  them. In the Sprites window (or the Game, with Ctrl), Ctrl+click its
+  sprites into the group, or click one and *Add touching*; *PNG out* and
+  *in* take the group. On Blood Bros., the Enemy window does the same for
+  the frame of its animation it shows.
+
+A picture goes out with the transparent pen as alpha 0, and has to come back
+the same size. Each pixel goes to the nearest pen of its colour, and one
+with alpha below 128 to the transparent pen; a pen already of that exact
+colour stays, so two pens of one colour keep apart. Keep to the colours the
+picture went out with, or they're rounded. Only tiles that change are
+written, as one undo step, and the message says how many pixels and tiles
+changed.
+
+A character's pixel goes to the sprite that shows it: the one on top, or
+where that one is transparent the one under it (a flipped sprite's tile
+takes it flipped back). A tile it shows twice takes the copy you changed
+(two different changes: the first, and the message counts the clash). A
+tile is shared by every frame and sprite that uses it, so an edit shows in
+all of them. Clearing a pixel over another sprite shows that one there.
 
 ## Saving
 
@@ -271,5 +311,6 @@ only these programs can run them (not yet).
   its own way: the Enemy window shows the numbers it reads from them, not
   yet the script itself. The other games' enemy tables are still to be
   found.
-- **Palettes**, except Exzisus' PROMs, are written by the game program too,
-  so they can't be saved yet either.
+- **Palettes** load into the ROMs (see Colours) where a colour is in a
+  table or an instruction as the game has it; one the program works out
+  (a fade, say) can't be traced back yet.

@@ -58,6 +58,9 @@ public:
     // dump wasn't kept.
     std::span<const u8> dumped_region(const std::string &name) const { return session_.dumped.region(name); }
     void write_bytes(const std::string &region, u32 offset, std::span<const u8> bytes);
+    // Whether a ROM file of the set holds byte `offset` of the region (an
+    // edit there reaches the files and the PCB).
+    bool rom_file_holds(const std::string &region, u32 offset) const;
     // Whether such bytes changed (written, undone, redone) since the last call.
     bool take_bytes_changed() {
         const bool changed = bytes_changed_;

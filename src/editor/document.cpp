@@ -174,6 +174,15 @@ void Document::write_bytes(const std::string &region, u32 offset, std::span<cons
     if (single) end_edit();
 }
 
+bool Document::rom_file_holds(const std::string &region, u32 offset) const {
+    for (const romset::Rom &rom : set().roms) {
+        if (region != rom.region || offset < rom.offset) continue;
+        const u32 at = offset - rom.offset;
+        if (rom.load == romset::Load::Interleave16 ? at / 2 < rom.size && at % 2 == 0 : at < rom.size) return true;
+    }
+    return false;
+}
+
 void Document::put(const TileEdit &e, bool forward) {
     const std::vector<u8> &v = forward ? e.after : e.before;
     if (e.bank >= 0) {

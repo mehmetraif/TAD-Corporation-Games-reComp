@@ -27,6 +27,10 @@ bool register_program(const Program *program) {
 void set_native_enabled(bool on) { enabled = on; }
 bool native_enabled() { return enabled; }
 
+bool program_matches(const Program &program, std::span<const u8> rom) {
+    return program.rom_size == rom.size() && program.rom_crc == romset::crc32(rom);
+}
+
 const Program *find_program(std::span<const u8> rom) {
     if (!enabled || registry().empty()) return nullptr;
     const u32 crc = romset::crc32(rom);

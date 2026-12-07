@@ -78,6 +78,8 @@ public:
     Inspect *inspect() override { return this; }
     std::vector<GfxBank> gfx_banks() const override;
     std::vector<u32> palette() const override;
+    PaletteSource palette_source() const override;
+    std::vector<u16> palette_words() const override { return {palette_.begin(), palette_.end()}; }
     void graphics_changed() override;
     std::vector<TileLayer> tile_layers() const override;
     Cell cell(int layer, int col, int row) const override;
