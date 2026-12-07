@@ -9,6 +9,7 @@
 #include <SDL3/SDL_main.h>
 
 #include <algorithm>
+#include <functional>
 #include <cctype>
 #include <cmath>
 #include <cstddef>
@@ -68,7 +69,8 @@ constexpr u32 kBackdrop = 0xff302030;  // behind transparent pens
 // player would put them in after reset, and how long after the start the
 // scene may take to come.
 constexpr int kSceneCoinAt = 60, kSceneStartAt = 200, kSceneWithin = 1200;
-// A scene is shown a second after it begins: before, it fades in from black.
+// A scene is shown a second after its enemy script begins: before, it fades
+// in from black, and the first scene of a stage has the stage's card.
 constexpr int kSceneShownAfter = 60;
 
 ImU32 im_colour(u32 argb) {
@@ -230,6 +232,7 @@ private:
     void scenes_window();
     void scene_list(const std::vector<SceneInfo> &scenes, const GameState &g, int shown);
     void go_to_scene(int scene);
+    int scene_shown_at(const Section &x) const;
     void new_game_at(int scene);
     bool reach_scene();
     void enemies_tab(const std::vector<SceneInfo> &scenes, const GameState &g, int scene);
@@ -418,6 +421,14 @@ private:
     // Bring a window to the front (its tab, docked) the next time it's drawn.
     bool focus_editor_ = false, focus_enemy_ = false, focus_scenes_ = true;
     bool scroll_to_step_ = false;  // the Enemies tab shows hot_step_
+    bool scroll_to_object_ = false; // the Objects tab shows hot_object_
+    // An object picked on the game: the Objects tab opens at it.
+    void pick_object(u32 record) {
+        hot_object_ = record;
+        scene_pick_ = -1;
+        scenes_tab_ = 2;
+        scroll_to_object_ = true;
+    }
     u32 scroll_at_ = 0, flash_at_ = 0;  // a step the Enemies tab shows (and lights up for a moment)
     u64 flash_until_ = 0;
     void pick_spawn(u32 at, bool from_list = false) {
@@ -430,6 +441,16 @@ private:
         }
     }
     u32 hot_object_ = 0;      // SceneObject::record picked
+    // The Game window's right-click menu: everything under the mouse, as it
+    // was when clicked.
+    struct GamePick {
+        std::string label;
+        std::function<void()> pick;
+        bool separator_before = false;
+    };
+    std::vector<GamePick> game_picks_;
+    void collect_game_picks(ImVec2 origin, float sx, float sy, ImVec2 mouse);
+    void pick_live(const LiveObject &o);
     bool hit_boxes_ = false;  // what can hit or be hit, as the game has it now
     bool layout_ = true;      // the scene's objects and where its enemies come in, from the ROM
     struct Drag {
@@ -1451,13 +1472,18 @@ void App::game_window() {
         dl->AddRect(a, b, c, 0, 0, hot || grouped ? 2.0f : 1.0f);
     }
     if (hit_boxes_ && !scenes.empty()) {
+        // The object picked (in the Objects tab or on the game) is drawn thick.
+        u32 hot_slot = 0;
+        if (hot_object_ && g.scene >= 0 && g.scene < static_cast<int>(scenes.size()))
+            for (const SceneObject &so : scenes[static_cast<size_t>(g.scene)].objects)
+                if (so.record == hot_object_) hot_slot = so.slot;
         for (const LiveObject &o : doc_.inspect().live_objects()) {
             const ImVec2 a(origin.x + (o.x - o.half_w) * sx, origin.y + (o.y - o.half_h) * sy);
             const ImVec2 b(origin.x + (o.x + o.half_w) * sx, origin.y + (o.y + o.half_h) * sy);
             const ImU32 c = o.broken                               ? IM_COL32(150, 150, 150, 150)
                             : o.kind == LiveObject::Kind::Enemy ? IM_COL32(255, 70, 60, 230)
                                                                 : IM_COL32(255, 210, 0, 220);
-            dl->AddRect(a, b, c);
+            dl->AddRect(a, b, c, 0, 0, hot_slot && o.slot == hot_slot ? 3.0f * scale_ : 1.0f);
             if (!o.broken && o.kind == LiveObject::Kind::Object) {
                 char hits[8];
                 std::snprintf(hits, sizeof hits, "%d", o.hp);
@@ -1484,12 +1510,128 @@ void App::game_window() {
         }
     }
     if (hovered) {
-        ImGui::SetTooltip("sprite %d: %dx%d tiles from %05x, colour %u, at %d,%d\nclick to edit it, Ctrl+click to group it",
+        ImGui::SetTooltip("sprite %d: %dx%d tiles from %05x, colour %u, at %d,%d\nclick to edit it, Ctrl+click to group it\n"
+                          "right-click: everything here (the sprites behind it, the enemy...)",
                           hovered->index, hovered->w, hovered->h, hovered->tiles.empty() ? 0 : hovered->tiles.front(),
                           hovered->colour, hovered->x, hovered->y);
         if (ImGui::IsItemClicked(ImGuiMouseButton_Left)) pick_sprite(*hovered, ImGui::GetIO().KeyCtrl);
     }
+    // Right-click: a menu of everything under the mouse, front to back.
+    if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) {
+        collect_game_picks(origin, sx, sy, mouse);
+        if (!game_picks_.empty()) ImGui::OpenPopup("here");
+    }
+    if (ImGui::BeginPopup("here")) {
+        for (size_t i = 0; i < game_picks_.size(); ++i) {
+            if (game_picks_[i].separator_before) ImGui::Separator();
+            ImGui::PushID(static_cast<int>(i));
+            if (ImGui::MenuItem(game_picks_[i].label.c_str())) game_picks_[i].pick();
+            ImGui::PopID();
+        }
+        ImGui::EndPopup();
+    }
     ImGui::End();
+}
+
+// What is under the mouse on the game, for its right-click menu: the
+// sprites (the first drawn on top), and on boards that know their game the
+// enemies and objects as the game has them now and, with Scene layout, the
+// scene's objects and marks as its ROM has them.
+void App::collect_game_picks(ImVec2 origin, float sx, float sy, ImVec2 mouse) {
+    game_picks_.clear();
+    const auto in = [&](float x0, float y0, float x1, float y1) {
+        return mouse.x >= origin.x + x0 * sx && mouse.x < origin.x + x1 * sx && mouse.y >= origin.y + y0 * sy &&
+               mouse.y < origin.y + y1 * sy;
+    };
+    char buf[160];
+    bool first = true;
+    for (const SpriteInfo &sp : sprites_) {
+        const int tw = doc_.tile_w(sp.bank), th = doc_.tile_h(sp.bank);
+        if (!in(static_cast<float>(sp.x), static_cast<float>(sp.y), static_cast<float>(sp.x + sp.w * tw),
+                static_cast<float>(sp.y + sp.h * th)))
+            continue;
+        std::snprintf(buf, sizeof buf, "sprite %d: %dx%d tiles from %05x, colour %u%s", sp.index, sp.w, sp.h,
+                      sp.tiles.empty() ? 0 : sp.tiles.front(), sp.colour, first ? "  (on top)" : "");
+        game_picks_.push_back({buf, [this, sp] { pick_sprite(sp, ImGui::GetIO().KeyCtrl); }, false});
+        first = false;
+    }
+    const GameState g = doc_.inspect().game_state();
+    const std::vector<SceneInfo> &scenes = doc_.inspect().scenes();
+    if (scenes.empty()) return;
+    bool sep = !game_picks_.empty();
+    for (const LiveObject &o : doc_.inspect().live_objects()) {
+        if (!in(static_cast<float>(o.x - o.half_w), static_cast<float>(o.y - o.half_h), static_cast<float>(o.x + o.half_w),
+                static_cast<float>(o.y + o.half_h)))
+            continue;
+        if (o.kind == LiveObject::Kind::Enemy)
+            std::snprintf(buf, sizeof buf, "enemy %02x, as the game has it now (slot %05x, %d hits)", o.type, o.slot, o.hp);
+        else
+            std::snprintf(buf, sizeof buf, "object %02x, as the game has it now (%d hits left%s)", o.type, o.hp,
+                          o.broken ? ", broken" : "");
+        game_picks_.push_back({buf, [this, o] { pick_live(o); }, sep});
+        sep = false;
+    }
+    if (!layout_ || g.scene < 0 || g.scene >= static_cast<int>(scenes.size())) return;
+    const SceneInfo &sc = scenes[static_cast<size_t>(g.scene)];
+    const VideoInfo v = doc_.game().video();
+    sep = !game_picks_.empty();
+    for (const SceneObject &o : sc.objects) {
+        if (!o.half_w || o.half_w.value <= 0 || o.half_h.value <= 0) continue;
+        const int cx = o.x.value, cy = o.y.value + o.screen_dy;
+        if (!in(static_cast<float>(cx - o.half_w.value), static_cast<float>(cy - o.half_h.value),
+                static_cast<float>(cx + o.half_w.value), static_cast<float>(cy + o.half_h.value)))
+            continue;
+        std::snprintf(buf, sizeof buf, "object %02x in the scene's layout (record %05x)", o.type, o.record);
+        const u32 record = o.record;
+        game_picks_.push_back({buf, [this, record] { pick_object(record); }, sep});
+        sep = false;
+    }
+    // The marks where enemies come in: every spawn at a mark under the mouse.
+    const float r = 7.0f * scale_;
+    for (const SpawnStep &st : sc.steps) {
+        if (st.kind != SpawnStep::Kind::Spawn || !st.x) continue;
+        const float x = static_cast<float>(std::clamp(st.x.value, 2, v.width - 3));
+        const float y = static_cast<float>(std::clamp(st.y.value + st.screen_dy, 2, v.height - 3));
+        if (std::fabs(mouse.x - (origin.x + x * sx)) > r || std::fabs(mouse.y - (origin.y + y * sy)) > r) continue;
+        std::snprintf(buf, sizeof buf, "enemy %02x comes in here (step %05x)", st.type.value, st.at);
+        const u32 at = st.at;
+        game_picks_.push_back({buf, [this, at] {
+                                   scene_pick_ = -1;
+                                   pick_spawn(at);
+                               },
+                               sep});
+        sep = false;
+    }
+}
+
+// A thing on the game as the game has it now: an enemy's spawn in the Enemy
+// window (found by tracing the scene: the slot's life now and the moves it
+// came in with), an object in the Objects tab.
+void App::pick_live(const LiveObject &o) {
+    const GameState g = doc_.inspect().game_state();
+    const std::vector<SceneInfo> &scenes = doc_.inspect().scenes();
+    if (g.scene < 0 || g.scene >= static_cast<int>(scenes.size())) return;
+    const SceneInfo &sc = scenes[static_cast<size_t>(g.scene)];
+    scene_pick_ = -1;
+    if (o.kind == LiveObject::Kind::Object) {
+        for (const SceneObject &so : sc.objects)
+            if (so.slot == o.slot) pick_object(so.record);
+        return;
+    }
+    const std::vector<SlotTable> tables = doc_.inspect().slot_tables();
+    if (tables.empty() || o.slot < tables[0].base || !tables[0].stride) return;
+    const int slot = static_cast<int>((o.slot - tables[0].base) / tables[0].stride);
+    if (traced_.scene != g.scene || traced_.stale) trace_scene(g.scene);
+    const int f = timeline_.current() - 1;
+    for (const SlotLife &l : traced_.lives) {
+        if (l.table != 0 || l.slot != slot || l.first > f || (l.last >= 0 && l.last < f)) continue;
+        for (const SpawnStep &st : sc.steps)
+            if (st.kind == SpawnStep::Kind::Spawn && st.moves == l.origin) {
+                pick_spawn(st.at);
+                return;
+            }
+    }
+    message("That enemy's spawn wasn't found: it came in before the scene's frames traced, or from no step of its script.");
 }
 
 // Every tile of a bank, in the colour chosen; clicking one opens it (or a
@@ -2533,7 +2675,8 @@ void App::scene_layout(const std::vector<SceneInfo> &scenes, int scene, ImVec2 o
         const int cx = o.x.value, cy = o.y.value + o.screen_dy;
         const ImVec2 a = at(cx - o.half_w.value, cy - o.half_h.value), b = at(cx + o.half_w.value, cy + o.half_h.value);
         const bool hot = hot_object_ == o.record;
-        dl->AddRect(a, b, hot ? IM_COL32(130, 255, 255, 255) : IM_COL32(80, 190, 255, 150), 0, 0, hot ? 2.0f : 1.0f);
+        if (hot) dl->AddRect(ImVec2(a.x - 1, a.y - 1), ImVec2(b.x + 1, b.y + 1), IM_COL32(0, 0, 0, 200), 0, 0, 5.0f * scale_);
+        dl->AddRect(a, b, hot ? IM_COL32(130, 255, 255, 255) : IM_COL32(80, 190, 255, 150), 0, 0, hot ? 3.0f * scale_ : 1.0f);
         if (over && mouse.x >= a.x && mouse.x < b.x && mouse.y >= a.y && mouse.y < b.y && (!under || hot)) {
             std::snprintf(buf, sizeof buf, "object %02x (record %05x), %d hits, at %d,%d\ndrag to move it", o.type, o.record,
                           o.hp ? o.hp.value : 0, cx, cy);
@@ -2573,7 +2716,7 @@ void App::scene_layout(const std::vector<SceneInfo> &scenes, int scene, ImVec2 o
             drag_ = Drag{under->x, under->y, scene, mouse};
             doc_.begin_edit();
             if (under->step) pick_spawn(under->step);
-            if (under->object) hot_object_ = under->object;
+            if (under->object) pick_object(under->object);
         }
     }
     if (drag_) {
@@ -2678,12 +2821,23 @@ void App::scenes_window() {
 
 // The scene on the game: where the timeline first plays it, else a new game
 // that begins there.
+// The frame a scene on the timeline is shown at (kSceneShownAfter), or -1
+// while its script hasn't begun.
+int App::scene_shown_at(const Section &x) const {
+    for (int f = x.start; f < x.end; ++f) {
+        const FrameState *st = timeline_.state_at(f);
+        if (st && st->script) return f + kSceneShownAfter;
+    }
+    return -1;
+}
+
 void App::go_to_scene(int scene) {
     for (const Section &x : timeline_.sections())
         if (x.scene == scene && !x.name.starts_with("demo")) {
             scene_goal_ = -1;
             paused_ = true;
-            timeline_.seek(std::min(x.start + kSceneShownAfter, x.end));
+            const int at = scene_shown_at(x);
+            timeline_.seek(std::min(at >= 0 ? at : x.start + kSceneShownAfter, x.end));
             tl_show_now_ = true;
             return;
         }
@@ -2724,7 +2878,8 @@ bool App::reach_scene() {
     for (int n = 0; n < 12; ++n) {
         timeline_.advance(Inputs{});
         for (const Section &x : timeline_.sections())
-            if (x.scene == scene_goal_ && !x.name.starts_with("demo") && timeline_.current() >= x.start + kSceneShownAfter) {
+            if (x.scene == scene_goal_ && !x.name.starts_with("demo") && scene_shown_at(x) >= 0 &&
+                timeline_.current() >= scene_shown_at(x)) {
                 scene_goal_ = -1;
                 paused_ = true;
                 tl_show_now_ = true;
@@ -3056,6 +3211,10 @@ void App::objects_tab(const std::vector<SceneInfo> &scenes, int scene) {
         ImGui::AlignTextToFramePadding();
         if (ImGui::Selectable(rec, hot_object_ == o.record, ImGuiSelectableFlags_SpanAllColumns | ImGuiSelectableFlags_AllowOverlap))
             hot_object_ = hot_object_ == o.record ? 0 : o.record;
+        if (scroll_to_object_ && hot_object_ == o.record) {
+            ImGui::SetScrollHereY(0.5f);
+            scroll_to_object_ = false;
+        }
         ImGui::SetItemTooltip("its record in the program ROM; the game keeps it at %05x", o.slot);
         ImGui::TableNextColumn();
         ImGui::AlignTextToFramePadding();
