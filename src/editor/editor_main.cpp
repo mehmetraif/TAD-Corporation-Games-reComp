@@ -66,11 +66,12 @@ const std::pair<const char *, SDL_Scancode> kKeys[] = {
 constexpr u32 kBackdrop = 0xff302030;  // behind transparent pens
 
 // The Game window shows this much past each edge of the picture (a part of
-// its size), where enemies come in from outside it.
-constexpr float kGameMargin = 0.10f;
+// its size), where enemies come in from outside it: more at the sides,
+// where most do.
+constexpr float kGameMarginX = 0.15f, kGameMarginY = 0.10f;
 // The game's pixels shown past the picture's edges: [-x, width + x).
-int margin_x(const VideoInfo &v) { return static_cast<int>(v.width * kGameMargin); }
-int margin_y(const VideoInfo &v) { return static_cast<int>(v.height * kGameMargin); }
+int margin_x(const VideoInfo &v) { return static_cast<int>(v.width * kGameMarginX); }
+int margin_y(const VideoInfo &v) { return static_cast<int>(v.height * kGameMarginY); }
 
 // A new game at a scene (Blood Bros.'s Scenes window): a coin and start as a
 // player would put them in after reset, and how long after the start the
