@@ -138,6 +138,8 @@ The programs then say `68000: native code generated from …` at start; `--inter
 ./bloodbro --roms ~/roms/bloodbro.zip --patch ~/roms/bloodbro.tadpatch
 ```
 
+Started without `--roms`, it opens empty: *File > Open ROM...*, or drop the zip on its window.
+
 | Window | |
 |--------|--|
 | Game | the game, running; click a sprite to open its tiles |

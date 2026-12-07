@@ -17,6 +17,14 @@ zip named after your mod or to burn EPROMs for your board.
 ```
 
 It takes the programs' options (`--roms`, `--game`, `--patch`, `--saves`...).
+Started without `--roms` (or with one that doesn't open), it opens empty:
+open a set there by its path, with *Browse...* (a zip) or *Folder...* (a
+folder of sets), or drop its zip on the window. *File > Open ROM...* opens
+another set in the same window later, asking first if the edits aren't
+saved (a set that doesn't open leaves the one open as it is; the
+command line's `--patch` and `--game` are only for the first). *About*,
+last on the menu bar, has the version, the licence and the link to the
+source.
 The windows dock into the editor's: drag a window's tab to another place,
 or out to float it; *Windows > Reset layout* puts them back. With
 `--saves DIR` it remembers the layout there. `--open B:CODE[:WxH[c]]`

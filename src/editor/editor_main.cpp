@@ -178,7 +178,8 @@ enum class PathAction {
     ExportPalette,
     ImportPalette,
     SaveTimeline,
-    LoadTimeline
+    LoadTimeline,
+    OpenRoms
 };
 
 // What changes at frame f of a timeline: "coin1 down, p1_b1 up".
@@ -215,16 +216,71 @@ ImU32 lane_colour(const Lane &lane) {
 // The place `names` has for `address` (memory_window()).
 const RamName *ram_name_of(const std::vector<RamName> &names, u32 address);
 
+// The editor's window, its renderer and Dear ImGui: the same for every set
+// opened in it, and before any is.
+class Shell {
+public:
+    ~Shell();
+    bool init(const Options &o, std::string &error);
+    // Without a set: a menu and a page to open one (a zip or a folder, by
+    // its path, a file dialog, or dropped on the window). Gives the path
+    // picked; none: the window closed. `why`: the last one that didn't open.
+    std::optional<fs::path> run_empty(const std::string &why, int frames, const fs::path &screenshot);
+    void screenshot(const fs::path &path);
+
+    SDL_Window *window = nullptr;
+    SDL_Renderer *renderer = nullptr;
+    float scale = 1.0f;
+
+    // A file dialog's answer, from its thread.
+    std::mutex dialog_mutex;
+    std::optional<std::string> dialog_result;
+    void open_dialog(bool folder, const std::string &where);
+
+private:
+    std::string ini_path_;
+    char path_buf_[1024] = {};
+};
+
+const char *const kSourceUrl = "https://github.com/mehmetraif/TAD-Corporation-Games-reComp";
+
+// The About menu, last on the menu bar: what the program is, its version
+// and licence, where its source is; and the set open, if any.
+void about_menu(const romset::SetDef *set) {
+    if (!ImGui::BeginMenu("About")) return;
+    ImGui::Text("TAD reComp editor %s", TADRECOMP_VERSION);
+    ImGui::TextDisabled("Plays TAD Corporation's arcade games (Cabal, Toki, Blood Bros., Exzisus)\n"
+                        "natively from your own ROM dumps, and edits their graphics, scenes,\n"
+                        "enemies and sounds while they run. No ROMs come with it.");
+    ImGui::Separator();
+    if (set) ImGui::Text("Open: %s (%s)", set->title, set->name);
+    else ImGui::TextDisabled("No ROM set open: File > Open ROM...");
+    ImGui::TextDisabled("It plays %zu sets of them (tadedit --list names them).", all_sets().size());
+    ImGui::Separator();
+    ImGui::TextDisabled("Free software: GPL-3.0-or-later (see LICENSE and NOTICE).");
+    const int sdl = SDL_GetVersion();
+    ImGui::TextDisabled("SDL %d.%d.%d, Dear ImGui %s", SDL_VERSIONNUM_MAJOR(sdl), SDL_VERSIONNUM_MINOR(sdl),
+                        SDL_VERSIONNUM_MICRO(sdl), IMGUI_VERSION);
+    if (ImGui::MenuItem("Source code (opens the browser)")) SDL_OpenURL(kSourceUrl);
+    ImGui::SetItemTooltip("%s", kSourceUrl);
+    if (ImGui::MenuItem("Copy the source link")) SDL_SetClipboardText(kSourceUrl);
+    ImGui::EndMenu();
+}
+
 class App {
 public:
-    App(const Options &o, Session &session) : o_(o), session_(session), doc_(session), timeline_(doc_.game()) {
+    App(const Options &o, Session &session, Shell &shell)
+        : o_(o), session_(session), shell_(shell), doc_(session), timeline_(doc_.game()) {
         timeline_.run_edits_later(true);
     }
     ~App();
     bool init(std::string &error);
     // Runs until the window closes, or for `frames` frames if not 0 (then
-    // writing the window to `screenshot`, if given).
-    void run(int frames, const fs::path &screenshot);
+    // writing the window to `screenshot`, if given), or another set is to
+    // be opened (File > Open ROM): then gives its path.
+    std::optional<fs::path> run(int frames, const fs::path &screenshot);
+    // A message at the end of the menu bar, for a few seconds.
+    void say(const std::string &text) { message(text); }
     // Drives the UI as a user would (a stroke on the open block, then
     // Ctrl+Z) and reports what happened: for tests.
     void self_test() { self_test_ = true; }
@@ -339,6 +395,8 @@ private:
     // Whether `path` is where the game's ROMs were loaded from.
     bool is_source_rom(const fs::path &path) const;
     bool ask_quit_ = false, quit_now_ = false;
+    std::optional<fs::path> pending_open_;  // a set to open, once the edits are saved or let go
+    std::optional<fs::path> open_next_;     // a set to open: run() ends with it
     void status_bar();
 
     // Helpers.
@@ -401,6 +459,7 @@ private:
 
     const Options &o_;
     Session &session_;
+    Shell &shell_;
     Document doc_;
     // The game since reset: the game runs through it, and records what is
     // played at its end.
@@ -426,7 +485,6 @@ private:
     float music_seconds_ = 90.0f;
     int wav_code_ = -1, wav_sample_ = -1;  // what WAV out writes
     float scale_ = 1.0f;
-    std::string ini_path_;
 
     // Game.
     bool paused_ = false;
@@ -691,32 +749,36 @@ private:
 
 App::~App() {
     stop_traces();
-    ImGui_ImplSDLRenderer3_Shutdown();
-    ImGui_ImplSDL3_Shutdown();
-    if (ImGui::GetCurrentContext()) ImGui::DestroyContext();
     if (audio_) SDL_DestroyAudioStream(audio_);
     if (test_audio_) SDL_DestroyAudioStream(test_audio_);
-    if (renderer_) SDL_DestroyRenderer(renderer_);
-    if (window_) SDL_DestroyWindow(window_);
+}
+
+Shell::~Shell() {
+    if (ImGui::GetCurrentContext()) {
+        ImGui_ImplSDLRenderer3_Shutdown();
+        ImGui_ImplSDL3_Shutdown();
+        ImGui::DestroyContext();
+    }
+    if (renderer) SDL_DestroyRenderer(renderer);
+    if (window) SDL_DestroyWindow(window);
     SDL_Quit();
 }
 
-bool App::init(std::string &error) {
+bool Shell::init(const Options &o, std::string &error) {
     if (!SDL_Init(SDL_INIT_VIDEO)) {
         error = std::string("SDL: ") + SDL_GetError();
         return false;
     }
-    scale_ = SDL_GetDisplayContentScale(SDL_GetPrimaryDisplay());
-    if (scale_ <= 0) scale_ = 1.0f;
-    const std::string title = std::string("TAD reComp editor - ") + session_.set.def->title;
-    window_ = SDL_CreateWindow(title.c_str(), static_cast<int>(1600 * scale_), static_cast<int>(900 * scale_),
-                               SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
-    if (!window_) {
+    scale = SDL_GetDisplayContentScale(SDL_GetPrimaryDisplay());
+    if (scale <= 0) scale = 1.0f;
+    window = SDL_CreateWindow("TAD reComp editor", static_cast<int>(1600 * scale), static_cast<int>(900 * scale),
+                              SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
+    if (!window) {
         error = std::string("SDL window: ") + SDL_GetError();
         return false;
     }
-    renderer_ = SDL_CreateRenderer(window_, nullptr);
-    if (!renderer_) {
+    renderer = SDL_CreateRenderer(window, nullptr);
+    if (!renderer) {
         error = std::string("SDL renderer: ") + SDL_GetError();
         return false;
     }
@@ -726,10 +788,10 @@ bool App::init(std::string &error) {
     ImGuiIO &io = ImGui::GetIO();
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_DockingEnable;
     io.ConfigDragClickToInputText = true;  // a click on a number types it, a drag changes it
-    if (!o_.saves.empty()) {
+    if (!o.saves.empty()) {
         std::error_code ec;
-        fs::create_directories(o_.saves, ec);
-        ini_path_ = (o_.saves / "tadedit-layout.ini").string();
+        fs::create_directories(o.saves, ec);
+        ini_path_ = (o.saves / "tadedit-layout.ini").string();
         io.IniFilename = ini_path_.c_str();
     } else {
         io.IniFilename = nullptr;
@@ -744,10 +806,130 @@ bool App::init(std::string &error) {
     ImGui::StyleColorsDark();
     ImGuiStyle &style = ImGui::GetStyle();
     style.FrameRounding = 2.0f;
-    style.ScaleAllSizes(scale_);
-    style.FontScaleDpi = scale_;
-    ImGui_ImplSDL3_InitForSDLRenderer(window_, renderer_);
-    ImGui_ImplSDLRenderer3_Init(renderer_);
+    style.ScaleAllSizes(scale);
+    style.FontScaleDpi = scale;
+    ImGui_ImplSDL3_InitForSDLRenderer(window, renderer);
+    ImGui_ImplSDLRenderer3_Init(renderer);
+    std::snprintf(path_buf_, sizeof path_buf_, "%s", o.roms.string().c_str());
+    return true;
+}
+
+void Shell::open_dialog(bool folder, const std::string &where) {
+    auto callback = [](void *self, const char *const *files, int) {
+        if (!files || !files[0]) return;  // failed or cancelled
+        Shell *shell = static_cast<Shell *>(self);
+        std::lock_guard lock(shell->dialog_mutex);
+        shell->dialog_result = files[0];
+    };
+    static const SDL_DialogFileFilter kZip[] = {{"ROM set (zip)", "zip"}};
+    if (folder) SDL_ShowOpenFolderDialog(callback, this, window, where.c_str(), false);
+    else SDL_ShowOpenFileDialog(callback, this, window, kZip, 1, where.c_str(), false);
+}
+
+void Shell::screenshot(const fs::path &path) {
+    SDL_Surface *s = SDL_RenderReadPixels(renderer, nullptr);
+    if (!s) return;
+    SDL_Surface *c = SDL_ConvertSurface(s, SDL_PIXELFORMAT_XRGB8888);
+    SDL_DestroySurface(s);
+    if (!c) return;
+    std::vector<u32> px(static_cast<size_t>(c->w) * c->h);
+    for (int y = 0; y < c->h; ++y)
+        std::memcpy(&px[static_cast<size_t>(y) * c->w], static_cast<const u8 *>(c->pixels) + static_cast<size_t>(y) * c->pitch,
+                    static_cast<size_t>(c->w) * 4);
+    write_png(path, c->w, c->h, px.data());
+    SDL_DestroySurface(c);
+}
+
+std::optional<fs::path> Shell::run_empty(const std::string &why, int frames, const fs::path &screenshot_path) {
+    SDL_SetWindowTitle(window, "TAD reComp editor");
+    std::optional<fs::path> picked;
+    for (int frame = 0;; ++frame) {
+        SDL_Event e;
+        while (SDL_PollEvent(&e)) {
+            ImGui_ImplSDL3_ProcessEvent(&e);
+            if (e.type == SDL_EVENT_QUIT ||
+                (e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED && e.window.windowID == SDL_GetWindowID(window)))
+                return std::nullopt;
+            // A zip or a folder dropped on the window: open it.
+            if (e.type == SDL_EVENT_DROP_FILE && e.drop.data) picked = fs::path(e.drop.data);
+        }
+        {
+            std::lock_guard lock(dialog_mutex);
+            if (dialog_result) {
+                picked = fs::path(*dialog_result);
+                dialog_result.reset();
+            }
+        }
+        if (picked) return picked;
+
+        ImGui_ImplSDLRenderer3_NewFrame();
+        ImGui_ImplSDL3_NewFrame();
+        ImGui::NewFrame();
+        if (ImGui::BeginMainMenuBar()) {
+            if (ImGui::BeginMenu("File")) {
+                if (ImGui::MenuItem("Open ROM...")) open_dialog(false, path_buf_);
+                if (ImGui::MenuItem("Open ROM folder...")) open_dialog(true, path_buf_);
+                ImGui::Separator();
+                if (ImGui::MenuItem("Quit")) return std::nullopt;
+                ImGui::EndMenu();
+            }
+            about_menu(nullptr);
+            ImGui::EndMainMenuBar();
+        }
+        // The page: where to open a set from.
+        const ImGuiViewport *vp = ImGui::GetMainViewport();
+        ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x * 0.5f, vp->WorkPos.y + vp->WorkSize.y * 0.4f),
+                                ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+        ImGui::SetNextWindowSize(ImVec2(620 * scale, 0), ImGuiCond_Always);
+        ImGui::Begin("Open a ROM set", nullptr,
+                     ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize |
+                         ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoDocking);
+        ImGui::TextWrapped("No ROM set is open. Open your dump of one of the games: its zip (bloodbro.zip...), or a "
+                           "folder of sets. File > Open ROM..., Browse below, or drop the zip on this window.");
+        if (!why.empty()) {
+            ImGui::Spacing();
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.55f, 0.45f, 1.0f));
+            ImGui::TextWrapped("Not opened: %s", why.c_str());
+            ImGui::PopStyleColor();
+        }
+        ImGui::Spacing();
+        ImGui::SetNextItemWidth(-1);
+        const bool enter = ImGui::InputTextWithHint("##roms", "path to a zip, or a folder of sets", path_buf_,
+                                                    sizeof path_buf_, ImGuiInputTextFlags_EnterReturnsTrue);
+        if (ImGui::Button("Browse...")) open_dialog(false, path_buf_);
+        ImGui::SameLine();
+        if (ImGui::Button("Folder...")) open_dialog(true, path_buf_);
+        ImGui::SameLine();
+        ImGui::BeginDisabled(!path_buf_[0]);
+        if ((ImGui::Button("Open") || enter) && path_buf_[0]) picked = fs::path(path_buf_);
+        ImGui::EndDisabled();
+        ImGui::Spacing();
+        ImGui::TextDisabled("Sets it plays:");
+        for (const romset::SetDef *d : all_sets()) ImGui::TextDisabled("  %-10s %s", d->name, d->title);
+        ImGui::End();
+
+        ImGui::Render();
+        const ImGuiIO &io = ImGui::GetIO();
+        SDL_SetRenderScale(renderer, io.DisplayFramebufferScale.x, io.DisplayFramebufferScale.y);
+        SDL_SetRenderDrawColor(renderer, 24, 24, 28, 255);
+        SDL_RenderClear(renderer);
+        ImGui_ImplSDLRenderer3_RenderDrawData(ImGui::GetDrawData(), renderer);
+        if (frames && frame + 1 >= frames) {
+            if (!screenshot_path.empty()) screenshot(screenshot_path);
+            return std::nullopt;
+        }
+        SDL_RenderPresent(renderer);
+        SDL_Delay(16);
+    }
+}
+
+bool App::init(std::string &error) {
+    (void)error;
+    window_ = shell_.window;
+    renderer_ = shell_.renderer;
+    scale_ = shell_.scale;
+    const std::string title = std::string("TAD reComp editor - ") + session_.set.def->title;
+    SDL_SetWindowTitle(window_, title.c_str());
 
     if (SDL_InitSubSystem(SDL_INIT_AUDIO)) {
         const SDL_AudioSpec spec{SDL_AUDIO_S16, 1, doc_.game().audio_rate()};
@@ -1085,7 +1267,8 @@ void App::push_audio() {
     SDL_PutAudioStreamData(audio_, a.data(), frame_bytes);
 }
 
-void App::run(int frames, const fs::path &screenshot) {
+std::optional<fs::path> App::run(int frames, const fs::path &screenshot) {
+    open_next_.reset();
     const u64 period = static_cast<u64>(1e9 / doc_.game().video().refresh_hz);
     u64 next = SDL_GetTicksNS();
     bool running = true;
@@ -1097,9 +1280,12 @@ void App::run(int frames, const fs::path &screenshot) {
             // Unsaved edits: ask first.
             if (e.type == SDL_EVENT_QUIT ||
                 (e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED && e.window.windowID == SDL_GetWindowID(window_))) {
+                pending_open_.reset();
                 if (doc_.modified()) ask_quit_ = true;
                 else running = false;
             }
+            // A set's zip or folder dropped on the window: open it instead.
+            if (e.type == SDL_EVENT_DROP_FILE && e.drop.data) do_path(PathAction::OpenRoms, fs::path(e.drop.data));
         }
         {
             std::lock_guard lock(dialog_mutex_);
@@ -1141,7 +1327,7 @@ void App::run(int frames, const fs::path &screenshot) {
         if (self_test_) self_test_step(frame);
         ImGui::NewFrame();
         draw_ui();
-        if (quit_now_) running = false;
+        if (quit_now_ || open_next_) running = false;
         ImGui::Render();
         const ImGuiIO &io = ImGui::GetIO();
         SDL_SetRenderScale(renderer_, io.DisplayFramebufferScale.x, io.DisplayFramebufferScale.y);
@@ -1167,6 +1353,7 @@ void App::run(int frames, const fs::path &screenshot) {
         if (now < next) SDL_DelayNS(next - now);
         else if (now - next > 4 * period) next = now;
     }
+    return quit_now_ ? std::nullopt : open_next_;
 }
 
 // ---------------------------------------------------------------------------
@@ -1481,20 +1668,30 @@ void App::draw_ui() {
 
 void App::quit_popup() {
     if (ask_quit_) {
-        ImGui::OpenPopup("Quit?");
+        ImGui::OpenPopup("Edits not saved###quit");
         ask_quit_ = false;
     }
-    if (!ImGui::BeginPopupModal("Quit?", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
+    if (!ImGui::BeginPopupModal("Edits not saved###quit", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
+    // Quitting, or opening another set (File > Open ROM).
+    const bool open = pending_open_.has_value();
+    if (open) ImGui::Text("Open %s?", pending_open_->string().c_str());
     ImGui::Text("The edits aren't saved in %s.", patch_path_.filename().string().c_str());
-    if (ImGui::Button("Save and quit")) {
+    auto go_on = [&] {
+        if (open) open_next_ = pending_open_;
+        else quit_now_ = true;
+    };
+    if (ImGui::Button(open ? "Save and open" : "Save and quit")) {
         do_path(PathAction::SavePatch, patch_path_);
-        quit_now_ = !doc_.modified();
+        if (!doc_.modified()) go_on();
         ImGui::CloseCurrentPopup();
     }
     ImGui::SameLine();
-    if (ImGui::Button("Quit without saving")) quit_now_ = true;
+    if (ImGui::Button(open ? "Open without saving" : "Quit without saving")) go_on();
     ImGui::SameLine();
-    if (ImGui::Button("Cancel") || ImGui::IsKeyPressed(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();
+    if (ImGui::Button("Cancel") || ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+        pending_open_.reset();
+        ImGui::CloseCurrentPopup();
+    }
     ImGui::EndPopup();
 }
 
@@ -1557,6 +1754,9 @@ void App::shortcuts() {
 void App::menu_bar() {
     if (!ImGui::BeginMainMenuBar()) return;
     if (ImGui::BeginMenu("File")) {
+        if (ImGui::MenuItem("Open ROM..."))
+            ask_path(PathAction::OpenRoms, "Open a ROM set: its zip (bloodbro.zip...), or a folder of sets", o_.roms);
+        ImGui::Separator();
         if (ImGui::MenuItem("Save patch", "Ctrl+S")) do_path(PathAction::SavePatch, patch_path_);
         if (ImGui::MenuItem("Save patch as..."))
             ask_path(PathAction::SavePatch, "Save the edits as a patch (.tadpatch)",
@@ -1638,6 +1838,7 @@ void App::menu_bar() {
         if (ImGui::MenuItem("Reset layout")) reset_layout_ = true;
         ImGui::EndMenu();
     }
+    about_menu(session_.set.def);
     ImGui::Separator();
     if (!doc_.mod_name().empty()) {
         ImGui::TextUnformatted((doc_.mod_name() + (doc_.mod_version().empty() ? "" : " " + doc_.mod_version())).c_str());
@@ -5802,7 +6003,10 @@ void App::path_popup() {
             app->dialog_result_ = files[0];
         };
         const std::string where = path_buf_;
-        if (path_action_ == PathAction::ExportRoms) {
+        if (path_action_ == PathAction::OpenRoms) {
+            static const SDL_DialogFileFilter kSet[] = {{"ROM set (zip)", "zip"}};
+            SDL_ShowOpenFileDialog(callback, this, window_, kSet, 1, where.c_str(), false);
+        } else if (path_action_ == PathAction::ExportRoms) {
             SDL_ShowOpenFolderDialog(callback, this, window_, where.c_str(), false);
         } else {
             static const SDL_DialogFileFilter kPatch[] = {{"TAD reComp patch", "tadpatch"}};
@@ -5827,6 +6031,18 @@ void App::path_popup() {
                 SDL_ShowSaveFileDialog(callback, this, window_, filters, 1, where.c_str());
         }
     }
+    if (path_action_ == PathAction::OpenRoms) {
+        ImGui::SameLine();
+        if (ImGui::Button("Folder...")) {
+            auto callback = [](void *self, const char *const *files, int) {
+                if (!files || !files[0]) return;
+                App *app = static_cast<App *>(self);
+                std::lock_guard lock(app->dialog_mutex_);
+                app->dialog_result_ = files[0];
+            };
+            SDL_ShowOpenFolderDialog(callback, this, window_, path_buf_, false);
+        }
+    }
     ImGui::SameLine();
     ImGui::BeginDisabled(!ready);
     const bool ok = ImGui::Button("OK");
@@ -5848,6 +6064,15 @@ void App::path_popup() {
 void App::do_path(PathAction action, const fs::path &path) {
     std::string error;
     switch (action) {
+    case PathAction::OpenRoms:
+        // Edits not saved: ask first.
+        if (doc_.modified()) {
+            pending_open_ = path;
+            ask_quit_ = true;
+        } else {
+            open_next_ = path;
+        }
+        break;
     case PathAction::SavePatch:
         if (doc_.save_patch(path, error)) {
             patch_path_ = path;
@@ -6063,30 +6288,79 @@ int main(int argc, char **argv) {
         for (const romset::SetDef *s : all_sets()) std::printf("%-10s %s\n", s->name, s->title);
         return 0;
     }
-    Session session;
-    if (!open_session(o, session, error, true)) {
-        std::fprintf(stderr, "%s\n", error.c_str());
-        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "TAD reComp editor", error.c_str(), nullptr);
-        return 1;
-    }
-    if (!session.game->inspect()) {
-        std::fprintf(stderr, "the editor doesn't support this board yet\n");
-        return 1;
-    }
-    App app(o, session);
-    if (!app.init(error)) {
+    // The window first: with no set given, or one that doesn't open, it
+    // opens empty, to open one from there.
+    Shell shell;
+    if (!shell.init(o, error)) {
         std::fprintf(stderr, "%s\n", error.c_str());
         return 1;
     }
-    if (!open.empty() && !app.open_at_start(open)) std::fprintf(stderr, "--open %s: no such tiles\n", open.c_str());
-    if (!timeline.empty() && !app.load_timeline(timeline, at)) return 1;
-    if (self_test) app.self_test();
-    if (scenes_tab >= 0) app.open_scenes_tab(scenes_tab);
-    if (pick_step) app.pick_step(pick_step);
-    if (!script.empty() && !app.load_script(script, error)) {
-        std::fprintf(stderr, "%s\n", error.c_str());
-        return 1;
+    // Opens the set `opts` names for editing; `why` says why not.
+    auto open_set = [](const Options &opts, std::unique_ptr<Session> &out, std::string &why) {
+        auto s = std::make_unique<Session>();
+        if (!open_session(opts, *s, why, true)) return false;
+        if (!s->game->inspect()) {
+            why = std::string("the editor doesn't support ") + s->set.def->title + " yet";
+            return false;
+        }
+        out = std::move(s);
+        return true;
+    };
+    std::unique_ptr<Session> session;
+    std::string why;
+    if (!o.roms.empty() && !open_set(o, session, why)) std::fprintf(stderr, "%s\n", why.c_str());
+    bool first = true;  // the command line's --open, --timeline... are for the first set
+    for (;;) {
+        // Another set: as given on the command line, less its set and patches.
+        auto next_options = [&](const fs::path &roms) {
+            Options n = o;
+            n.roms = roms;
+            n.game.clear();
+            n.patches.clear();
+            return n;
+        };
+        if (!session) {
+            const std::optional<fs::path> next = shell.run_empty(why, frames, screenshot);
+            if (!next) return 0;
+            const Options n = next_options(*next);
+            if (open_set(n, session, why)) {
+                o = n;
+                why.clear();
+            }
+            continue;
+        }
+        std::unique_ptr<Session> next_session;
+        Options next_o;
+        {
+            App app(o, *session, shell);
+            if (!app.init(error)) {
+                std::fprintf(stderr, "%s\n", error.c_str());
+                return 1;
+            }
+            if (first) {
+                first = false;
+                if (!open.empty() && !app.open_at_start(open)) std::fprintf(stderr, "--open %s: no such tiles\n", open.c_str());
+                if (!timeline.empty() && !app.load_timeline(timeline, at)) return 1;
+                if (self_test) app.self_test();
+                if (scenes_tab >= 0) app.open_scenes_tab(scenes_tab);
+                if (pick_step) app.pick_step(pick_step);
+                if (!script.empty() && !app.load_script(script, error)) {
+                    std::fprintf(stderr, "%s\n", error.c_str());
+                    return 1;
+                }
+            }
+            // Until the window closes, or another set opens (this one stays
+            // if it doesn't).
+            for (;;) {
+                const std::optional<fs::path> next = app.run(frames, screenshot);
+                if (!next) return 0;
+                next_o = next_options(*next);
+                std::string not_opened;
+                if (open_set(next_o, next_session, not_opened)) break;
+                app.say("not opened: " + not_opened);
+            }
+        }
+        session = std::move(next_session);
+        o = next_o;
     }
-    app.run(frames, screenshot);
-    return 0;
 }
