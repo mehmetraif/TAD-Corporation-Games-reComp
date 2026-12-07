@@ -140,6 +140,29 @@ int main(int argc, char **argv) {
     t.set_shield(true);
     expect(t.save(file, error) && u.load(file, error) && u.shield(), "can't be hit: saved and loaded");
     t.set_shield(false);
+    // The DIP switches: the timeline keeps them, runs again with them, and
+    // saves them when they aren't the defaults.
+    if (!game.dip_settings().empty()) {
+        const DipSetting &d = game.dip_settings().back();
+        const DipChoice *other = nullptr;
+        for (const DipChoice &c : d.choices)
+            if (!other && (c.value & d.mask) != (t.default_dips() & d.mask)) other = &c;
+        if (other) {
+            const u32 dips = (t.default_dips() & ~d.mask) | (other->value & d.mask);
+            const int was = t.current();
+            t.seek(100);
+            t.set_dips(dips);
+            expect(t.dips() == dips && game.dips() == dips && t.stale(), "a DIP switch changed: the frames run again");
+            t.seek(t.current());
+            expect(t.save(file, error) && u.load(file, error) && u.dips() == dips && check.dips() == dips,
+                   "DIP switches: saved and loaded");
+            t.set_dips(t.default_dips());
+            expect(t.save(file, error) && u.load(file, error) && u.dips() == u.default_dips(),
+                   "the defaults: loaded as the defaults");
+            t.seek(was);
+            u.seek(was);
+        }
+    }
     // A write to work RAM at a frame: there each time the game runs there,
     // saved and loaded (on boards that can write it).
     if (Inspect *ins = game.inspect(); ins && ins->work_ram().words.size() > 0x100) {

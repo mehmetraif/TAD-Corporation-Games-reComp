@@ -90,6 +90,10 @@ public:
     bool played_from(int f) const;
     // Goes to `f` frames since reset.
     void seek(int f);
+    // Runs the next frame on the timeline, as seek() would (with the shield
+    // and the writes to RAM): what a trace of its frames sees is what it
+    // plays (trace_slots()).
+    void step() { run(inputs(current_)); }
     // Throws away the inputs from `f` on: the game goes on from there with
     // what you play.
     void cut(int f);
@@ -154,6 +158,13 @@ public:
     void set_shield(bool on);
     bool shield() const { return shield_; }
 
+    // The DIP switches the game runs with (Game::set_dips(): the difficulty,
+    // the lives...). The game changes: the frames run again.
+    void set_dips(u32 value);
+    u32 dips() const { return game_.dips(); }
+    // As the board has them after it's made (its default settings).
+    u32 default_dips() const { return default_dips_; }
+
     // A byte of work RAM written as frame `f` (1 on) is reached, after frame
     // f - 1 runs (Inspect::poke()): each time the game runs there it holds
     // `value` then, to see what the game does with it. The frames from f
@@ -173,8 +184,10 @@ public:
 
     // A text file of the presses ("press p1_b1 120 6" and "length N"), the
     // scene new games begin at ("start-scene N", Inspect::set_start_scene),
-    // "shield" when the players can't be hit (set_shield()), and the writes to
-    // work RAM ("poke F ADDRESS VALUE", hex address and value; poke()).
+    // "shield" when the players can't be hit (set_shield()), the DIP switches
+    // when they aren't the defaults ("dips VALUE", hex; set_dips()), and the
+    // writes to work RAM ("poke F ADDRESS VALUE", hex address and value;
+    // poke()).
     bool save(const std::filesystem::path &path, std::string &error) const;
     bool load(const std::filesystem::path &path, std::string &error);
 
@@ -199,6 +212,7 @@ private:
     bool states_ = false;  // the game has save states
     bool stale_ = false;   // the inputs of a frame already run changed
     bool shield_ = false;  // set_shield()
+    u32 default_dips_ = 0;
     std::map<int, std::map<u32, u8>> pokes_;
     std::map<int, std::vector<Birth>> births_;  // frame -> the enemies that came in during it
     int old_from_ = std::numeric_limits<int>::max();

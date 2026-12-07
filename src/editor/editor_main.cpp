@@ -339,6 +339,11 @@ private:
     void save_screenshot(const fs::path &path);
     void self_test_step(int frame);
     void set_hidden_layers(u32 mask);
+    // The DIP switches the game runs with: the timeline keeps them (and
+    // saves them), and runs again with them. A setting's menu or combo.
+    void set_dips(u32 value);
+    void dip_menu(const DipSetting &d);
+    bool dip_combo(const DipSetting &d, float width);
     int first_frame_of(int first_scene, int last_scene) const;
     // Changes a number in the program ROM (an edit of scene `scene`): the
     // timeline runs again from where that scene first comes.
@@ -473,6 +478,24 @@ private:
     u32 step_anchor_ = 0;        // where a Shift+click's run begins
     // Bring a window to the front (its tab, docked) the next time it's drawn.
     bool focus_editor_ = false, focus_enemy_ = false, focus_scenes_ = true;
+    // Up and Down (Home, End) in a list whose window has the keyboard, with
+    // nothing typed: the row to pick, from row `at` (-1: none) of `n`; -1:
+    // none pressed. While a list has the keyboard, the keys don't move
+    // between the window's buttons too (list_keys_).
+    bool list_keys_ = false;
+    int list_key(int at, int n) {
+        if (n <= 0 || ImGui::GetIO().WantTextInput || !ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows))
+            return -1;
+        list_keys_ = true;
+        int to = -1;
+        if (ImGui::IsKeyPressed(ImGuiKey_UpArrow)) to = at < 0 ? n - 1 : at - 1;
+        else if (ImGui::IsKeyPressed(ImGuiKey_DownArrow)) to = at < 0 ? 0 : at + 1;
+        else if (ImGui::IsKeyPressed(ImGuiKey_Home, false)) to = 0;
+        else if (ImGui::IsKeyPressed(ImGuiKey_End, false)) to = n - 1;
+        return to < 0 ? -1 : std::clamp(to, 0, n - 1);
+    }
+    int scroll_to_scene_ = -1;     // the Scenes tab shows this row
+    bool scroll_to_sprite_ = false;  // the Sprites list shows hot_sprite_
     bool scroll_to_step_ = false;  // the Enemies tab shows hot_step_
     bool scroll_to_object_ = false; // the Objects tab shows hot_object_
     // An object picked on the game: the Objects tab opens at it.
@@ -712,6 +735,47 @@ bool App::load_timeline(const fs::path &path, int at) {
     timeline_.seek(std::clamp(at, std::min(1, timeline_.length()), timeline_.length()));
     tl_show_now_ = true;
     return true;
+}
+
+void App::set_dips(u32 value) {
+    if (value == timeline_.dips()) return;
+    timeline_.set_dips(value);
+    timeline_.seek(timeline_.current());
+}
+
+// The choice a setting has in `dips` (nullptr: none of them).
+static const DipChoice *dip_choice(const DipSetting &d, u32 dips) {
+    for (const DipChoice &c : d.choices)
+        if ((c.value & d.mask) == (dips & d.mask)) return &c;
+    return nullptr;
+}
+
+void App::dip_menu(const DipSetting &d) {
+    const u32 dips = timeline_.dips();
+    const DipChoice *now = dip_choice(d, dips);
+    const DipChoice *was = dip_choice(d, timeline_.default_dips());
+    if (!ImGui::BeginMenu(d.name.c_str())) return;
+    for (const DipChoice &c : d.choices) {
+        const std::string label = c.label + (&c == was ? " (default)" : "");
+        if (ImGui::MenuItem(label.c_str(), nullptr, &c == now)) set_dips((dips & ~d.mask) | (c.value & d.mask));
+    }
+    ImGui::EndMenu();
+}
+
+bool App::dip_combo(const DipSetting &d, float width) {
+    const u32 dips = timeline_.dips();
+    const DipChoice *now = dip_choice(d, dips);
+    ImGui::SetNextItemWidth(width);
+    bool changed = false;
+    if (ImGui::BeginCombo(d.name.c_str(), now ? now->label.c_str() : "?")) {
+        for (const DipChoice &c : d.choices)
+            if (ImGui::Selectable(c.label.c_str(), &c == now)) {
+                set_dips((dips & ~d.mask) | (c.value & d.mask));
+                changed = true;
+            }
+        ImGui::EndCombo();
+    }
+    return changed;
 }
 
 void App::set_hidden_layers(u32 mask) {
@@ -1382,8 +1446,10 @@ void App::shortcuts() {
     // While the game has the keys, the arrows, Space and Alt are its
     // controls, not the UI's: no moving between buttons, pressing one or
     // going to the menus with them.
-    if (game_focus_) io.ConfigFlags &= ~ImGuiConfigFlags_NavEnableKeyboard;
+    // And while a list has them, Up and Down pick its rows (list_key()).
+    if (game_focus_ || list_keys_) io.ConfigFlags &= ~ImGuiConfigFlags_NavEnableKeyboard;
     else io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+    list_keys_ = false;
     if (io.WantTextInput) return;
     // Left Ctrl and Z both fire: no undo or redo while the game has the keys.
     if (!game_focus_) {
@@ -1454,6 +1520,19 @@ void App::menu_bar() {
         if (ImGui::MenuItem("Load timeline..."))
             ask_path(PathAction::LoadTimeline, "Load a timeline (.tadtimeline)", timeline_path_);
         ImGui::MenuItem("Sound", nullptr, &sound_, audio_ != nullptr);
+        // The board's DIP switches: the timeline keeps them, and the game
+        // runs again with them.
+        if (const std::vector<DipSetting> &dips = doc_.game().dip_settings(); !dips.empty()) {
+            ImGui::Separator();
+            if (ImGui::BeginMenu("DIP switches")) {
+                ImGui::TextDisabled("The game runs again from reset with them;\nthe timeline keeps them (and saves them).");
+                for (const DipSetting &d : dips) dip_menu(d);
+                ImGui::Separator();
+                if (ImGui::MenuItem("All as by default", nullptr, false, timeline_.dips() != timeline_.default_dips()))
+                    set_dips(timeline_.default_dips());
+                ImGui::EndMenu();
+            }
+        }
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("Windows")) {
@@ -1529,6 +1608,16 @@ void App::game_window() {
                               "scene through. The timeline keeps it (and saves it), and runs again with it.");
         ImGui::SameLine();
     }
+    // The difficulty (a DIP switch; the others are in the Game menu).
+    for (const DipSetting &d : game.dip_settings())
+        if (d.name == "Difficulty") {
+            dip_combo(d, 90 * scale_);
+            ImGui::SetItemTooltip("A DIP switch: how hard the game is. The game runs again from reset with it (where\n"
+                                  "a game starts, its rank and the enemy scripts' branches on it change), and the\n"
+                                  "timeline keeps it (and saves it). The other switches: Game > DIP switches.");
+            ImGui::SameLine();
+            break;
+        }
     // Played back, the keys come in where nothing more was played; until
     // then, say so (it looks as if the keys did nothing).
     if (game_focus_ && timeline_.played_from(timeline_.current())) {
@@ -2474,6 +2563,16 @@ void App::sprites_window() {
                       sprite_group_.empty() || sprite_group_.front().tiles.empty() ? 0 : sprite_group_.front().tiles.front());
         sprites_png_buttons(sprite_group_, name);
     }
+    // Up and Down: the sprite before or after, opened in the editor.
+    {
+        int row = -1;
+        for (size_t r = 0; r < sprites_.size(); ++r)
+            if (sprites_[r].index == hot_sprite_) row = static_cast<int>(r);
+        if (const int to = list_key(row, static_cast<int>(sprites_.size())); to >= 0) {
+            pick_sprite(sprites_[static_cast<size_t>(to)], false);
+            scroll_to_sprite_ = true;
+        }
+    }
     if (ImGui::BeginTable("list", 5, ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_BordersInnerV)) {
         ImGui::TableSetupScrollFreeze(0, 1);
         ImGui::TableSetupColumn("#");
@@ -2484,6 +2583,10 @@ void App::sprites_window() {
         ImGui::TableHeadersRow();
         ImGuiListClipper clip;
         clip.Begin(static_cast<int>(sprites_.size()));
+        // The row picked by a key is drawn, so it can be scrolled to.
+        if (scroll_to_sprite_)
+            for (size_t r = 0; r < sprites_.size(); ++r)
+                if (sprites_[r].index == hot_sprite_) clip.IncludeItemByIndex(static_cast<int>(r));
         while (clip.Step()) {
             for (int i = clip.DisplayStart; i < clip.DisplayEnd; ++i) {
                 const SpriteInfo &s = sprites_[static_cast<size_t>(i)];
@@ -2493,6 +2596,10 @@ void App::sprites_window() {
                 std::snprintf(label, sizeof label, "%d", s.index);
                 if (ImGui::Selectable(label, s.index == hot_sprite_ || in_group(s.index), ImGuiSelectableFlags_SpanAllColumns))
                     pick_sprite(s, ImGui::GetIO().KeyCtrl);
+                if (scroll_to_sprite_ && s.index == hot_sprite_) {
+                    ImGui::SetScrollHereY(0.5f);
+                    scroll_to_sprite_ = false;
+                }
                 ImGui::TableNextColumn();
                 ImGui::Text("%d,%d", s.x, s.y);
                 ImGui::TableNextColumn();
@@ -3262,6 +3369,15 @@ void App::scene_list(const std::vector<SceneInfo> &scenes, const GameState &g, i
     const ImGuiTableFlags flags = ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_ScrollY |
                                   ImGuiTableFlags_SizingFixedFit;
     ImGui::TextDisabled("Click a scene to see it on the game, with its enemies and objects.");
+    // Up and Down: the scene before or after, on the game where the timeline
+    // has it (or a new game is all it has), else in the tabs only.
+    if (const int to = list_key(scene_pick_ >= 0 ? scene_pick_ : shown, static_cast<int>(scenes.size())); to >= 0) {
+        scene_pick_ = to;
+        scroll_to_scene_ = to;
+        const bool played = std::any_of(sections.begin(), sections.end(),
+                                        [&](const Section &x) { return x.scene == to && !x.name.starts_with("demo"); });
+        if (played || timeline_has_only_a_new_game()) go_to_scene(to);
+    }
     if (!ImGui::BeginTable("scenes", 6, flags)) return;
     ImGui::TableSetupScrollFreeze(0, 1);
     ImGui::TableSetupColumn("#");
@@ -3282,6 +3398,10 @@ void App::scene_list(const std::vector<SceneInfo> &scenes, const GameState &g, i
         if (ImGui::Selectable(name, shown == static_cast<int>(i), ImGuiSelectableFlags_SpanAllColumns | ImGuiSelectableFlags_AllowOverlap)) {
             scene_pick_ = static_cast<int>(i);
             go_to_scene(static_cast<int>(i));
+        }
+        if (scroll_to_scene_ == static_cast<int>(i)) {
+            ImGui::SetScrollHereY(0.5f);
+            scroll_to_scene_ = -1;
         }
         ImGui::SetItemTooltip("its entry in the scene table: %05x\nthe routine that sets it up: %05x\n%zu objects, %zu script steps%s",
                               sc.entry, sc.setup, sc.objects.size(), sc.steps.size(),
@@ -3566,6 +3686,23 @@ void App::enemies_tab(const std::vector<SceneInfo> &scenes, const GameState &g, 
 
     const ImGuiTableFlags flags = ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_ScrollY |
                                   ImGuiTableFlags_SizingFixedFit;
+    // Up and Down: the step before or after (Shift: the run picked grows).
+    {
+        const auto row = row_of.find(hot_step_);
+        if (const int to = list_key(row == row_of.end() ? -1 : row->second, static_cast<int>(steps.size())); to >= 0) {
+            const u32 at = steps[static_cast<size_t>(to)].at;
+            if (ImGui::GetIO().KeyShift && row_of.count(step_anchor_)) {
+                const int from = row_of[step_anchor_];
+                step_sel_.clear();
+                for (int r = std::min(from, to); r <= std::max(from, to); ++r) step_sel_.push_back(steps[static_cast<size_t>(r)].at);
+            } else {
+                step_sel_.assign(1, at);
+                step_anchor_ = at;
+            }
+            hot_step_ = at;
+            scroll_to_step_ = true;
+        }
+    }
     if (!ImGui::BeginTable("steps", 9, flags)) return;
     ImGui::TableSetupScrollFreeze(0, 1);
     ImGui::TableSetupColumn("#");
@@ -3897,6 +4034,26 @@ void App::objects_tab(const std::vector<SceneInfo> &scenes, int scene) {
 
     const ImGuiTableFlags flags = ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_ScrollY |
                                   ImGuiTableFlags_SizingFixedFit;
+    // Up and Down: the object before or after (Shift: the run picked grows).
+    {
+        const auto row_of_object = [&](u32 record) {
+            for (size_t r = 0; r < sc.objects.size(); ++r)
+                if (sc.objects[r].record == record) return static_cast<int>(r);
+            return -1;
+        };
+        if (const int to = list_key(row_of_object(hot_object_), static_cast<int>(sc.objects.size())); to >= 0) {
+            const u32 record = sc.objects[static_cast<size_t>(to)].record;
+            if (const int from = row_of_object(object_anchor_); ImGui::GetIO().KeyShift && from >= 0) {
+                object_sel_.clear();
+                for (int r = std::min(from, to); r <= std::max(from, to); ++r) object_sel_.push_back(sc.objects[static_cast<size_t>(r)].record);
+            } else {
+                object_sel_.assign(1, record);
+                object_anchor_ = record;
+            }
+            hot_object_ = record;
+            scroll_to_object_ = true;
+        }
+    }
     if (!ImGui::BeginTable("objects", 9, flags)) return;
     ImGui::TableSetupScrollFreeze(0, 1);
     ImGui::TableSetupColumn("#");
@@ -4623,6 +4780,23 @@ void App::enemy_window() {
             life = &l;
             break;
         }
+    // Where the trace can't tell where its moves came from (the game worked
+    // the pointer out, or took it from RAM): the enemy the step sent in, as
+    // the timeline saw it come (Inspect::births()), in its slot then.
+    if (const std::vector<SlotTable> tables = ins.slot_tables(); !life && !tables.empty()) {
+        const SlotTable &t = tables[0];
+        for (auto b = timeline_.births().lower_bound(traced_.from); !life && b != timeline_.births().end() && b->first < traced_.to; ++b)
+            for (const Birth &x : b->second) {
+                if (x.step != step->at || x.slot < t.base || t.stride == 0) continue;
+                const int slot = static_cast<int>((x.slot - t.base) / t.stride);
+                for (const SlotLife &l : traced_.lives)
+                    if (l.table == 0 && l.slot == slot && std::abs(l.first - b->first) <= 1) {
+                        life = &l;
+                        break;
+                    }
+                if (life) break;
+            }
+    }
     if (!life) {
         ImGui::TextWrapped("It didn't come in over the frames traced (%d to %d).", traced_.from, traced_.to - 1);
         ImGui::End();

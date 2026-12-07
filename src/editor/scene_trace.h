@@ -38,9 +38,10 @@ struct SlotLife {
     const TracedField *field(int offset) const;
 };
 
-// Runs the game over timeline frames [from, to), interpreted, tracing the
-// slot tables, then puts it back where the timeline has it. `from` must have
-// been run (it has a snapshot or is reached by seeking).
+// Runs the game over timeline frames [from, to) as the timeline plays them
+// (Timeline::step(): with the shield, the writes to RAM), interpreted,
+// tracing the slot tables, then puts it back where the timeline has it.
+// `from` must have been run (it has a snapshot or is reached by seeking).
 std::vector<SlotLife> trace_slots(Game &game, Timeline &timeline, int from, int to);
 
 }  // namespace tad::editor

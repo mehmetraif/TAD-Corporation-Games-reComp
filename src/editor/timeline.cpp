@@ -46,7 +46,7 @@ void picture(const Game &game, std::vector<u32> &t) {
 
 }  // namespace
 
-Timeline::Timeline(Game &game) : game_(game) {
+Timeline::Timeline(Game &game) : game_(game), default_dips_(game.dips()) {
     game_.reset();
     std::vector<u8> state;
     states_ = game_.save_state(state);
@@ -65,6 +65,12 @@ bool Timeline::is_keyframe(int f) const {
 void Timeline::set_shield(bool on) {
     if (on == shield_) return;
     shield_ = on;
+    changed_from(0);
+}
+
+void Timeline::set_dips(u32 value) {
+    if (value == game_.dips()) return;
+    game_.set_dips(value);
     changed_from(0);
 }
 
@@ -320,6 +326,17 @@ bool Timeline::save(const std::filesystem::path &path, std::string &error) const
     if (const Inspect *inspect = game_.inspect(); inspect && inspect->start_scene() > 0)
         out << "start-scene " << inspect->start_scene() << "\n";
     if (shield_) out << "shield\n";
+    if (game_.dips() != default_dips_) {
+        // The settings that differ, for a reader.
+        std::string what;
+        for (const DipSetting &d : game_.dip_settings())
+            if ((game_.dips() & d.mask) != (default_dips_ & d.mask))
+                for (const DipChoice &c : d.choices)
+                    if ((c.value & d.mask) == (game_.dips() & d.mask)) what += (what.empty() ? "" : ", ") + d.name + ": " + c.label;
+        char line[32];
+        std::snprintf(line, sizeof line, "dips %x", game_.dips());
+        out << line << (what.empty() ? "" : "  # " + what) << "\n";
+    }
     for (const auto &[f, writes] : pokes_)
         for (const auto &[address, value] : writes) {
             char line[48];
@@ -346,6 +363,7 @@ bool Timeline::load(const std::filesystem::path &path, std::string &error) {
     std::string line;
     int number = 0, start_scene = 0;
     bool shield = false;
+    u32 dips = default_dips_;
     std::map<int, std::map<u32, u8>> pokes;
     while (std::getline(in, line)) {
         ++number;
@@ -362,6 +380,16 @@ bool Timeline::load(const std::filesystem::path &path, std::string &error) {
         }
         if (word == "shield") {
             shield = true;
+            continue;
+        }
+        if (word == "dips") {
+            std::string value;
+            if (!(words >> value) || value.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos ||
+                value.size() > 8) {
+                error = path.string() + ":" + std::to_string(number) + ": not DIP switches";
+                return false;
+            }
+            dips = static_cast<u32>(std::stoul(value, nullptr, 16));
             continue;
         }
         if (word == "poke") {
@@ -397,6 +425,7 @@ bool Timeline::load(const std::filesystem::path &path, std::string &error) {
     inputs_ = std::move(inputs);
     if (Inspect *inspect = game_.inspect()) inspect->set_start_scene(start_scene);
     shield_ = shield;
+    game_.set_dips(dips);
     pokes_ = std::move(pokes);
     invalidate_from(0);
     seek(std::min(current_, length()));

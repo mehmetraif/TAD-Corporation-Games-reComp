@@ -25,8 +25,7 @@ std::vector<SlotLife> trace_slots(Game &game, Timeline &timeline, int from, int 
 
     const int back = timeline.current();
     timeline.seek(from);
-    std::vector<u8> start;
-    if (!game.save_state(start)) return lives;
+    if (timeline.current() != from) return lives;
 
     std::map<std::pair<int, int>, size_t> open;  // (table, slot) -> its life
     int frame = from;
@@ -84,12 +83,13 @@ std::vector<SlotLife> trace_slots(Game &game, Timeline &timeline, int from, int 
             return;
         }
     });
-    for (; frame < to; ++frame) game.run_frame(timeline.inputs(frame));
+    // As the timeline plays them: the game as it runs there (with the
+    // players' shield, the writes to RAM), not as the inputs alone would.
+    for (; frame < to; ++frame) timeline.step();
     ins->trace_writes(0, 0, {});
     for (SlotLife &l : lives)
         std::sort(l.fields.begin(), l.fields.end(), [](const TracedField &a, const TracedField &b) { return a.offset < b.offset; });
 
-    game.load_state(start);  // the game is at `from` again, where the timeline thinks it is
     timeline.seek(back);
     return lives;
 }
