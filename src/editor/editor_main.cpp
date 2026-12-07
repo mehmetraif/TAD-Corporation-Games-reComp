@@ -53,6 +53,15 @@ ImU32 im_colour(u32 argb) {
 }
 
 // An SDL texture for a picture the UI draws.
+// The game's pictures and the tiles are pixel art: draw them with nearest
+// sampling, not the backend's default linear sampling, which blurs them.
+void add_pixels(ImDrawList *dl, ImTextureID tex, ImVec2 a, ImVec2 b) {
+    const ImGuiPlatformIO &pio = ImGui::GetPlatformIO();
+    if (pio.DrawCallback_SetSamplerNearest) dl->AddCallback(pio.DrawCallback_SetSamplerNearest, nullptr);
+    dl->AddImage(tex, a, b);
+    if (pio.DrawCallback_SetSamplerLinear) dl->AddCallback(pio.DrawCallback_SetSamplerLinear, nullptr);
+}
+
 class Texture {
 public:
     explicit Texture(SDL_PixelFormat format = SDL_PIXELFORMAT_ARGB8888) : format_(format) {}
@@ -173,6 +182,7 @@ private:
     int tool_ = 0;  // 0 pencil, 1 fill, 2 pick
     int fg_ = 1, bg_ = 0;
     int zoom_ = 12;
+    bool fit_zoom_ = false;  // on the next draw, zoom the canvas to fit the block (at most 12)
     bool grid_ = true;
     int last_x_ = -1, last_y_ = -1;
     std::vector<u8> clip_;
@@ -317,6 +327,7 @@ void App::open_block(const Block &block) {
     fg_ = std::min(fg_, pens - 1);
     bg_ = std::min(bg_, pens - 1);
     show_editor_ = true;
+    fit_zoom_ = true;
 }
 
 void App::select_tile(int bank, u32 code, u32 colour) {
@@ -338,10 +349,12 @@ std::string App::block_name() const {
 bool App::open_at_start(const std::string &what) {
     int bank = 0, w = 1, h = 1;
     unsigned code = 0;
-    const int n = std::sscanf(what.c_str(), "%d:%x:%dx%d", &bank, &code, &w, &h);
+    char order = 0;
+    const int n = std::sscanf(what.c_str(), "%d:%x:%dx%d%c", &bank, &code, &w, &h, &order);
     if (n < 2 || bank < 0 || bank >= static_cast<int>(doc_.banks().size()) || w < 1 || h < 1) return false;
     block_w_ = std::min(w, 16);
     block_h_ = std::min(h, 16);
+    block_columns_ = order == 'c';
     select_tile(bank, code, 0);
     return true;
 }
@@ -615,7 +628,7 @@ void App::game_window() {
     const ImVec2 origin = ImGui::GetCursorScreenPos();
     ImGui::InvisibleButton("screen", ImVec2(w, h));
     ImDrawList *dl = ImGui::GetWindowDrawList();
-    dl->AddImage(game_tex_.id(), origin, ImVec2(origin.x + w, origin.y + h));
+    add_pixels(dl, game_tex_.id(), origin, ImVec2(origin.x + w, origin.y + h));
     const float sx = w / v.width, sy = h / v.height;
     const ImVec2 mouse = ImGui::GetIO().MousePos;
     const SpriteInfo *hovered = nullptr;
@@ -725,8 +738,8 @@ void App::tiles_window() {
             }
         sheet_tex_.update(renderer_, pw, ph, sheet_px_.data());
         const ImVec2 a(origin.x, origin.y + static_cast<float>(first_row * th * z));
-        ImGui::GetWindowDrawList()->AddImage(sheet_tex_.id(), a,
-                                             ImVec2(a.x + static_cast<float>(pw * z), a.y + static_cast<float>(ph * z)));
+        add_pixels(ImGui::GetWindowDrawList(), sheet_tex_.id(), a,
+                   ImVec2(a.x + static_cast<float>(pw * z), a.y + static_cast<float>(ph * z)));
     }
     // The open block's tiles.
     ImDrawList *dl = ImGui::GetWindowDrawList();
@@ -890,6 +903,11 @@ void App::editor_window() {
         block_px_[static_cast<size_t>(i)] = pens[static_cast<size_t>(i)] == bank.transparent ? 0u : pen_colour(bank, block_.colour, pens[static_cast<size_t>(i)]);
     block_tex_.update(renderer_, bw, bh, block_px_.data());
     ImGui::BeginChild("canvas", ImVec2(0, 0), ImGuiChildFlags_Borders, ImGuiWindowFlags_HorizontalScrollbar);
+    if (fit_zoom_) {
+        fit_zoom_ = false;
+        const ImVec2 room = ImGui::GetContentRegionAvail();
+        zoom_ = std::clamp(static_cast<int>(std::min(room.x / static_cast<float>(bw), room.y / static_cast<float>(bh))), 1, 12);
+    }
     const float z = static_cast<float>(zoom_);
     const ImVec2 origin = ImGui::GetCursorScreenPos();
     canvas_origin_ = origin;
@@ -897,7 +915,7 @@ void App::editor_window() {
     ImDrawList *dl = ImGui::GetWindowDrawList();
     const ImVec2 end(origin.x + bw * z, origin.y + bh * z);
     dl->AddRectFilled(origin, end, im_colour(kBackdrop));
-    dl->AddImage(block_tex_.id(), origin, end);
+    add_pixels(dl, block_tex_.id(), origin, end);
     if (grid_ && zoom_ >= 6) {
         for (int x = 1; x < bw; ++x)
             dl->AddLine(ImVec2(origin.x + x * z, origin.y), ImVec2(origin.x + x * z, end.y),
@@ -1047,7 +1065,7 @@ void App::tilemap_window() {
     const ImVec2 origin = ImGui::GetCursorScreenPos();
     ImGui::InvisibleButton("cells", ImVec2(pw * z, ph * z));
     ImDrawList *dl = ImGui::GetWindowDrawList();
-    dl->AddImage(map_tex_.id(), origin, ImVec2(origin.x + pw * z, origin.y + ph * z));
+    add_pixels(dl, map_tex_.id(), origin, ImVec2(origin.x + pw * z, origin.y + ph * z));
     if (map_grid_) {
         for (int c = 1; c < layer.cols; ++c)
             dl->AddLine(ImVec2(origin.x + c * tw * z, origin.y), ImVec2(origin.x + c * tw * z, origin.y + ph * z),
@@ -1279,7 +1297,8 @@ int main(int argc, char **argv) {
     }
     if (o.help) {
         std::printf("tadedit: plays a game and edits its graphics while it runs.\n%s"
-                    "  --open B:CODE[:WxH]  open tiles from the start: bank number, code in hex\n"
+                    "  --open B:CODE[:WxH[c]] open tiles from the start: bank number, code in hex;\n"
+                    "                       c: the block's tiles go down columns\n"
                     "  --ui-frames N        run N frames and quit (tests)\n"
                     "  --ui-screenshot FILE then write the window as PNG\n",
                     usage(argv[0], false).c_str());
