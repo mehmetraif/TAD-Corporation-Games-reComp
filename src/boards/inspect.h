@@ -163,6 +163,28 @@ struct SlotTable {
     int origin = -1;
 };
 
+// A slot table for the editor's database of the game's things: what its
+// slots hold, and which fields have a thing's look and numbers (offsets in
+// the slot; -1: none). Frame and attribute are as frame_sprites() takes
+// them, the position in whole pixels (words), hits a byte, points a long of
+// BCD digits.
+struct CatalogTable {
+    enum class Holds {
+        Enemies,  // enemies, people, animals, and effects (no box)
+        Shots,    // the players' shots
+        Thrown,   // what enemies fire or throw
+        Falling,  // what drops and falls
+    };
+    std::string name;
+    Holds holds = Holds::Enemies;
+    u32 base = 0, stride = 0;
+    int count = 0;
+    int player = 0;  // Shots: whose (0: the first)
+    int frame = -1, attr = -1, x = -1, y = -1, hits = -1, points = -1, half_w = -1, half_h = -1;
+    int damage = -1;  // what one takes off what it hits
+    int origin = -1;  // as SlotTable::origin: where it came from (an enemy's moves)
+};
+
 // What a field of a table's slots is.
 struct SlotField {
     const char *name = nullptr;  // nullptr: not known
@@ -252,6 +274,8 @@ public:
     virtual std::vector<LiveObject> live_objects() const { return {}; }
     // The slot tables, and what a field of a table's slots is.
     virtual std::vector<SlotTable> slot_tables() const { return {}; }
+    // The tables the editor's database plays the scenes to look in.
+    virtual std::vector<CatalogTable> catalog_tables() const { return {}; }
     virtual SlotField slot_field(int table, int offset) const {
         (void)table;
         (void)offset;
