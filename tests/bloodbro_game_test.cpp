@@ -374,6 +374,49 @@ int main() {
     }
     check(bloodbro::object_looks(scenes, 3, p.bytes, {kFrames, 0}, {1, 2}).empty(), "no such scene: none");
 
+    std::printf("bloodbro: moving a tile object\n");
+    {
+        // Its area is columns 0-4, rows 1-6; beside it two more cells.
+        Program q = p;
+        q.words(0x1200 + 2 * (1 * 16 + 5), {0x7777});
+        q.words(0x1200 + 2 * (7 * 16 + 3), {0x6666});
+        auto map_at = [](const Program &r, int col, int row) {
+            const u32 a = 0x1200 + 2 * static_cast<u32>(row * 16 + col);
+            return static_cast<u16>(r.bytes[a] << 8 | r.bytes[a + 1]);
+        };
+        auto word_at = [](const std::vector<u8> &b, u32 a) { return static_cast<int>(b[a] << 8 | b[a + 1]); };
+        auto long_at = [&](const std::vector<u8> &b, u32 a) {
+            return static_cast<u32>(word_at(b, a)) << 16 | static_cast<u32>(word_at(b, a + 2));
+        };
+        auto apply = [](Program r, const ScriptWrites &w) {
+            for (const ScriptWrites::Write &k : w.writes) std::copy(k.bytes.begin(), k.bytes.end(), r.bytes.begin() + k.address);
+            return r;
+        };
+        ScriptWrites w;
+        std::string error;
+        check(bloodbro::move_tile_object(q.bytes, 0, 0, 35, 13, w, error), "two cells right, one down (35, 13 pixels)");
+        const Program moved = apply(q, w);
+        check(map_at(moved, 4, 2) == 0x5001, "its cell in the map goes with it");
+        check(map_at(moved, 0, 1) == 0x7777 && map_at(moved, 1, 1) == 0 && map_at(moved, 3, 1) == 0x6666,
+              "the cells it went over take the place it left: from its right in its rows, from below in its columns");
+        check(word_at(moved.bytes, kRecords + 2) == 72 && word_at(moved.bytes, kRecords + 4) == 96 &&
+                  long_at(moved.bytes, kRecords + 18) == 0x8d088,
+              "its box and the place its script writes go with it");
+        const std::vector<SceneInfo> after = bloodbro::find_scenes(moved.bytes);
+        const std::vector<ObjectLook> l = bloodbro::object_looks(after, 0, moved.bytes, {kFrames, 0}, {1, 2});
+        check(l.size() == 3 && l[0].states.size() == 3 && cell(l[0].states[1], 4, 2, 4, 0x408) &&
+                  cell(l[0].states[1], 4, 3, 0, 0x001) && !at(l[0].states[0], 0, 1),
+              "its steps write where it is now");
+        ScriptWrites back;
+        check(bloodbro::move_tile_object(q.bytes, 0, 0, 0, 0, back, error) && apply(q, back).bytes == q.bytes,
+              "moved by nothing from the program as it was: all as it was (a drag back writes over a move)");
+        check(bloodbro::move_tile_object(q.bytes, 0, 0, 1000, -1000, w, error) &&
+                  word_at(apply(q, w).bytes, kRecords + 2) == 40 + 11 * 16 && word_at(apply(q, w).bytes, kRecords + 4) == 80 - 16,
+              "no further than the map's edge");
+        check(!bloodbro::move_tile_object(q.bytes, 0, 2, 16, 0, w, error) && !error.empty(), "a sprite object: not this way");
+        check(!bloodbro::move_tile_object(q.bytes, 3, 0, 16, 0, w, error), "no such scene");
+    }
+
     // How they play: each state a while, then the fall frame by frame.
     auto frames = [](const std::vector<LookFrame> &play) {
         int n = 0;

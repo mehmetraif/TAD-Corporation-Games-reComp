@@ -299,6 +299,14 @@ struct LiveObject {
     bool broken = false;  // shot to pieces, going
 };
 
+// An enemy on screen now, one that can be hit or not, and the bounds of its
+// picture on the picture's pixels: its frame's sprites where it is.
+struct LivePicture {
+    u32 slot = 0;
+    int type = 0;
+    int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+};
+
 // One of a scene's objects as the game's code has it (Inspect::
 // object_looks), read from the program, not from the game as it runs: as
 // the scene's setup puts it on screen, then as each step of its script
@@ -415,8 +423,23 @@ public:
         error = "This game's enemy scripts aren't known.";
         return false;
     }
+    // The writes to the program ROM that move scenes()[scene].objects
+    // [object], a tile object (SceneObject::tiles), dx, dy pixels on the
+    // screen, to the nearest whole cells: its cells in the map of its layer
+    // (the scene's, or the one an earlier scene left there), its box and
+    // the place its script writes; the cells it goes over take the place it
+    // leaves, so moving it back puts all as it was. From `program` (the
+    // program ROM as it was before a drag, say), the whole map each time.
+    virtual bool move_tile_object(int scene, int object, int dx, int dy, std::span<const u8> program,
+                                  ScriptWrites &out, std::string &error) const {
+        (void)scene, (void)object, (void)dx, (void)dy, (void)program, (void)out;
+        error = "This game's tile objects aren't known.";
+        return false;
+    }
     // What can hit or be hit on screen now.
     virtual std::vector<LiveObject> live_objects() const { return {}; }
+    // The enemies on screen now and where their pictures are.
+    virtual std::vector<LivePicture> enemy_pictures() const { return {}; }
     // The objects of scenes()[scene], one for each (empty: not known).
     virtual std::vector<ObjectLook> object_looks(int scene) const {
         (void)scene;

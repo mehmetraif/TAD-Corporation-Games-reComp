@@ -39,6 +39,9 @@ GameState game_state(const RamView &ram, const std::vector<SceneInfo> &scenes);
 // Inspect::edit_script() on `program`.
 bool edit_script(std::span<const u8> program, int scene, const ScriptEdit &edit, u32 free_from, ScriptWrites &out,
                  std::string &error);
+// Inspect::move_tile_object() on `program`.
+bool move_tile_object(std::span<const u8> program, int scene, int object, int dx, int dy, ScriptWrites &out,
+                      std::string &error);
 // The enemies on screen, and the objects of the scene (`scene` in scenes).
 std::vector<LiveObject> live_objects(const RamView &ram, const std::vector<SceneInfo> &scenes, int scene);
 
@@ -48,6 +51,8 @@ struct FrameTables {
     u32 main = 0, alt = 0;
 };
 FrameTables find_frame_tables(std::span<const u8> program);
+// The enemies on screen and where their pictures are.
+std::vector<LivePicture> enemy_pictures(const RamView &ram, std::span<const u8> program, const FrameTables &t);
 // Frame `frame`'s sprites around (0, 0), drawn with the slot's attribute
 // word `attr` (its colour in the low bits).
 std::vector<SpriteInfo> frame_sprites(std::span<const u8> program, const FrameTables &t, u32 frame, u32 attr);

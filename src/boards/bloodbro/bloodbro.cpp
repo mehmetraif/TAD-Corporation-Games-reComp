@@ -359,6 +359,16 @@ bool Board::edit_script(int scene, const ScriptEdit &edit, u32 free_from, Script
     return bloodbro::edit_script(main_rom_, scene, edit, free_from, out, error);
 }
 
+bool Board::move_tile_object(int scene, int object, int dx, int dy, std::span<const u8> program, ScriptWrites &out,
+                             std::string &error) const {
+    return bloodbro::move_tile_object(program.empty() ? std::span<const u8>(main_rom_) : program, scene, object, dx, dy,
+                                      out, error);
+}
+
+std::vector<LivePicture> Board::enemy_pictures() const {
+    return bloodbro::enemy_pictures(work_ram(), main_rom_, {frames_, frames_alt_});
+}
+
 std::vector<LiveObject> Board::live_objects() const {
     return bloodbro::live_objects(work_ram(), scenes_, game_state().scene);
 }

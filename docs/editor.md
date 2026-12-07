@@ -199,6 +199,24 @@ see which it is. A drag is one undo step. Clicking an object opens the
 Objects tab at it, and clicking a mark the Enemies tab at its step; the
 object picked is drawn thick, here and among the hit boxes.
 
+An object drawn in a tile layer (a foreground or background piece, like
+1-1's saloon front: its tooltip says so) moves with its tiles, a cell (16
+pixels) at a time: its cells in the scene's map go with it, so do its box
+and the place its hits write their tiles, and the cells it goes over take
+the place it leaves (drag it back and all is as it was). The map is the
+one the game copies to video RAM as the scene begins, so this is
+**PCB-compatible** like the rest; if the scene keeps an earlier scene's
+map, that scene changes too.
+
+An enemy on screen can be dragged by its picture (or its red box): press
+on it and move a little, and where it comes in follows the mouse (its
+spawn's X and Y, as in the Enemies tab, which opens at its step; every
+spawn with the same moves too). It works paused or running, and with or
+without *Hit boxes*. A click without a move is still the sprite's (it
+opens its tiles). An enemy is over the blue boxes, so press on the
+saloon's doorway with an enemy in it and the enemy moves; the marks are
+over the enemies.
+
 **The Enemy window** shows the enemy of the spawn picked (in the Enemies
 tab, or its mark on the game): how it looks as it comes in, when it came
 in and went, and every number the game put in its slot, with where in the

@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <map>
@@ -777,6 +778,38 @@ std::vector<std::vector<Write>> script_steps(std::span<const u8> p, u32 script, 
     return steps;
 }
 
+// A tile object's place: the layer and the video RAM its script writes
+// from (its record's +18), its steps, and its area: the cells its steps
+// write and its box, columns c0-c1 and rows r0-r1 of the 16 x 16.
+struct TileArea {
+    int layer = -1;
+    u32 at = 0;
+    std::vector<std::vector<Write>> steps;
+    int c0 = 16, c1 = -1, r0 = 16, r1 = -1;
+    bool empty() const { return layer < 0 || c1 < c0 || r1 < r0; }
+};
+
+TileArea tile_area(std::span<const u8> p, const SceneObject &so) {
+    TileArea t;
+    if (so.record + 22 > p.size()) return t;
+    t.at = long_at(p, so.record + 18);
+    t.layer = layer_at(t.at);
+    if (t.layer < 0) return t;
+    t.steps = script_steps(p, long_at(p, so.record + 14), t.at);
+    auto take = [&](int c, int r) {
+        t.c0 = std::min(t.c0, c), t.c1 = std::max(t.c1, c), t.r0 = std::min(t.r0, r), t.r1 = std::max(t.r1, r);
+    };
+    for (const auto &step : t.steps)
+        for (const Write &k : step)
+            if (k.layer == t.layer) take(k.cell % 16, k.cell / 16);
+    if (so.half_w && so.half_h && so.half_w.value > 0 && so.half_h.value > 0) {
+        const auto cell = [](int px) { return std::clamp(px < 0 ? (px - 15) / 16 : px / 16, 0, 15); };
+        take(cell(so.x.value - so.half_w.value), cell(so.y.value - so.half_h.value));
+        take(cell(so.x.value + so.half_w.value - 1), cell(so.y.value + so.half_h.value - 1));
+    }
+    return t;
+}
+
 // One of a scene's objects, as the looks and the falls need it.
 struct Piece {
     const SceneObject *so = nullptr;
@@ -817,27 +850,13 @@ void apply(std::array<Map, 2> &cells, const std::vector<Write> &step) {
 // step changes it.
 void tile_states(std::span<const u8> p, const std::array<Map, 2> &maps, const std::array<int, 2> &banks, Piece &pc,
                  ObjectLook &l) {
-    const SceneObject &so = *pc.so;
-    if (so.record + 22 > p.size()) return;
-    pc.at = long_at(p, so.record + 18);
-    pc.layer = layer_at(pc.at);
-    if (pc.layer < 0) return;
-    pc.steps = script_steps(p, long_at(p, so.record + 14), pc.at);
-    int c0 = 16, c1 = -1, r0 = 16, r1 = -1;
-    auto take = [&](int c, int r) {
-        c0 = std::min(c0, c), c1 = std::max(c1, c), r0 = std::min(r0, r), r1 = std::max(r1, r);
-    };
-    for (const auto &step : pc.steps)
-        for (const Write &k : step)
-            if (k.layer == pc.layer) take(k.cell % 16, k.cell / 16);
-    if (so.half_w.value > 0 && so.half_h.value > 0) {
-        const auto cell = [](int px) { return std::clamp(px < 0 ? (px - 15) / 16 : px / 16, 0, 15); };
-        take(cell(so.x.value - so.half_w.value), cell(so.y.value - so.half_h.value));
-        take(cell(so.x.value + so.half_w.value - 1), cell(so.y.value + so.half_h.value - 1));
-    }
-    if (c1 < c0 || r1 < r0) return;
-    for (int r = r0; r <= r1; ++r)
-        for (int c = c0; c <= c1; ++c) pc.area[static_cast<size_t>(r * 16 + c)] = true;
+    TileArea t = tile_area(p, *pc.so);
+    pc.at = t.at;
+    pc.layer = t.layer;
+    pc.steps = std::move(t.steps);
+    if (t.empty()) return;
+    for (int r = t.r0; r <= t.r1; ++r)
+        for (int c = t.c0; c <= t.c1; ++c) pc.area[static_cast<size_t>(r * 16 + c)] = true;
     std::array<Map, 2> cells = maps;
     auto state = [&] {
         std::vector<SpriteInfo> out;
@@ -1278,6 +1297,106 @@ std::vector<ObjectLook> object_looks(const std::vector<SceneInfo> &scenes, int s
         if (l.play.empty() && l.states.size() > 1)
             for (size_t s = 0; s < l.states.size(); ++s) l.play.push_back({l.states[s], s ? kStateFrames : kStateFrames * 3 / 2});
     return out;
+}
+
+// An enemy's slot as the object draw routine reads it: its frame at +08,
+// its attribute and colour at +06, x and y at +18 and +1c; its sprites are
+// 16 by 16 tiles.
+std::vector<LivePicture> enemy_pictures(const RamView &ram, std::span<const u8> p, const FrameTables &t) {
+    std::vector<LivePicture> out;
+    const auto word = [&](u32 a) { return static_cast<u16>((ram.byte(a) << 8) | ram.byte(a + 1)); };
+    for (int i = 0; i < ram::kEnemyCount; ++i) {
+        const u32 slot = ram::kEnemySlots + static_cast<u32>(i) * ram::kSlotSize;
+        const int type = ram.byte(slot);
+        if (type == 0 || type >= 0x50) continue;
+        const std::vector<SpriteInfo> parts = frame_at(p, t, word(slot + 0x08), word(slot + 0x06),
+                                                       static_cast<s16>(word(slot + 0x18)), static_cast<s16>(word(slot + 0x1c)));
+        if (parts.empty()) continue;
+        LivePicture l{slot, type, parts[0].x, parts[0].y, parts[0].x, parts[0].y};
+        for (const SpriteInfo &s : parts) {
+            l.x0 = std::min(l.x0, s.x), l.y0 = std::min(l.y0, s.y);
+            l.x1 = std::max(l.x1, s.x + 16 * s.w), l.y1 = std::max(l.y1, s.y + 16 * s.h);
+        }
+        out.push_back(l);
+    }
+    return out;
+}
+
+// A tile object moved by whole cells: in each row of its area the block
+// of its cells comes out and goes in again dc cells on (the cells it moves
+// over close up behind it), then the same in each column, dr cells on; its
+// box and the place in video RAM its script writes from go along. The
+// whole map is written, and the fields, changed or not: written over an
+// earlier move of the same drag, they put back what that one changed.
+bool move_tile_object(std::span<const u8> p, int scene, int object, int dx, int dy, ScriptWrites &out,
+                      std::string &error) {
+    const std::vector<SceneInfo> scenes = find_scenes(p);
+    if (scene < 0 || scene >= static_cast<int>(scenes.size())) {
+        error = "There is no such scene.";
+        return false;
+    }
+    const SceneInfo &sc = scenes[static_cast<size_t>(scene)];
+    if (object < 0 || object >= static_cast<int>(sc.objects.size()) || !sc.objects[static_cast<size_t>(object)].tiles) {
+        error = "That object isn't one of the scene's tile objects.";
+        return false;
+    }
+    const SceneObject &so = sc.objects[static_cast<size_t>(object)];
+    const TileArea t = tile_area(p, so);
+    if (t.empty()) {
+        error = "That object's cells weren't found.";
+        return false;
+    }
+    const SceneMap *map = nullptr;
+    for (int s = scene; s >= 0 && !map; --s)
+        for (const SceneMap &m : scenes[static_cast<size_t>(s)].maps)
+            if (m.layer == t.layer) map = &m;
+    if (!map || map->w != 16 || map->h != 16 || map->address + 0x200 > p.size()) {
+        error = "No scene before it puts a map in that object's layer.";
+        return false;
+    }
+    const auto cells = [](int px) { return static_cast<int>(std::lround(px / 16.0)); };
+    const int dc = std::clamp(cells(dx), -t.c0, 15 - t.c1), dr = std::clamp(cells(dy), -t.r0, 15 - t.r1);
+    const u32 at = t.at + static_cast<u32>(dr * 64 + dc * 2);
+    if (layer_at(at) != t.layer) {
+        error = "Its script would write outside its layer there.";
+        return false;
+    }
+    Map m;
+    for (size_t i = 0; i < 256; ++i) m[i] = word_at(p, map->address + 2 * static_cast<u32>(i));
+    // A run of 16 cells (a row or a column): the block from..to goes by.
+    const auto shift = [](std::array<u16, 16> run, int from, int to, int by) {
+        std::vector<u16> v(run.begin(), run.end());
+        const std::vector<u16> block(v.begin() + from, v.begin() + to + 1);
+        v.erase(v.begin() + from, v.begin() + to + 1);
+        v.insert(v.begin() + from + by, block.begin(), block.end());
+        std::copy(v.begin(), v.end(), run.begin());
+        return run;
+    };
+    for (int r = t.r0; r <= t.r1 && dc; ++r) {
+        std::array<u16, 16> run;
+        for (int c = 0; c < 16; ++c) run[static_cast<size_t>(c)] = m[static_cast<size_t>(r * 16 + c)];
+        run = shift(run, t.c0, t.c1, dc);
+        for (int c = 0; c < 16; ++c) m[static_cast<size_t>(r * 16 + c)] = run[static_cast<size_t>(c)];
+    }
+    for (int c = t.c0 + dc; c <= t.c1 + dc && dr; ++c) {
+        std::array<u16, 16> run;
+        for (int r = 0; r < 16; ++r) run[static_cast<size_t>(r)] = m[static_cast<size_t>(r * 16 + c)];
+        run = shift(run, t.r0, t.r1, dr);
+        for (int r = 0; r < 16; ++r) m[static_cast<size_t>(r * 16 + c)] = run[static_cast<size_t>(r)];
+    }
+    out = {};
+    ScriptWrites::Write cells_out{map->address, {}};
+    for (u16 w : m) cells_out.bytes.insert(cells_out.bytes.end(), {static_cast<u8>(w >> 8), static_cast<u8>(w)});
+    out.writes.push_back(std::move(cells_out));
+    const auto word = [&](const RomValue &v, int value) {
+        const u16 w = static_cast<u16>(value);
+        out.writes.push_back({v.address, {static_cast<u8>(w >> 8), static_cast<u8>(w)}});
+    };
+    word(so.x, so.x.value + 16 * dc);
+    word(so.y, so.y.value + 16 * dr);
+    out.writes.push_back({so.record + 18, {static_cast<u8>(at >> 24), static_cast<u8>(at >> 16), static_cast<u8>(at >> 8),
+                                           static_cast<u8>(at)}});
+    return true;
 }
 
 // A scene's setup loads its colours into the palette's buffer (5554):

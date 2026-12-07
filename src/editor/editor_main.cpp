@@ -270,7 +270,8 @@ private:
         return *free_from_;
     }
     mutable std::optional<u32> free_from_;
-    void scene_layout(const std::vector<SceneInfo> &scenes, int scene, ImVec2 origin, float sx, float sy, bool *took_click);
+    void scene_layout(const std::vector<SceneInfo> &scenes, int scene, ImVec2 origin, float sx, float sy, bool enemy_over,
+                      bool *took_click);
     void enemy_window();
     void database_window();
     void sounds_window();
@@ -492,6 +493,8 @@ private:
     std::vector<GamePick> game_picks_;
     void collect_game_picks(ImVec2 origin, float sx, float sy, ImVec2 mouse);
     void pick_live(const LiveObject &o);
+    u32 spawn_of(const LiveObject &o);
+    u32 record_of(const LiveObject &o) const;
     bool hit_boxes_ = false;  // what can hit or be hit, as the game has it now
     bool layout_ = true;      // the scene's objects and where its enemies come in, from the ROM
     struct Drag {
@@ -499,8 +502,18 @@ private:
         int scene = -1;
         ImVec2 from;
         int read_at = -1;  // the first frame that reads them (set_rom())
+        // A tile object (Inspect::move_tile_object()): its index in the
+        // scene's objects, the program ROM as it was, the cells moved now.
+        int tile_object = -1;
+        std::vector<u8> program;
+        int cells_x = 0, cells_y = 0;
     };
     std::optional<Drag> drag_;
+    void start_drag(int scene, u32 step, u32 record, ImVec2 from);
+    void drag_on(float sx, float sy);
+    // A press on the game over an enemy or object as the game has it now:
+    // moved a little, it drags where that came from.
+    std::optional<LiveObject> live_press_;
     // The Enemy window: a traced run of the picked scene (scene_trace.h).
     struct Traced {
         int scene = -1;
@@ -1558,12 +1571,54 @@ void App::game_window() {
         }
     }
     bool took = false;
-    if (layout_ && g.scene >= 0 && g.scene < static_cast<int>(scenes.size()))
-        scene_layout(scenes, g.scene, origin, sx, sy, &took);
-    else if (drag_) {
+    const bool in_scene = g.scene >= 0 && g.scene < static_cast<int>(scenes.size());
+    // An enemy or object as the game has it now, under the mouse (the enemy
+    // first): pressed and moved a little, it drags where it came from; a
+    // click without a move is the sprite's, as ever. An enemy is over the
+    // scene's objects in the layout; the marks where enemies come in are
+    // over it.
+    std::optional<LiveObject> live;
+    if (in_scene && !drag_ && ImGui::IsItemHovered()) {
+        const auto in = [&](int x0, int y0, int x1, int y1) {
+            return mouse.x >= origin.x + x0 * sx && mouse.x < origin.x + x1 * sx && mouse.y >= origin.y + y0 * sy &&
+                   mouse.y < origin.y + y1 * sy;
+        };
+        // An enemy by its picture (the smallest there), or by its box.
+        int least = 0;
+        for (const LivePicture &p : doc_.inspect().enemy_pictures()) {
+            const int area = (p.x1 - p.x0) * (p.y1 - p.y0);
+            if (!in(p.x0, p.y0, p.x1, p.y1) || (live && area >= least)) continue;
+            least = area;
+            live = LiveObject{};
+            live->slot = p.slot;
+            live->type = p.type;
+        }
+        for (const LiveObject &o : doc_.inspect().live_objects())
+            if (!o.broken && in(o.x - o.half_w, o.y - o.half_h, o.x + o.half_w, o.y + o.half_h) &&
+                (o.kind == LiveObject::Kind::Enemy ? !live || live->kind != LiveObject::Kind::Enemy : !live && record_of(o)))
+                live = o;
+    }
+    if (layout_ && in_scene)
+        scene_layout(scenes, g.scene, origin, sx, sy, live && live->kind == LiveObject::Kind::Enemy, &took);
+    if (took) live.reset();
+    if (ImGui::IsItemActivated()) live_press_ = live;
+    if (live_press_ && !drag_ && ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Left, 4.0f * scale_)) {
+        const LiveObject o = *live_press_;
+        live_press_.reset();
+        const u32 step = o.kind == LiveObject::Kind::Enemy ? spawn_of(o) : 0, record = step ? 0 : record_of(o);
+        if (step || record) start_drag(g.scene, step, record, ImGui::GetIO().MouseClickedPos[ImGuiMouseButton_Left]);
+        else message("That enemy's spawn wasn't found: it came in before the scene's frames traced, or from no step of its script.");
+    }
+    if (!ImGui::IsItemActive()) live_press_.reset();
+    if (drag_ && !in_scene) {
         doc_.end_edit();
         drag_.reset();
     }
+    drag_on(sx, sy);
+    took |= drag_.has_value();
+    // A click on the picture, not a drag.
+    const ImVec2 pulled = ImGui::GetMouseDragDelta(ImGuiMouseButton_Left, 0.0f);
+    const bool clicked = ImGui::IsItemDeactivated() && std::fabs(pulled.x) < 4.0f * scale_ && std::fabs(pulled.y) < 4.0f * scale_;
     // The sprite drawn on top: the earliest in the list on most of these boards.
     if (ImGui::IsItemHovered() && !took) {
         for (const SpriteInfo &s : sprites_) {
@@ -1575,12 +1630,20 @@ void App::game_window() {
             }
         }
     }
+    char drags[96] = "";
+    if (live && live->kind == LiveObject::Kind::Enemy)
+        std::snprintf(drags, sizeof drags, "\ndrag: move where enemy %02x comes in (its spawn's X and Y)", live->type & 0xff);
+    else if (live)
+        std::snprintf(drags, sizeof drags, "\ndrag: move object %02x (its record in the scene's layout)", live->type & 0xff);
     if (hovered) {
-        ImGui::SetTooltip("sprite %d: %dx%d tiles from %05x, colour %u, at %d,%d\nclick to edit it, Ctrl+click to group it\n"
+        ImGui::SetTooltip("sprite %d: %dx%d tiles from %05x, colour %u, at %d,%d\nclick to edit it, Ctrl+click to group it%s\n"
                           "right-click: everything here (the sprites behind it, the enemy...)",
                           hovered->index, hovered->w, hovered->h, hovered->tiles.empty() ? 0 : hovered->tiles.front(),
-                          hovered->colour, hovered->x, hovered->y);
-        if (ImGui::IsItemClicked(ImGuiMouseButton_Left)) pick_sprite(*hovered, ImGui::GetIO().KeyCtrl);
+                          hovered->colour, hovered->x, hovered->y, drags);
+        if (clicked) pick_sprite(*hovered, ImGui::GetIO().KeyCtrl);
+    } else if (live && !took) {
+        ImGui::SetTooltip("%s as the game has it now%s", live->kind == LiveObject::Kind::Enemy ? "an enemy" : "an object",
+                          drags);
     }
     // Right-click: a menu of everything under the mouse, front to back.
     if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) {
@@ -1671,33 +1734,127 @@ void App::collect_game_picks(ImVec2 origin, float sx, float sy, ImVec2 mouse) {
 }
 
 // A thing on the game as the game has it now: an enemy's spawn in the Enemy
-// window (found by tracing the scene: the slot's life now and the moves it
-// came in with), an object in the Objects tab.
+// window, an object in the Objects tab.
 void App::pick_live(const LiveObject &o) {
-    const GameState g = doc_.inspect().game_state();
-    const std::vector<SceneInfo> &scenes = doc_.inspect().scenes();
-    if (g.scene < 0 || g.scene >= static_cast<int>(scenes.size())) return;
-    const SceneInfo &sc = scenes[static_cast<size_t>(g.scene)];
     scene_pick_ = -1;
     if (o.kind == LiveObject::Kind::Object) {
-        for (const SceneObject &so : sc.objects)
-            if (so.slot == o.slot) pick_object(so.record);
+        if (const u32 record = record_of(o)) pick_object(record);
         return;
     }
+    if (const u32 at = spawn_of(o)) pick_spawn(at);
+    else message("That enemy's spawn wasn't found: it came in before the scene's frames traced, or from no step of its script.");
+}
+
+// The step an enemy on screen came in from (0: none found), by tracing the
+// scene: the slot's life now and the moves it came in with.
+u32 App::spawn_of(const LiveObject &o) {
+    const GameState g = doc_.inspect().game_state();
+    const std::vector<SceneInfo> &scenes = doc_.inspect().scenes();
+    if (g.scene < 0 || g.scene >= static_cast<int>(scenes.size())) return 0;
     const std::vector<SlotTable> tables = doc_.inspect().slot_tables();
-    if (tables.empty() || o.slot < tables[0].base || !tables[0].stride) return;
+    if (tables.empty() || o.slot < tables[0].base || !tables[0].stride) return 0;
     const int slot = static_cast<int>((o.slot - tables[0].base) / tables[0].stride);
     if (traced_.scene != g.scene || traced_.stale) trace_scene(g.scene);
+    const SceneInfo &sc = scenes[static_cast<size_t>(g.scene)];
     const int f = timeline_.current() - 1;
     for (const SlotLife &l : traced_.lives) {
         if (l.table != 0 || l.slot != slot || l.first > f || (l.last >= 0 && l.last < f)) continue;
         for (const SpawnStep &st : sc.steps)
-            if (st.kind == SpawnStep::Kind::Spawn && st.moves == l.origin) {
-                pick_spawn(st.at);
-                return;
-            }
+            if (st.kind == SpawnStep::Kind::Spawn && st.moves == l.origin) return st.at;
     }
-    message("That enemy's spawn wasn't found: it came in before the scene's frames traced, or from no step of its script.");
+    return 0;
+}
+
+// The record in the scene's layout of an object on screen (0: none).
+u32 App::record_of(const LiveObject &o) const {
+    const GameState g = doc_.inspect().game_state();
+    const std::vector<SceneInfo> &scenes = doc_.inspect().scenes();
+    if (o.kind != LiveObject::Kind::Object || g.scene < 0 || g.scene >= static_cast<int>(scenes.size())) return 0;
+    for (const SceneObject &so : scenes[static_cast<size_t>(g.scene)].objects)
+        if (so.slot == o.slot) return so.record;
+    return 0;
+}
+
+// A drag on the game begins, from `from` on the screen: of where an enemy
+// comes in (`step`), or of a scene's object (`record`; a tile object by
+// whole cells, its cells with it). One undo step.
+void App::start_drag(int scene, u32 step, u32 record, ImVec2 from) {
+    const std::vector<SceneInfo> &scenes = doc_.inspect().scenes();
+    if (scene < 0 || scene >= static_cast<int>(scenes.size())) return;
+    const SceneInfo &sc = scenes[static_cast<size_t>(scene)];
+    Drag d;
+    d.scene = scene;
+    d.from = from;
+    for (const SpawnStep &st : sc.steps)
+        if (step && st.at == step) {
+            d.x = st.x;
+            d.y = st.y;
+            d.read_at = spawn_read_at(scene, st, true);
+        }
+    for (size_t i = 0; i < sc.objects.size(); ++i) {
+        const SceneObject &so = sc.objects[i];
+        if (!record || so.record != record) continue;
+        d.x = so.x;
+        d.y = so.y;
+        if (so.tiles) {
+            d.tile_object = static_cast<int>(i);
+            const std::span<const u8> rom = doc_.region("maincpu");
+            d.program.assign(rom.begin(), rom.end());
+        }
+    }
+    if (!d.x || !d.y) return;
+    drag_ = std::move(d);
+    doc_.begin_edit();
+    scene_pick_ = -1;
+    if (step) pick_spawn(step);
+    if (record) pick_object(record);
+}
+
+// A drag on the game goes on, what it took moved as far as the mouse from
+// where it was pressed; it ends with the press. The game runs again from
+// the first frame that reads what changed.
+void App::drag_on(float sx, float sy) {
+    if (!drag_) return;
+    if (!ImGui::IsItemActive()) {
+        doc_.end_edit();
+        drag_.reset();
+        return;
+    }
+    const ImVec2 mouse = ImGui::GetIO().MousePos;
+    const int dx = static_cast<int>(std::lround((mouse.x - drag_->from.x) / sx));
+    const int dy = static_cast<int>(std::lround((mouse.y - drag_->from.y) / sy));
+    if (drag_->tile_object < 0) {
+        set_rom(drag_->x, drag_->x.value + dx, drag_->scene, drag_->read_at);
+        set_rom(drag_->y, drag_->y.value + dy, drag_->scene, drag_->read_at);
+        return;
+    }
+    // A tile object: by whole cells, from the program ROM as it was.
+    const int cx = static_cast<int>(std::lround(dx / 16.0)), cy = static_cast<int>(std::lround(dy / 16.0));
+    if (cx == drag_->cells_x && cy == drag_->cells_y) return;
+    drag_->cells_x = cx;
+    drag_->cells_y = cy;
+    ScriptWrites w;
+    std::string error;
+    if (!doc_.inspect().move_tile_object(drag_->scene, drag_->tile_object, dx, dy, drag_->program, w, error)) {
+        message(error);
+        doc_.end_edit();
+        drag_.reset();
+        return;
+    }
+    for (const ScriptWrites::Write &k : w.writes) doc_.write_bytes("maincpu", k.address, k.bytes);
+    if (!doc_.take_bytes_changed()) return;
+    // From where the scene comes, or where the map it moved in comes first.
+    int from = first_frame_of(drag_->scene, drag_->scene);
+    const std::vector<SceneInfo> &scenes = doc_.inspect().scenes();
+    for (const SceneInfo &sc : scenes)
+        for (const SceneMap &m : sc.maps) {
+            int owner = -1, last = -1;
+            if (!w.writes.empty() && m.address == w.writes.front().address &&
+                scene_map(scenes, drag_->scene, m.layer, &owner, &last))
+                from = std::min(from, first_frame_of(owner, last));
+        }
+    timeline_.changed_from(from);
+    traced_.stale = true;
 }
 
 // Every tile of a bank, in the colour chosen; clicking one opens it (or a
@@ -2721,8 +2878,10 @@ int App::first_frame_of(int first_scene, int last_scene) const {
 }
 
 // The scene's objects (their boxes as the program ROM has them) and where
-// its enemies come in, over the game; dragging one moves it in the ROM.
-void App::scene_layout(const std::vector<SceneInfo> &scenes, int scene, ImVec2 origin, float sx, float sy, bool *took_click) {
+// its enemies come in, over the game; dragging one moves it in the ROM (an
+// object not with an enemy over it: the enemy is dragged).
+void App::scene_layout(const std::vector<SceneInfo> &scenes, int scene, ImVec2 origin, float sx, float sy, bool enemy_over,
+                       bool *took_click) {
     const SceneInfo &sc = scenes[static_cast<size_t>(scene)];
     ImDrawList *dl = ImGui::GetWindowDrawList();
     const VideoInfo v = doc_.game().video();
@@ -2730,7 +2889,6 @@ void App::scene_layout(const std::vector<SceneInfo> &scenes, int scene, ImVec2 o
     const bool over = ImGui::IsItemHovered();
     const auto at = [&](int x, int y) { return ImVec2(origin.x + x * sx, origin.y + y * sy); };
     struct Hit {
-        RomValue x, y;
         u32 step = 0, object = 0;
         std::string what;
     };
@@ -2743,10 +2901,11 @@ void App::scene_layout(const std::vector<SceneInfo> &scenes, int scene, ImVec2 o
         const bool hot = hot_object_ == o.record;
         if (hot) dl->AddRect(ImVec2(a.x - 1, a.y - 1), ImVec2(b.x + 1, b.y + 1), IM_COL32(0, 0, 0, 200), 0, 0, 5.0f * scale_);
         dl->AddRect(a, b, hot ? IM_COL32(130, 255, 255, 255) : IM_COL32(80, 190, 255, 150), 0, 0, hot ? 3.0f * scale_ : 1.0f);
-        if (over && mouse.x >= a.x && mouse.x < b.x && mouse.y >= a.y && mouse.y < b.y && (!under || hot)) {
-            std::snprintf(buf, sizeof buf, "object %02x (record %05x), %d hits, at %d,%d\ndrag to move it", o.type, o.record,
-                          o.hp ? o.hp.value : 0, cx, cy);
-            under = Hit{o.x, o.y, 0, o.record, buf};
+        if (over && !enemy_over && mouse.x >= a.x && mouse.x < b.x && mouse.y >= a.y && mouse.y < b.y && (!under || hot)) {
+            std::snprintf(buf, sizeof buf, "object %02x (record %05x), %d hits, at %d,%d\n%s", o.type, o.record,
+                          o.hp ? o.hp.value : 0, cx, cy,
+                          o.tiles ? "drag to move it with its tiles, a cell (16 pixels) at a time" : "drag to move it");
+            under = Hit{0, o.record, buf};
         }
     }
     // A mark where enemies come in (on the picture's edge for those that
@@ -2776,33 +2935,15 @@ void App::scene_layout(const std::vector<SceneInfo> &scenes, int scene, ImVec2 o
             std::snprintf(buf, sizeof buf, "enemy %02x comes in at %d,%d (step %05x)%s%s\ndrag to move where it comes in",
                           st->type.value, pos.first, pos.second, st->at, st->hidden ? ", hidden" : "",
                           list.size() > 1 ? (", and " + std::to_string(list.size() - 1) + " more here").c_str() : "");
-            under = Hit{st->x, st->y, st->at, 0, buf};
+            under = Hit{st->at, 0, buf};
         }
     }
     if (under) {
         *took_click = true;
         if (!drag_) ImGui::SetTooltip("%s", under->what.c_str());
-        if (ImGui::IsItemActivated()) {
-            drag_ = Drag{under->x, under->y, scene, mouse};
-            for (const SpawnStep &st : sc.steps)
-                if (under->step && st.at == under->step) drag_->read_at = spawn_read_at(scene, st, true);
-            doc_.begin_edit();
-            if (under->step) pick_spawn(under->step);
-            if (under->object) pick_object(under->object);
-        }
+        if (ImGui::IsItemActivated() && !drag_) start_drag(scene, under->step, under->object, mouse);
     }
-    if (drag_) {
-        *took_click = true;
-        if (ImGui::IsItemActive()) {
-            const int dx = static_cast<int>(std::lround((mouse.x - drag_->from.x) / sx));
-            const int dy = static_cast<int>(std::lround((mouse.y - drag_->from.y) / sy));
-            set_rom(drag_->x, drag_->x.value + dx, drag_->scene, drag_->read_at);
-            set_rom(drag_->y, drag_->y.value + dy, drag_->scene, drag_->read_at);
-        } else {
-            doc_.end_edit();
-            drag_.reset();
-        }
-    }
+    if (drag_) *took_click = true;
 }
 
 // The game's scenes, on boards that know their game: each with its enemy
@@ -4116,7 +4257,8 @@ void App::enemy_window() {
     if (scenes.empty() || ins.slot_tables().empty()) return;
     ImGui::SetNextWindowPos(ImVec2(984 * scale_, 590 * scale_), ImGuiCond_FirstUseEver);
     ImGui::SetNextWindowSize(ImVec2(608 * scale_, 420 * scale_), ImGuiCond_FirstUseEver);
-    if (focus_enemy_) {
+    // Not while a drag on the game goes on: that would end it.
+    if (focus_enemy_ && !drag_) {
         ImGui::SetNextWindowFocus();
         focus_enemy_ = false;
     }
