@@ -647,7 +647,12 @@ std::vector<u8> build(std::span<const u8> p, const Places &s, u32 origin, std::v
     // 5P, 4P and 6P on the bottom one (where the credits, the continues and
     // the Start texts were). Pair 0's players' scores are the game's own;
     // in a continue, CONT and its count; waiting, START (a credit or free
-    // play) or COIN, and the credits, by turns.
+    // play) or COIN, and the credits, by turns. Players 3 to 6 have their
+    // lives and dynamite as well, as a line of the game's own HUD letters:
+    // the ball, the lives after this one, the stick (the bottom left of the
+    // dynamite's four), its count; 3P's under its block, the others' on
+    // the line over the enemy gauge's (pair 0's sticks' counts are at its
+    // ends).
     {
         const int digits = a.label();
         const u32 hook = a.here();
@@ -657,10 +662,12 @@ std::vector<u8> build(std::span<const u8> p, const Places &s, u32 origin, std::v
         };
         struct Block {
             int n;
-            u32 at;
+            u32 at, stock;
         };
-        for (const Block &b : {Block{0, kHudTop}, Block{2, kHudTop + 22}, Block{1, kHudTop + 44}, Block{4, kHudBottom},
-                               Block{3, kHudBottom + 22}, Block{5, kHudBottom + 44}}) {
+        constexpr u32 kStockLine = kHudBottom - 2 * 0x40, kUnderTop = kHudTop + 0x40;
+        for (const Block &b : {Block{0, kHudTop, 0}, Block{2, kHudTop + 22, kUnderTop + 26}, Block{1, kHudTop + 44, 0},
+                               Block{4, kHudBottom, kStockLine + 6}, Block{3, kHudBottom + 22, kStockLine + 26},
+                               Block{5, kHudBottom + 44, kStockLine + 46}}) {
             const int k = b.n / 2, j = b.n % 2;
             const u32 obj = (j ? kPlayer2 : kPlayer1) + kWindowOffset + static_cast<u32>(k) * kPairWindowSize;
             const u32 colour = j ? 0x2000 : 0x1000;
@@ -705,6 +712,28 @@ std::vector<u8> build(std::span<const u8> p, const Places &s, u32 origin, std::v
             a.bind(blank);
             text("        ");
             a.bind(next);
+            if (b.stock) {
+                const int none = a.label(), done = a.label();
+                a.w(0x43f9), a.l(b.stock);                                        // lea stock, a1
+                a.w(0x4a39), a.l(obj), a.branch(0x6700, none);                     // tst.b in
+                a.w(0x0c39), a.w(0x28), a.l(obj + 0x30), a.branch(0x6700, none);  // cmpi.b #$28, move
+                a.w(0x32fc), a.w(colour | 0x364);                                 // the ball
+                a.w(0x7000), a.w(0x1039), a.l(obj + 0x4c);  // moveq #0, d0; move.b lives, d0
+                a.w(0x5300), a.w(0x6a02), a.w(0x7000);      // subq.b #1, d0; bpl.s; moveq #0, d0
+                a.w(0x0c00), a.w(9), a.w(0x6302), a.w(0x7009);  // cmpi.b #9, d0; bls.s; moveq #9, d0
+                a.w(0x0640), a.w(0x30), a.w(0x32c0);            // addi.w #'0', d0; move.w d0, (a1)+
+                text(" ");
+                a.w(0x32fc), a.w(colour | 0x361);              // the stick
+                a.w(0x7000), a.w(0x1039), a.l(obj + 0x4d);     // moveq #0, d0; move.b dynamite, d0
+                a.w(0x0c40), a.w(99), a.w(0x6302), a.w(0x7063);  // cmpi.w #99, d0; bls.s; moveq #99, d0
+                a.w(0x80fc), a.w(10);                            // divu.w #10, d0
+                a.w(0x3200), a.w(0x0641), a.w(0x30), a.w(0x32c1);  // the tens
+                a.w(0x4840), a.w(0x0640), a.w(0x30), a.w(0x32c0);  // swap d0: the ones
+                a.branch(0x6000, done);
+                a.bind(none);
+                text("      ");
+                a.bind(done);
+            }
         }
         a.rts();
         // digits: d2+1 BCD bytes from a0 as digits at a1.

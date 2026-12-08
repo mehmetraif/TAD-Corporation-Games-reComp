@@ -1006,7 +1006,9 @@ players 1, 3 and 5 on player 1's side (cowboys), 2, 4 and 6 on player
 1UP's size for each: 1UP, 3P and 2UP on the top line (the hi score's
 place), 5P, 4P and 6P on the bottom one; a player in a continue shows
 CONT and its count, one who isn't in START (or COIN) and the credits, by
-turns. With only players 1 and 2 in, the game plays as it did. It's an
+turns. Players 3 to 6 have their lives after this one and their dynamite
+as a short line (a ball and a stick, as on the corners' icons): 3P's
+under its block, the others' over the enemy gauge. With only players 1 and 2 in, the game plays as it did. It's an
 edit, and undoes like one; the board side and where the code goes are in
 `docs/hardware/bloodbro.md`.
 
