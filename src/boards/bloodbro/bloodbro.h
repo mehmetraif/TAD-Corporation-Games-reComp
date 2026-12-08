@@ -195,8 +195,8 @@ public:
         return bloodbro::edit_animation(rom(), index, frames, loop, out, error);
     }
     Hud hud() const override { return bloodbro::hud(rom()); }
-    bool move_hud(int part, int row, int column, ScriptWrites &out, std::string &error) const override {
-        return bloodbro::move_hud(rom(), part, row, column, out, error);
+    bool move_hud(int part, int row, int column, u32 free_from, ScriptWrites &out, std::string &error) const override {
+        return bloodbro::move_hud(rom(), part, row, column, free_from, out, error);
     }
     Fades fades() const override { return bloodbro::fades(rom()); }
     bool edit_fades(const Fades &fades, u32 free_from, ScriptWrites &out, std::string &error) const override {

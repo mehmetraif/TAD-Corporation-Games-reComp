@@ -214,9 +214,19 @@ bool edit_animation(std::span<const u8> program, int index, const std::vector<u3
 // has (2, 4 or 6), and the writes that make it `count` (2 takes them out).
 int players(std::span<const u8> program);
 bool set_players(std::span<const u8> program, int count, u32 free_from, ScriptWrites &out, std::string &error);
+// Their HUD, drawn by the block's own code: each player's block (its number
+// and score, 10 letters) and players 3 to 6's lives and dynamite (7), each
+// at `place`, the text RAM address its lea loads. None with two players.
+struct PlayersHud {
+    int player = 0;
+    bool stock = false;  // lives and dynamite
+    u32 place = 0;
+};
+std::vector<PlayersHud> players_hud(std::span<const u8> program);
 
 // Inspect::hud() and move_hud() (bloodbro_hud.cpp).
 Hud hud(std::span<const u8> program);
-bool move_hud(std::span<const u8> program, int part, int row, int column, ScriptWrites &out, std::string &error);
+bool move_hud(std::span<const u8> program, int part, int row, int column, u32 free_from, ScriptWrites &out,
+              std::string &error);
 
 }  // namespace tad::bloodbro

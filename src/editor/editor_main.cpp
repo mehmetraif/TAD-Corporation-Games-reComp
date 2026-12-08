@@ -9284,7 +9284,7 @@ void App::move_hud_part(int part, int row, int column) {
     const std::string name = hud.parts[static_cast<size_t>(part)].name;
     ScriptWrites out;
     std::string error;
-    if (!doc_.inspect().move_hud(part, row, column, out, error)) {
+    if (!doc_.inspect().move_hud(part, row, column, free_from(), out, error)) {
         message(error);
         return;
     }

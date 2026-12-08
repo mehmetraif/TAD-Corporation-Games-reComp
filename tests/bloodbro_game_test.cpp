@@ -1757,13 +1757,14 @@ int main() {
         }
         ScriptWrites out;
         std::string error;
-        const auto moved = [&](int part, int row, int column) {
-            std::vector<u8> r = rom;
+        const auto moved_in = [&](const std::vector<u8> &from, int part, int row, int column, u32 free_from) {
+            std::vector<u8> r = from;
             out = {};
-            if (!bloodbro::move_hud(rom, part, row, column, out, error)) return std::vector<u8>{};
+            if (!bloodbro::move_hud(from, part, row, column, free_from, out, error)) return std::vector<u8>{};
             for (const ScriptWrites::Write &w : out.writes) std::copy(w.bytes.begin(), w.bytes.end(), r.begin() + w.address);
             return r;
         };
+        const auto moved = [&](int part, int row, int column) { return moved_in(rom, part, row, column, 0); };
         std::vector<u8> r = moved(0, 5, 11);
         check(!r.empty() && lng(r, 0x1002) == 0x8d800 + 5 * 0x40 + 22 && wd(r, 0x1700 + 22) == 0 && wd(r, 0x1700 + 40) == 0 &&
                   wd(r, 0x1700) == 0x100 && wd(r, 0x1700 + 44) == 0x116,
@@ -1792,7 +1793,38 @@ int main() {
         check(bloodbro::hud(missing).parts.empty() && moved(0, 3, 0).size() == rom.size(),
               "a routine not found: no HUD (the full one still moves)");
         ScriptWrites none;
-        check(!bloodbro::move_hud(missing, 0, 3, 0, none, error) && none.writes.empty(), "and none moved");
+        check(!bloodbro::move_hud(missing, 0, 3, 0, 0, none, error) && none.writes.empty(), "and none moved");
+
+        // The top line kept as a game ends and put back for the attract
+        // screens. With room, TOP, 1UP or 2UP off it makes copies of both
+        // that keep and put back each of the three where it is.
+        std::vector<u8> kept = rom;
+        put16(kept, 0x1800, {0x43f9, 0x0008, 0xd880, 0x41f9, 0x0008, 0x5b04, 0x7e1f, 0x30d9, 0x51cf, 0xfffc, 0x4e75});
+        put16(kept, 0x1820, {0x41f9, 0x0008, 0x5b04, 0x43f9, 0x0008, 0xd880, 0x7e1f, 0x32d8, 0x51cf, 0xfffc, 0x4e75});
+        std::fill(kept.begin() + 0x6000, kept.end(), u8{0xff});
+        r = moved_in(kept, 1, 2, 1, 0x6000);
+        check(!r.empty() && wd(r, 0x1800) == 0x43f9 && wd(r, 0x1702) == 0x100, "1UP along the top line: no copies, the picture as before");
+        r = moved_in(kept, 0, 5, 11, 0x6000);
+        const u32 keep = lng(r, 0x1802), back = lng(r, 0x1822);
+        check(!r.empty() && wd(r, 0x1800) == 0x4ef9 && wd(r, 0x1820) == 0x4ef9 && keep >= 0x6010 && back == keep + 62 &&
+                  wd(r, 0x1806) == 0x41f9 && wd(r, 0x1826) == 0x43f9,
+              "TOP to row 5: the keeping and putting back jump to copies in the free room");
+        check(!r.empty() && lng(r, keep + 2) == 0x8d800 + 5 * 0x40 + 22 && lng(r, keep + 8) == 0x85b04 + 22 &&
+                  lng(r, keep + 22) == 0x8d880 && lng(r, keep + 28) == 0x85b04 && lng(r, keep + 42) == 0x8d8ac &&
+                  lng(r, keep + 48) == 0x85b04 + 44 && wd(r, keep + 60) == 0x4e75 && lng(r, back + 2) == 0x85b04 + 22 &&
+                  lng(r, back + 8) == 0x8d800 + 5 * 0x40 + 22 && wd(r, back + 14) == 0x32d8,
+              "each part kept from where it is, in the slot its letters have in the picture");
+        check(!r.empty() && wd(r, 0x1700 + 22) == 0x10b && wd(r, 0x1700 + 40) == 0x114, "the picture left as it is");
+        const Hud with = bloodbro::hud(r);
+        check(with.parts.size() == 9 && with.parts[0].places == std::vector<u32>{0x1002, keep + 2, back + 8} &&
+                  with.parts[1].places == std::vector<u32>{0x1022, keep + 22, back + 28},
+              "the copies' places are the parts'");
+        std::vector<u8> r2 = moved_in(r, 1, 20, 3, 0x6000);
+        check(!r2.empty() && lng(r2, keep + 22) == 0x8d800 + 20 * 0x40 + 6 && lng(r2, back + 28) == 0x8d800 + 20 * 0x40 + 6 &&
+                  lng(r2, keep + 28) == 0x85b04 && lng(r2, 0x1802) == keep,
+              "then 1UP off it too: the copies follow, no more made");
+        check(moved_in(kept, 0, 5, 11, 0).size() == kept.size() && wd(kept, 0x1800) == 0x43f9 && !out.writes.empty(),
+              "with no room given: as before (off the picture)");
     }
 
     // Sprite frames: the code that reads the tables, the tables (every frame

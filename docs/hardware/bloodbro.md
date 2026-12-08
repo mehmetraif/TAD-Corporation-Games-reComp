@@ -101,6 +101,9 @@ The board, in native mode only:
 The program never writes pens 256-1023: its palette upload (001108)
 copies 256 pens each to 08e800, 08f600, 08f000 and 08f200, and its own
 writes to the sprite palettes (00eaa8, 0219a0, 02667c) stay in 11 to 14.
+Bank 3's pens (768-1023, 08ee00-08efff), which no layer shows, are the
+code's own RAM: the copy of palettes 0-2 at 08ee00-08ee5f, the attract
+byte at 08ee60, the kept scores at 08ee64-08ee7b.
 
 A pair's RAM: 080000-080001 (the Starts, new and held), 080016-080019 (the
 sticks and buttons), 080820-08159f (the two players with their shots,
@@ -118,8 +121,10 @@ code; tried on bloodbroja only):
 | 0145b6, 0145c6 | the sticks (a80), the shots (17fde) |
 | 0145c0 | the players (15e20); 080058 bit 3 (all walking off) and bit 5 (all down in a continue: a boss starts over, 2ab92) over every pair; the gauge's emptying (15f0c) for all |
 | 0145de | the names (14b56): pair 0's; the others' bits 5 and 7 of 080821 and 080ee1 cleared |
-| 0145f6 | the HUD (14fe2, past its first call): six blocks of 1UP's size, all on top: 1UP 2UP 3P on the top line (08d880, 08d896, 08d8ac) and 4P 5P 6P on the line under it (08d8c0, 08d8d6, 08d8ec), each with its player's number (1P to 6P, in text palettes 1, 5, 4, 2, 3 and 6: blue, red, green, yellow, magenta, cyan) and score (080860 and 080f20 in the pair's window); the credits (526a) and the continue texts (51b2, 51e6 from 016b48 and 016c60) left out, as the blocks have them; players 3-6's lives and dynamite (the game's letters 364 and 361, a ball and a stick), each after its number, on the line under the blocks (08d900, 08d910, 08d920, 08d930). With four: 1P and 2P at 08d880 and 08d8ac, 3P and 4P at 08d8c0 and 08d8ec, their lives and dynamite at 08d900 and 08d92c |
+| 0145f6 | the HUD (14fe2, past its first call): six blocks of 1UP's size, all on top: 1P 2P 3P on the top line (08d880, 08d896, 08d8ac) and 4P 5P 6P on the line under it (08d8c0, 08d8d6, 08d8ec), each with its player's number (1P to 6P, in text palettes 1, 5, 4, 2, 3 and 6: blue, red, green, yellow, magenta, cyan) and score (080860 and 080f20 in the pair's window); the credits (526a) and the continue texts (51b2, 51e6 from 016b48 and 016c60) left out, as the blocks have them; players 3-6's lives and dynamite (the game's letters 364 and 361, a ball and a stick), each after its number, on the line under the blocks (08d900, 08d910, 08d920, 08d930). With four: 1P and 2P at 08d880 and 08d8ac, 3P and 4P at 08d8c0 and 08d8ec, their lives and dynamite at 08d900 and 08d92c |
 | 0052ec, 005304, 00531c | the program's own TOP and hi score, 1UP and its score, 2UP and its score: an rts each (the blocks draw them) |
+| 0054d8 | the top line kept as a game ends (from 014636 and 0147d6): a jmp to code that keeps each player's score (in the pair's window) at 08ee64 + 4 x (player - 1), a long each |
+| 0054ee | the top line put back on the attract screens (010eb8, 012ada, 012bd8, 01333e): a jmp to the blocks' code with 08ee60 set, so each block has its player's number and kept score, and players 3-6's lives and dynamite are left out (both rows of blocks come back, not row 2 alone) |
 | 014606, 014616 | the play's end: it goes on while any pair's player is in, or entering a name |
 | 000da6 | the sprite list (after 800a0's slots): pairs 1 and 2's players and shots, in each player's colours. For pair n, bank n is made from the program's palettes as they are (so it fades with them) whenever palettes 0-2 aren't as their copy at 08ee00 (bank 3's pens, never shown) has them: 0 with the cowboy's crosshair's pens 0-2, 1 with his clothes' 10-14, 2 with the Indian's clothes' 0-5, 11 as 0 with the Indian's crosshair's 5-7, each pen's red, green and blue taken from its own (player 3 green, 4 yellow, 5 magenta, 6 cyan); then the cowboy's sprites in palettes 0-1 and the Indian's in 0 and 2 (0 made 11) get bank n |
 | 0057c8 | a scene's setup of the players |

@@ -26,6 +26,17 @@ constexpr u32 kWindowOffset = kPairWindow - 0x80000;
 constexpr u32 kPlayer1 = 0x80820, kPlayer2 = 0x80ee0, kPlayersEnd = 0x815a0;
 constexpr u32 kHitBy = 0x85c1c;  // the player the points go to (14f5e)
 constexpr u32 kHudTop = 0x8d880;  // the text layer's top line (1UP, TOP, 2UP)
+// Each player's number on the HUD in its colour, of the text layer's
+// palettes: 1 blue (1UP's), 5 red, 4 green, 2 yellow (2UP's), 3 magenta, 6
+// cyan (the ball and the stick in their side's, 1 or 2, and 1UP's and 2UP's
+// own letters not used: they have pens the others don't).
+constexpr std::array<u32, 6> kTextColour = {0x1000, 0x5000, 0x4000, 0x2000, 0x3000, 0x6000};
+// RAM of the board's that nothing else uses: palette RAM past the pens any
+// layer reads (bank 3's, 768-1023, at 08ee00; the sprites' banks go to
+// 767). The palettes as last seen are at 08ee00-08ee5f (the sprites, below);
+// here, a byte set while the HUD draws for the attract screens, and each
+// player's score as the last game ended (a long each).
+constexpr u32 kAttract = 0x8ee60, kKept = 0x8ee64;
 
 // The block: kSixMagic, the players' count and the patches' (a byte each;
 // a count of 0 is six, from before there were four) and the block's size
@@ -196,6 +207,7 @@ struct Places {
     u32 hit_player = 0;     // something of the enemies' hits a player at its x
     std::array<u32, 2> waiting{};  // each player's call of its CONTINUE? text (in its continue)
     std::array<u32, 3> hud_texts{};  // the HUD's TOP and hi score, 1UP and its score, 2UP and its score
+    u32 keep_top = 0, put_top = 0;   // the top line kept as a game ends (054d8), put back for the attract screens (054ee)
     // The tests of what the players' shots hit, and what they pick up, with
     // what each leaves when one does (callers of the others don't read Z).
     struct Hit {
@@ -317,8 +329,22 @@ std::optional<Places> find_places(std::span<const u8> p, std::string &error) {
                     s.hud_texts[i] = to;
             }
     }
+    // The top line kept and put back: lea $8d880, a1; lea keep, a0; moveq
+    // #31, d7; move.w (a1)+, (a0)+; dbra; rts, and the other way round (each
+    // after its first lea; with the HUD's parts moved, that's a jmp to their
+    // own copies, bloodbro_hud.cpp).
+    {
+        const std::vector<u32> keep = find_all(p, {0x41, 0xf9, 0x00, 0x08, -1, -1, 0x7e, 0x1f, 0x30, 0xd9, 0x51, 0xcf, 0xff, 0xfc, 0x4e, 0x75});
+        const std::vector<u32> put = find_all(p, {0x43, 0xf9, 0x00, 0x08, 0xd8, 0x80, 0x7e, 0x1f, 0x32, 0xd8, 0x51, 0xcf, 0xff, 0xfc, 0x4e, 0x75});
+        const auto first = [&](u32 a, std::initializer_list<int> lea) { return at(p, a, lea) || word_at(p, a) == 0x4ef9; };
+        if (keep.size() == 1 && put.size() == 1 && keep[0] >= 6 && put[0] >= 6 &&
+            first(keep[0] - 6, {0x43, 0xf9, 0x00, 0x08, 0xd8, 0x80}) && first(put[0] - 6, {0x41, 0xf9, 0x00, 0x08})) {
+            s.keep_top = keep[0] - 6;
+            s.put_top = put[0] - 6;
+        }
+    }
     if (!s.join || !s.starts || !s.draw || !s.scene || !s.target || !s.points || !s.hit_player || s.hits.empty() ||
-        !s.waiting[0] || !s.waiting[1] || !s.hud_texts[0] || !s.hud_texts[1] || !s.hud_texts[2]) {
+        !s.waiting[0] || !s.waiting[1] || !s.hud_texts[0] || !s.hud_texts[1] || !s.hud_texts[2] || !s.keep_top) {
         error = "Some of what six players changes isn't in this program as it knows it.";
         return std::nullopt;
     }
@@ -762,20 +788,19 @@ std::vector<u8> build(std::span<const u8> p, const Places &s, int pairs, u32 ori
     // left of the dynamite's four) and its count, in the game's own HUD
     // letters (players 1 and 2 keep theirs in the corners): with six, 3 to
     // 6 eight letters apart; with four, 3 and 4 under their blocks.
+    // The attract screens have the top line the last game left (054d8
+    // keeps it as the game ends, 054ee puts it back): here, each player's
+    // score is kept, and the blocks drawn with it, lives and dynamite left out.
     for (const u32 t : s.hud_texts) patch(t, be({0x4e75}));
     {
-        const int digits = a.label();
+        const int digits = a.label(), blocks = a.label();
         const u32 hook = a.here();
         a.jsr(long_at(p, s.loop + 78) + 6);  // past its first call, TOP's
+        a.bind(blocks);
         const auto text = [&](const char *t) {
             for (; *t; ++t) a.w(0x32fc), a.w(*t == ' ' ? 0u : static_cast<u32>(*t));  // move.w #c, (a1)+
         };
         constexpr u32 kStocks = kHudTop + 2 * 0x40;
-        // Each player's number in its colour, of the text layer's palettes:
-        // 1 blue (1UP's), 5 red, 4 green, 2 yellow (2UP's), 3 magenta, 6 cyan
-        // (the ball and the stick in their side's, 1 or 2, and 1UP's and
-        // 2UP's own letters not used: they have pens the others don't).
-        constexpr std::array<u32, 6> kTextColour = {0x1000, 0x5000, 0x4000, 0x2000, 0x3000, 0x6000};
         const int across = pairs == 3 ? 3 : 2;           // blocks on a line
         const u32 apart = pairs == 3 ? 22 : 44;           // 11 or 22 letters
         const u32 stocks_apart = pairs == 3 ? 16 : 44;    // 8 or 22 letters
@@ -785,10 +810,15 @@ std::vector<u8> build(std::span<const u8> p, const Places &s, int pairs, u32 ori
             const u32 colour = kTextColour[static_cast<size_t>(n)], side = j ? 0x2000 : 0x1000;
             const u32 at = kHudTop + static_cast<u32>(n / across) * 0x40 + static_cast<u32>(n % across) * apart;
             const int out = a.label(), play = a.label(), start = a.label(), credits = a.label(), blank = a.label(),
-                      next = a.label();
+                      next = a.label(), live = a.label(), end = a.label();
             a.w(0x43f9), a.l(at);  // lea block, a1
             a.w(0x32fc), a.w(colour | static_cast<u32>('1' + n));  // 1P to 6P
             a.w(0x32fc), a.w(colour | 'P');
+            a.w(0x4a39), a.l(kAttract), a.branch(0x6700, live);  // tst.b attract
+            a.w(0x41f9), a.l(kKept + 4 * static_cast<u32>(n)), a.w(0x7403);  // lea kept, a0; moveq #3, d2
+            a.branch(0x6100, digits);
+            a.branch(0x6000, end);
+            a.bind(live);
             a.w(0x4a39), a.l(obj), a.branch(0x6700, out);                     // tst.b in
             a.w(0x0c39), a.w(0x28), a.l(obj + 0x30), a.branch(0x6600, play);  // cmpi.b #$28, move
             text(" CONT ");
@@ -841,8 +871,24 @@ std::vector<u8> build(std::span<const u8> p, const Places &s, int pairs, u32 ori
                 text("       ");
                 a.bind(done);
             }
+            a.bind(end);
         }
         a.rts();
+        // 054ee: the blocks for the attract screens, with the kept scores.
+        const u32 put = a.here();
+        a.w(0x50f9), a.l(kAttract);  // st.b attract
+        a.branch(0x6100, blocks);
+        a.w(0x51f9), a.l(kAttract);  // sf.b attract
+        a.rts();
+        // 054d8: as a game ends, each player's score kept.
+        const u32 keep = a.here();
+        for (int n = 0; n < 2 * pairs; ++n) {
+            const u32 obj = (n % 2 ? kPlayer2 : kPlayer1) + kWindowOffset + static_cast<u32>(n / 2) * kPairWindowSize;
+            a.w(0x23f9), a.l(obj + 0x40), a.l(kKept + 4 * static_cast<u32>(n));  // move.l score, kept
+        }
+        a.rts();
+        patch(s.keep_top, be({0x4ef9, keep >> 16, keep & 0xffff}));
+        patch(s.put_top, be({0x4ef9, put >> 16, put & 0xffff}));
         // digits: d2+1 BCD bytes from a0 as digits at a1.
         a.bind(digits);
         a.w(0x7000), a.w(0x1018);               // moveq #0, d0; move.b (a0)+, d0
@@ -863,6 +909,37 @@ std::vector<u8> build(std::span<const u8> p, const Places &s, int pairs, u32 ori
 int players(std::span<const u8> program) {
     const std::optional<Block> b = six_block(program);
     return b ? b->players : 2;
+}
+
+std::vector<PlayersHud> players_hud(std::span<const u8> program) {
+    std::vector<PlayersHud> out;
+    const std::optional<Block> b = six_block(program);
+    if (!b) return out;
+    const auto hi = [](u32 v) { return static_cast<int>(v >> 8); };
+    const auto lo = [](u32 v) { return static_cast<int>(v & 0xff); };
+    // The first of `pattern` in the block, past its lea's opcode.
+    const auto find = [&](std::initializer_list<int> pattern) -> u32 {
+        for (u32 a = b->block; a + pattern.size() <= b->end; a += 2)
+            if (at(program, a, pattern)) return a + 2;
+        return 0;
+    };
+    for (int n = 0; n < b->players; ++n) {
+        const u32 colour = kTextColour[static_cast<size_t>(n)], side = n % 2 ? 0x2000 : 0x1000;
+        const u32 number = colour | static_cast<u32>('1' + n), p = colour | 'P';
+        // lea block, a1; move.w #nP's number, (a1)+; move.w #P, (a1)+
+        const u32 block = find({0x43, 0xf9, -1, -1, -1, -1, 0x32, 0xfc, hi(number), lo(number), 0x32, 0xfc, hi(p), lo(p)});
+        if (!block) return {};
+        out.push_back({n + 1, false, block});
+        if (n < 2) continue;
+        // lea stock, a1; tst.b in; beq.w; cmpi.b #$28, move; beq.w; its number; the ball
+        const u32 ball = side | 0x364;
+        const u32 stock = find({0x43, 0xf9, -1, -1, -1, -1, 0x4a, 0x39, -1, -1, -1, -1, 0x67, 0x00, -1, -1, 0x0c, 0x39, 0x00,
+                                0x28, -1, -1, -1, -1, 0x67, 0x00, -1, -1, 0x32, 0xfc, hi(number), lo(number), 0x32,
+                                0xfc, hi(ball), lo(ball)});
+        if (!stock) return {};
+        out.push_back({n + 1, true, stock});
+    }
+    return out;
 }
 
 bool set_players(std::span<const u8> p, int count, u32 free_from, ScriptWrites &out, std::string &error) {

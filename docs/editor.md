@@ -864,10 +864,20 @@ another; the window says why.
 A move changes every place the program keeps the part's cells: its
 routine's addresses, where the lives are kept over a screen and put back,
 where name entry blanks the dynamite, where the gauge is blanked before it
-is drawn. The scores on row 2 move in the top line's picture the game
-starts with too; one moved off row 2 is taken out of it, so the attract
-screens (which show row 2 as the last game left it) don't have it.
+is drawn. The attract screens show the top line as the last game left it:
+a score moved along row 2 moves in the picture of it the game starts with.
+The first time TOP, 1UP or 2UP leaves row 2, the editor puts copies of the
+code that keeps the top line and puts it back in the program's free room,
+and they keep and put back each of the three where it is; so a moved score
+shows on the title and attract screens too.
 Hover a part's name for its routine and places.
+
+With four or six players (native mode), TOP, 1UP and 2UP aren't in the list
+(the game doesn't draw them): each player's block (1P to 6P, its number and
+score) and players 3 to 6's lives and dynamite are, and move like the rest.
+The attract screens have the blocks, each with the score its player had as
+the last game ended. Changing the number of players puts them back where
+they start.
 
 ## Frames
 

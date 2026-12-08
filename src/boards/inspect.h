@@ -1103,10 +1103,11 @@ public:
         return false;
     }
     // The HUD's parts, and the writes that move hud()'s part `part` to
-    // `row`, `column`. False, and why: it can't go there.
+    // `row`, `column` (code it needs from `free_from` in the program ROM).
+    // False, and why: it can't go there.
     virtual Hud hud() const { return {}; }
-    virtual bool move_hud(int part, int row, int column, ScriptWrites &out, std::string &error) const {
-        (void)part, (void)row, (void)column, (void)out;
+    virtual bool move_hud(int part, int row, int column, u32 free_from, ScriptWrites &out, std::string &error) const {
+        (void)part, (void)row, (void)column, (void)free_from, (void)out;
         error = "This game's HUD isn't known.";
         return false;
     }

@@ -617,7 +617,14 @@ Other places that hold these cells:
 - The top line: 010f52 copies its picture, 32 words at 010e2e (1UP, TOP and 2UP
   with zeros), to 085b04 at power on; 0054d8 keeps row 2 there (from 014636 and
   0147d6) and 0054ee puts it back on the attract screens (010eb8, 012ada,
-  012bd8, 01333e). A part moved off row 2 is taken out of the picture.
+  012bd8, 01333e). Only row 2 comes back there: the live scores (080860,
+  080f20) are zero by then. A part moved along row 2 moves in the picture
+  too. Once TOP, 1UP or 2UP leaves row 2, the editor makes copies of 0054d8
+  and 0054ee in free ROM (their first lea a jmp to the copy): each copies
+  the three parts' 10 cells, from and to where each is, to and from the
+  columns its letters have in the picture (085b04 + 2 x column), and the
+  picture stays as it is. Without room it falls back to taking the part out
+  of the picture.
 - 0053e6, in 2UP lives, writes its blank with `(a1)+` where the rest go `-(a1)`:
   with 4 lives or fewer the blank lands on 08df80 (row 30, off screen) and the
   next two one cell late, so 08df7a and 08df7c are never blanked. The editor sets
