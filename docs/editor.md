@@ -251,10 +251,11 @@ jumps. *At* is where the step is in the program ROM, not a time; *Time* is
 when it ran as the timeline played the scene the first time (from the
 scene's start, read from where the script was at the end of each frame;
 click it to go there), and `-` a step that didn't run then (its condition
-went the other way, or the timeline stops before it). Drag a step to
-another place in the list (dropped on a row's upper half it goes before
-it, on its lower half after it), or drag the steps picked with it; *Up*,
-*Down* and *Take out* move or remove the steps picked (what went to a step
+went the other way, or the timeline stops before it). Drag a step by its
+handle (the dots on the left of its row) to another place in the list
+(dropped on a row's upper half it goes before it, on its lower half after
+it), or drag the steps picked with it; a click on the row only picks it.
+*Up*, *Down* and *Take out* move or remove the steps picked (what went to a step
 taken out goes to the step after it). The script is written again in the
 new order, in the free space, the scene beginning with the step at the
 top; jumps keep going to the steps they went to, wherever those went, and

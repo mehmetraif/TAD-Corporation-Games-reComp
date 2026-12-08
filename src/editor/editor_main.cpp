@@ -4018,6 +4018,18 @@ struct NewStepPayload {
     u8 bytes[10] = {};
 };
 
+// A handle to drag by, two dots by three, in the middle of [min, max]: lit
+// while it's under the mouse or held, with the cursor that says it moves.
+static void draw_grip(ImVec2 min, ImVec2 max, bool hot, float scale) {
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    const ImU32 col = ImGui::GetColorU32(hot ? ImGuiCol_Text : ImGuiCol_TextDisabled);
+    const ImVec2 c((min.x + max.x) / 2, (min.y + max.y) / 2);
+    const float gap = 4 * scale, r = 1.25f * scale;
+    for (int x = 0; x < 2; ++x)
+        for (int y = -1; y <= 1; ++y) dl->AddCircleFilled(ImVec2(c.x + (x - 0.5f) * gap, c.y + y * gap), r, col);
+    if (hot) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);
+}
+
 // The script's steps as they'll be when `moving` (steps of it, in the
 // list's order) go before row `before` of `steps` (steps.size(): at the
 // end) with `news` after them, and `out` are taken out.
@@ -4147,7 +4159,7 @@ void App::enemies_tab(const std::vector<SceneInfo> &scenes, const GameState &g, 
     }
     ImGui::SetItemTooltip("Enemies, waits, conditions, go to and stop, from every scene: drag one into this list.");
     ImGui::SameLine();
-    ImGui::TextDisabled("Drag steps to move them (Ctrl+click picks more).");
+    ImGui::TextDisabled("Drag steps by their handles to move them (Ctrl+click picks more).");
     ImGui::SetItemTooltip("Up, Down, Take out and a drag write the script again in the new order, in the free space "
                           "(PCB-compatible), the scene starting with the step at the top; one undo step. A step "
                           "nothing gets to any more (after a stop, say) leaves the list.");
@@ -4322,6 +4334,20 @@ void App::enemies_tab(const std::vector<SceneInfo> &scenes, const GameState &g, 
         ImGui::TableNextColumn();
         row_y[i] = ImGui::GetCursorScreenPos().y + ImGui::GetFrameHeight() / 2;
         ImGui::AlignTextToFramePadding();
+        // Its handle: dragged, the step, or the steps picked with it, go to
+        // another place. Before the row's Selectable, so it's the one under
+        // the mouse; a click on the row picks, and moves nothing.
+        ImGui::InvisibleButton("##grip", ImVec2(12 * scale_, ImGui::GetFrameHeight()));
+        draw_grip(ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), ImGui::IsItemHovered() || ImGui::IsItemActive(), scale_);
+        if (!ImGui::IsItemActive()) ImGui::SetItemTooltip("Drag to move it (with the steps picked, if it's one of them).");
+        if (ImGui::BeginDragDropSource()) {
+            drag_steps_ = in_sel(st.at) && sel_rows.size() > 1 ? sel_rows : std::vector<u32>{st.at};
+            ImGui::SetDragDropPayload("TAD_STEPS", &scene, sizeof scene);
+            if (drag_steps_.size() > 1) ImGui::Text("%zu steps", drag_steps_.size());
+            else ImGui::Text("step %zu: %s", i + 1, st.text.c_str());
+            ImGui::EndDragDropSource();
+        }
+        ImGui::SameLine(0, 2 * scale_);
         char index[24];
         std::snprintf(index, sizeof index, "%zu", i + 1);
         if (ImGui::Selectable(index, hot_step_ == st.at || in_sel(st.at),
@@ -4345,16 +4371,8 @@ void App::enemies_tab(const std::vector<SceneInfo> &scenes, const GameState &g, 
                 if (on && st.kind == K::Spawn) open_spawn_sprites(scene, st);
             }
         }
-        // Dragged: the step, or the steps picked with it, to another place.
-        if (ImGui::BeginDragDropSource()) {
-            drag_steps_ = in_sel(st.at) && sel_rows.size() > 1 ? sel_rows : std::vector<u32>{st.at};
-            ImGui::SetDragDropPayload("TAD_STEPS", &scene, sizeof scene);
-            if (drag_steps_.size() > 1) ImGui::Text("%zu steps", drag_steps_.size());
-            else ImGui::Text("step %zu: %s", i + 1, st.text.c_str());
-            ImGui::EndDragDropSource();
-        }
-        // ... or a new one, from the step library: dropped on a step, before
-        // it, or after it in its lower half.
+        // Dropped on a step, the steps dragged by their handles, or a new one
+        // from the step library: before it, or after it in its lower half.
         if (ImGui::BeginDragDropTarget()) {
             const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
             const bool lower = ImGui::GetIO().MousePos.y > (a.y + b.y) / 2;
@@ -4633,7 +4651,15 @@ void App::library_window() {
     int id = 0;
     const auto item = [&](const std::string &label, std::vector<u8> bytes, const char *tip) {
         ImGui::PushID(id++);
-        ImGui::Selectable(label.c_str(), false, ImGuiSelectableFlags_AllowDoubleClick);
+        // Room on the left for its handle: the whole row drags, as it does.
+        const float grip_w = 12 * scale_;
+        const ImVec2 at = ImGui::GetCursorScreenPos();
+        ImGui::Selectable(("##" + label).c_str(), false, ImGuiSelectableFlags_AllowDoubleClick,
+                          ImVec2(grip_w + 2 * scale_ + ImGui::CalcTextSize(label.c_str()).x, 0));
+        const bool hot = ImGui::IsItemHovered() || ImGui::IsItemActive();
+        const ImVec2 b = ImGui::GetItemRectMax();
+        draw_grip(at, ImVec2(at.x + grip_w, b.y), hot, scale_);
+        ImGui::GetWindowDrawList()->AddText(ImVec2(at.x + grip_w + 2 * scale_, at.y), ImGui::GetColorU32(ImGuiCol_Text), label.c_str());
         if (tip) ImGui::SetItemTooltip("%s", tip);
         if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
             library_insert_ = ScriptItem{0, bytes, 0};
