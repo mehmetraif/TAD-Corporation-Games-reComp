@@ -164,6 +164,16 @@ public:
                    std::string &error) const override {
         return bloodbro::edit_text(rom(), address, bytes, free_from, out, error);
     }
+    std::vector<SpriteFrame> sprite_frames() const override { return bloodbro::sprite_frames(rom()); }
+    bool edit_frame(u32 number, const std::vector<FramePiece> &pieces, u32 free_from, ScriptWrites &out,
+                    std::string &error) const override {
+        return bloodbro::edit_frame(rom(), number, pieces, free_from, out, error);
+    }
+    std::vector<AnimationList> animations() const override { return bloodbro::animations(rom()); }
+    bool edit_animation(int index, const std::vector<u32> &frames, int loop, ScriptWrites &out,
+                        std::string &error) const override {
+        return bloodbro::edit_animation(rom(), index, frames, loop, out, error);
+    }
     Hud hud() const override { return bloodbro::hud(rom()); }
     bool move_hud(int part, int row, int column, ScriptWrites &out, std::string &error) const override {
         return bloodbro::move_hud(rom(), part, row, column, out, error);

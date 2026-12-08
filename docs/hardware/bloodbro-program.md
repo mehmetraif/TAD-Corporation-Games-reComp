@@ -62,7 +62,7 @@ In address order:
 | 000000-0000bf | exception vectors: stack 08b000, reset 000410, vblank (level 4) 00045e | 1j/2j |
 | 0000c0-0003ff | fill | 1j/2j |
 | 000400-001b64 | system code: start, interrupt, input, sound, fades, sprites; an atan table at 001398; the debug tools at 001438 | 1j/2j |
-| 001b66-003d0a | animation lists, 699 of them (pointer table first) | 1j/2j |
+| 001b66-003d0a | animation lists, 699 of them, one after another | 1j/2j |
 | 003d0a-004280 | a colour for each animation (only the debug viewer uses it) | 1j/2j |
 | 004280-004d48 | the DIP switch screen: its map (004280, 004480), palette (0044b0), code and strings | 1j/2j |
 | 004d48-00592e | game code: scene loading, text printing, HUD | 1j/2j |
@@ -80,7 +80,10 @@ In address order:
 | 048000-04d000 | scene maps, 0x200 bytes each (16 x 16 cells) | 3/4 |
 | 04d000-04f800 | stage title cards, 0x800 bytes each | 3/4 |
 | 04f800-051600 | ending pictures' maps | 3/4 |
-| 051600-05e9d8 | sprite frames | 3/4 |
+| 051600-053a00 | sprite frame table: a long for each of frames 0-8ff | 3/4 |
+| 053a00-05a970 | sprite frame records | 3/4 |
+| 05a970-05b970 | sprite frame table: a long for each of frames 1000-13ff | 3/4 |
+| 05b970-05e9d8 | sprite frame records | 3/4 |
 | 05e9d8-060000 | leftover: noise | 3/4 |
 | 060000-07ffff | fill (ff) | 3/4 |
 
@@ -455,10 +458,26 @@ button skips it.
 
 ## Data formats
 
-- Sprite frames: two tables of offsets, 051600 (frames 0-8ff, 2304 of them) and
-  05a970 (frames 1000-13ff, 1024), then 5115 frame records up to 05e9d8.
-- Animation lists: 699, from the pointer table at 001b66 (words up to 0, see
-  01a460).
+- Sprite frames: two tables of longs, the address of each frame's record:
+  051600 (frames 0-8ff, 2304 of them) and 05a970 (frames 1000-13ff, 1024).
+  000ebc draws one. 2809 records (053a00-05a970 and 05b970-05e9d8), several
+  frames to some. A record is pieces of 4 words: dx, dy (signed, from the
+  object's place), attribute, tile. Attribute bits: 4000 flip y, 2000 flip
+  x, 1000 the last piece, 0800 behind the foreground, 0380 width - 1, 0070
+  height - 1 (in tiles of 16 x 16, numbered down each column), 000f colour.
+  The tile is the word's low 13 bits.
+- Spare frame numbers: 215 of frames 0-8ff point at the empty record 053a00
+  (one piece, tile 0, the last), and 306 of frames 1000-13ff at frame 1000's
+  record 05b970. The editor writes new records into the fill from 060000.
+- Animation lists: 699, one after another from 001b66 up to the colour
+  table at 003d0a (a word each, the debug viewer's). Each is frame numbers,
+  up to a 0 (it stays on its last frame) or a negative word (it goes back
+  that many bytes, from the word after it). 01a460 steps an object's list
+  (its slot's +14 the pointer, +11 the frames a step, +08 the frame shown;
+  at a 0 it sets bit 6 of +10). 306 stop, 392 loop on themselves, and
+  one goes back to a place before it. 001b1a goes back to the start of the
+  list, 001b2e to the one before, 001b50 to the next (the animation
+  sandbox's keys); the sandbox starts at 0022da.
 - Enemy scripts and moves: 0281d8-034bf6. The editor's Enemies window shows their
   steps; `bloodbro_game.cpp` has the formats.
 - Boss data, 020ef4-02802c: moves 020ef4, 021a76, 025124; paths 0230c6 and

@@ -1728,6 +1728,126 @@ int main() {
         check(!bloodbro::move_hud(missing, 0, 3, 0, none, error) && none.writes.empty(), "and none moved");
     }
 
+    // Sprite frames: the code that reads the tables, the tables (every frame
+    // at an empty record but frame 1), and free space, made here.
+    std::printf("bloodbro: frames\n");
+    {
+        constexpr u32 kMain = 0x10000, kAltTable = 0x20000, kEmpty = 0x18000, kOne = 0x18010, kFree = 0x30000;
+        std::vector<u8> rom(0x40000, 0);
+        std::fill(rom.begin() + kFree, rom.end(), 0xff);
+        // andi.w #$3ff,d0; lea alt,a1; bra; andi.w #$fff,d0; lea main,a1; lsl.w #2,d0; movea.l (a1,d0.w),a1
+        put16(rom, 0x100, {0x0240, 0x03ff, 0x43f9, 0x0002, 0x0000, 0x6008});
+        put16(rom, 0x110, {0x0240, 0x0fff, 0x43f9, 0x0001, 0x0000, 0xe548, 0x2271, 0x0000});
+        for (u32 i = 0; i < 0x1000; ++i) put16(rom, kMain + 4 * i, {0x0001, 0x8000});
+        for (u32 i = 0; i < 0x400; ++i) put16(rom, kAltTable + 4 * i, {0x0001, 0x8000});
+        put16(rom, kEmpty, {0, 0, 0x1000, 0});
+        put16(rom, kMain + 4, {0x0001, 0x8010});
+        // 2x2 tiles from 100 at -8,-16; 1x1 from 200 (a high bit kept), flipped, colour 3, the last
+        put16(rom, kOne, {0xfff8, 0xfff0, 0x0090, 0x0100, 0x0000, 0x0000, 0x3003, 0x8200});
+        const auto lng = [](const std::vector<u8> &r, u32 a) {
+            return static_cast<u32>(r[a]) << 24 | static_cast<u32>(r[a + 1]) << 16 | static_cast<u32>(r[a + 2]) << 8 | r[a + 3];
+        };
+        const auto frame = [](const std::vector<u8> &r, u32 n) {
+            for (const SpriteFrame &f : bloodbro::sprite_frames(r))
+                if (f.number == n) return f;
+            return SpriteFrame{};
+        };
+        const std::vector<SpriteFrame> all = bloodbro::sprite_frames(rom);
+        check(all.size() == 0x900 + 0x400 && all[0].pieces.empty() && all[0].shared == 0xd00 - 1, "every frame; all but one empty");
+        const SpriteFrame one = frame(rom, 1);
+        check(one.record == kOne && one.entry == kMain + 4 && one.bytes == 16 && one.pieces.size() == 2 &&
+                  one.pieces[0].dx == -8 && one.pieces[0].dy == -16 && one.pieces[0].w == 2 && one.pieces[0].h == 2 &&
+                  one.pieces[0].tile == 0x100 && one.pieces[1].flip_x && !one.pieces[1].flip_y && one.pieces[1].colour == 3 &&
+                  one.pieces[1].tile == 0x200 && one.pieces[1].tile_bits == 0x8000,
+              "frame 1: its two pieces");
+        ScriptWrites out;
+        std::string error;
+        const auto edited = [&](const std::vector<u8> &from, u32 n, const std::vector<FramePiece> &pieces) {
+            std::vector<u8> r = from;
+            out = {};
+            if (!bloodbro::edit_frame(from, n, pieces, kFree, out, error)) return std::vector<u8>{};
+            for (const ScriptWrites::Write &w : out.writes) std::copy(w.bytes.begin(), w.bytes.end(), r.begin() + w.address);
+            return r;
+        };
+        check(edited(rom, 1, one.pieces).size() == rom.size() && out.writes.empty(), "as it is: nothing written");
+        std::vector<FramePiece> moved = one.pieces;
+        moved[0].dx += 5;
+        std::vector<u8> r = edited(rom, 1, moved);
+        check(!r.empty() && lng(r, kMain + 4) == kOne && frame(r, 1).pieces[0].dx == -3 && r[kOne + 15] == 0x00 &&
+                  frame(r, 1).pieces[1].tile_bits == 0x8000,
+              "a piece moved: where it is, its other bits kept");
+        std::vector<FramePiece> three = one.pieces;
+        three.push_back(three[0]);
+        r = edited(rom, 1, three);
+        const u32 copy = r.empty() ? 0 : lng(r, kMain + 4);
+        check(copy >= kFree && frame(r, 1).pieces.size() == 3 && frame(r, 1).record == copy, "longer: a copy in free space");
+        std::vector<FramePiece> four = three;
+        four.push_back(three[0]);
+        const std::vector<u8> r4 = edited(r, 1, four);
+        check(!r4.empty() && frame(r4, 1).pieces.size() == 4 && lng(r4, kMain + 4) >= kFree, "longer again");
+        check(!r4.empty() && (lng(r4, kMain + 4) == copy || (r4[copy] == 0xff && r4[copy + 23] == 0xff)),
+              "its last copy given back, or grown where it was");
+        r = edited(rom, 5, {one.pieces[0]});
+        check(!r.empty() && lng(r, kMain + 20) >= kFree && frame(r, 5).pieces.size() == 1 && frame(r, 6).pieces.empty() &&
+                  frame(r, 0x1005).pieces.empty(),
+              "an empty frame given a piece: its own copy, the others still empty");
+        r = edited(rom, 1, {});
+        check(!r.empty() && lng(r, kMain + 4) == kOne && frame(r, 1).pieces.empty(), "cleared, where it is");
+        FramePiece wide = one.pieces[0];
+        wide.w = 9;
+        check(edited(rom, 1, {wide}).empty() && !error.empty(), "9 tiles wide: refused");
+        check(edited(rom, 0x900, {one.pieces[0]}).empty(), "no frame 900");
+        check(edited(rom, 1, std::vector<FramePiece>(65, one.pieces[0])).empty(), "65 pieces: refused");
+    }
+
+    // Animation lists: the debug walk's next-list routine, three lists after
+    // it (one empty between), and the debug viewer's colour table after them.
+    std::printf("bloodbro: animations\n");
+    {
+        std::vector<u8> rom(0x1000, 0);
+        put16(rom, 0x400, {0x2668, 0x0014, 0x4a5b, 0x6702, 0x6afa, 0x4a53, 0x67f6, 0x214b, 0x0014, 0x4e75, 0x0000});
+        put16(rom, 0x416, {0x0010, 0x0011, 0xfffa});           // loops to its first
+        put16(rom, 0x41c, {0x0012, 0x0013, 0x0014, 0x0000});   // stops
+        put16(rom, 0x424, {0x0000});                           // empty: the walk passes it
+        put16(rom, 0x426, {0x1001, 0xffec});                   // goes on in the first
+        put16(rom, 0x42a, {0x0003, 0x0005, 0x0007});           // their colours
+        put16(rom, 0x500, {0x3028, 0x004c, 0xe348, 0x43f9, 0x0000, 0x042a, 0x3231, 0x0000});
+        const std::vector<AnimationList> a = bloodbro::animations(rom);
+        check(a.size() == 3, "three lists");
+        if (a.size() == 3) {
+            check(a[0].address == 0x416 && a[0].frames == std::vector<u32>{0x10, 0x11} && a[0].loop == 0 && a[0].colour == 3,
+                  "the first loops back to its first frame");
+            check(a[1].frames == std::vector<u32>{0x12, 0x13, 0x14} && a[1].loop == -1 && a[1].colour == 5, "the second stops");
+            check(a[2].frames == std::vector<u32>{0x1001} && a[2].loop == -2 && a[2].loop_to == 0x416 && a[2].colour == 7,
+                  "the third goes on in the first");
+        }
+        ScriptWrites out;
+        std::string error;
+        const auto edited = [&](int i, const std::vector<u32> &frames, int loop) {
+            std::vector<u8> r = rom;
+            out = {};
+            if (!bloodbro::edit_animation(rom, i, frames, loop, out, error)) return std::vector<u8>{};
+            for (const ScriptWrites::Write &w : out.writes) std::copy(w.bytes.begin(), w.bytes.end(), r.begin() + w.address);
+            return r;
+        };
+        std::vector<u8> r = edited(1, {0x12, 0x15, 0x14}, -1);
+        check(!r.empty() && r[0x41f] == 0x15 && bloodbro::animations(r)[1].frames[1] == 0x15, "a frame changed");
+        r = edited(1, {0x12, 0x13}, 1);
+        const std::vector<AnimationList> b = r.empty() ? std::vector<AnimationList>{} : bloodbro::animations(r);
+        check(b.size() == 3 && b[1].frames == std::vector<u32>{0x12, 0x13} && b[1].loop == 1 && b[2].address == 0x426 &&
+                  b[2].colour == 7,
+              "shorter, looping on its last: the lists after it as they were");
+        check(edited(2, {0x1001}, -2).size() == rom.size() && out.writes.empty(), "as it was: nothing written");
+        r = edited(0, {0x10, 0x11}, -1);
+        check(!r.empty() && bloodbro::animations(r)[0].loop == -1, "a loop made to stop");
+        check(edited(0, {0x10, 0x11, 0x12}, 0).empty() && !error.empty(), "longer: refused");
+        check(edited(0, {0x950}, -1).empty() && edited(0, {0}, -1).empty(), "not a frame: refused");
+        check(edited(0, {0x10}, 1).empty() && edited(1, {0x12}, -2).empty(), "a loop to no frame of it: refused");
+        put16(rom, 0x600, {0x0000, 0x0420});
+        check(edited(1, {0x12}, -1).empty() && error.find("00600") != std::string::npos,
+              "shorter, past where a long points into it: refused");
+    }
+
     std::printf("%s\n", failures ? "FAILED" : "all passed");
     return failures ? 1 : 0;
 }

@@ -169,6 +169,15 @@ std::vector<TextFont> fonts(int text_bank);
 bool edit_text(std::span<const u8> program, u32 address, const std::vector<u8> &bytes, u32 free_from, ScriptWrites &out,
                std::string &error);
 
+// Inspect::sprite_frames(), edit_frame(), animations() and edit_animation()
+// (bloodbro_frames.cpp).
+std::vector<SpriteFrame> sprite_frames(std::span<const u8> program);
+bool edit_frame(std::span<const u8> program, u32 number, const std::vector<FramePiece> &pieces, u32 free_from,
+                ScriptWrites &out, std::string &error);
+std::vector<AnimationList> animations(std::span<const u8> program);
+bool edit_animation(std::span<const u8> program, int index, const std::vector<u32> &frames, int loop, ScriptWrites &out,
+                    std::string &error);
+
 // Inspect::hud() and move_hud() (bloodbro_hud.cpp).
 Hud hud(std::span<const u8> program);
 bool move_hud(std::span<const u8> program, int part, int row, int column, ScriptWrites &out, std::string &error);

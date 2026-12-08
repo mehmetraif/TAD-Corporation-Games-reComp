@@ -371,6 +371,19 @@ private:
     void texts_window();
     const std::vector<TextString> &text_list();
     void write_text(const TextString &t, const std::string &typed);
+    // The Frames window: the sprite frames (Inspect::sprite_frames()), their
+    // pieces moved and changed, and the animation lists (Inspect::animations()).
+    void frames_window();
+    void frame_tab();
+    void animation_tab();
+    const std::vector<SpriteFrame> &frame_list();
+    const std::vector<AnimationList> &animation_list();
+    const SpriteFrame *frame_of(u32 number);
+    void write_frame(u32 number, const std::vector<FramePiece> &pieces, const char *done);
+    void write_animation(int index, const std::vector<u32> &frames, int loop);
+    // The frame's sprites drawn at `zoom` with (0, 0) at `origin`; true: drawn.
+    bool draw_frame(ImDrawList *dl, ImVec2 origin, float zoom, u32 frame, int colour, Texture &tex,
+                    int moved = -1, int dx = 0, int dy = 0);
     // The HUD window: the parts of the HUD (Inspect::hud()), moved by row
     // and column or dragged as boxes, here or on Game.
     void hud_window();
@@ -552,6 +565,27 @@ private:
     bool show_sounds_ = false;
     bool show_texts_ = false;
     bool show_hud_ = false;
+    bool show_frames_ = false;
+    u64 frames_revision_ = ~0ull, animations_revision_ = ~0ull;
+    std::vector<SpriteFrame> frames_;
+    std::vector<AnimationList> animations_;
+    u32 frame_pick_ = 0x10;  // the frame's number
+    int piece_pick_ = -1;
+    int frame_colour_ = 0;   // the colour frames are shown in (an object's)
+    char frame_find_[16] = "";
+    char frame_copy_[16] = "";
+    bool to_frames_tab_ = false, to_animations_tab_ = false;
+    struct PieceDrag {
+        int piece = -1;
+        ImVec2 from;
+        int dx = 0, dy = 0;  // pixels moved
+    };
+    std::optional<PieceDrag> piece_drag_;
+    Texture frame_tex_, anim_tex_;
+    int anim_pick_ = 0;
+    int anim_speed_ = 8;       // game frames a step, in the preview
+    char anim_find_[16] = "";  // a frame the lists shown have
+    std::map<int, std::string> anim_typing_;
     u64 hud_revision_ = ~0ull;
     Hud hud_;
     int hud_pick_ = -1;
@@ -1930,6 +1964,7 @@ void App::draw_ui() {
     if (show_sounds_) sounds_window();
     if (show_texts_) texts_window();
     if (show_hud_) hud_window();
+    if (show_frames_) frames_window();
     if (show_attract_) attract_window();
     if (show_fades_) fades_window();
     if (show_high_scores_) high_scores_window();
@@ -1990,7 +2025,7 @@ void App::dock_space() {
         ImGui::DockBuilderSplitNode(mid, ImGuiDir_Up, 0.55f, &tiles, &maps);
         ImGui::DockBuilderSplitNode(bottom, ImGuiDir_Left, 0.615f, &timeline, &side);
         const std::pair<const char *, ImGuiID> places[] = {
-            {"Game", game},         {"Tiles", tiles},  {"Tilemaps", maps},   {"Editor", right},  {"Scenes", right}, {"Database", right}, {"Sounds", right}, {"Texts", right}, {"HUD", right}, {"Flow", right}, {"Fades", right}, {"High scores", right}, {"Players", right}, {"Debug", right},
+            {"Game", game},         {"Tiles", tiles},  {"Tilemaps", maps},   {"Editor", right},  {"Scenes", right}, {"Database", right}, {"Sounds", right}, {"Texts", right}, {"HUD", right}, {"Frames", right}, {"Flow", right}, {"Fades", right}, {"High scores", right}, {"Players", right}, {"Debug", right},
             {"Timeline", timeline}, {"Enemy", side},   {"Sprites", side},    {"Palette", side},  {"Step library", side},
         };
         for (const auto &[name, node] : places) ImGui::DockBuilderDockWindow(name, node);
@@ -2111,6 +2146,7 @@ void App::menu_bar() {
         ImGui::MenuItem("Sounds", nullptr, &show_sounds_);
         ImGui::MenuItem("Texts", nullptr, &show_texts_, !text_list().empty());
         ImGui::MenuItem("HUD", nullptr, &show_hud_, !hud_parts().parts.empty());
+        ImGui::MenuItem("Frames", nullptr, &show_frames_, !frame_list().empty());
         ImGui::MenuItem("Flow", nullptr, &show_attract_, !doc_.inspect().scenes().empty());
         ImGui::MenuItem("High scores", nullptr, &show_high_scores_, !doc_.inspect().scenes().empty());
         ImGui::MenuItem("Players", nullptr, &show_players_, !doc_.inspect().scenes().empty());
@@ -8565,6 +8601,476 @@ const std::vector<TextString> &App::text_list() {
         texts_ = doc_.inspect().texts();
     }
     return texts_;
+}
+
+const std::vector<SpriteFrame> &App::frame_list() {
+    if (frames_revision_ != doc_.revision()) {
+        frames_revision_ = doc_.revision();
+        frames_ = doc_.inspect().sprite_frames();
+    }
+    return frames_;
+}
+
+const std::vector<AnimationList> &App::animation_list() {
+    if (animations_revision_ != doc_.revision()) {
+        animations_revision_ = doc_.revision();
+        animations_ = doc_.inspect().animations();
+    }
+    return animations_;
+}
+
+const SpriteFrame *App::frame_of(u32 number) {
+    const std::vector<SpriteFrame> &list = frame_list();
+    const auto it = std::lower_bound(list.begin(), list.end(), number,
+                                     [](const SpriteFrame &f, u32 n) { return f.number < n; });
+    return it != list.end() && it->number == number ? &*it : nullptr;
+}
+
+void App::write_frame(u32 number, const std::vector<FramePiece> &pieces, const char *done) {
+    ScriptWrites out;
+    std::string error;
+    if (!doc_.inspect().edit_frame(number, pieces, free_from(), out, error)) {
+        message(error);
+        return;
+    }
+    doc_.begin_edit();
+    for (const ScriptWrites::Write &w : out.writes) doc_.write_bytes("maincpu", w.address, w.bytes);
+    doc_.end_edit();
+    if (doc_.take_bytes_changed()) rom_changed(0);
+    if (done) {
+        char text[128];
+        std::snprintf(text, sizeof text, "Frame %x: %s.", number, done);
+        message(text);
+    }
+}
+
+void App::write_animation(int index, const std::vector<u32> &frames, int loop) {
+    ScriptWrites out;
+    std::string error;
+    if (!doc_.inspect().edit_animation(index, frames, loop, out, error)) {
+        message(error);
+        return;
+    }
+    doc_.begin_edit();
+    for (const ScriptWrites::Write &w : out.writes) doc_.write_bytes("maincpu", w.address, w.bytes);
+    doc_.end_edit();
+    if (doc_.take_bytes_changed()) rom_changed(0);
+    char text[96];
+    std::snprintf(text, sizeof text, "Animation %d written.", index);
+    message(text);
+}
+
+bool App::draw_frame(ImDrawList *dl, ImVec2 origin, float zoom, u32 frame, int colour, Texture &tex, int moved, int dx,
+                     int dy) {
+    std::vector<SpriteInfo> parts = doc_.inspect().frame_sprites(frame, static_cast<u32>(colour));
+    if (parts.empty()) return false;
+    if (moved >= 0 && moved < static_cast<int>(parts.size())) {
+        parts[static_cast<size_t>(moved)].x += dx;
+        parts[static_cast<size_t>(moved)].y += dy;
+    }
+    const SpritesPicture sp = sprites_picture(doc_, parts, pens());
+    if (sp.picture.w <= 0 || sp.picture.h <= 0) return false;
+    tex.update(renderer_, sp.picture.w, sp.picture.h, sp.picture.px.data());
+    const ImVec2 a(origin.x + static_cast<float>(sp.x) * zoom, origin.y + static_cast<float>(sp.y) * zoom);
+    add_pixels(dl, tex.id(), a, ImVec2(a.x + static_cast<float>(sp.picture.w) * zoom, a.y + static_cast<float>(sp.picture.h) * zoom));
+    return true;
+}
+
+void App::frames_window() {
+    ImGui::SetNextWindowSize(ImVec2(760 * scale_, 680 * scale_), ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin("Frames", &show_frames_, ImGuiWindowFlags_NoFocusOnAppearing)) {
+        ImGui::End();
+        return;
+    }
+    if (frame_list().empty()) {
+        ImGui::TextWrapped("The frames list knows Blood Bros.' sprite frames for now.");
+        ImGui::End();
+        return;
+    }
+    if (ImGui::BeginTabBar("frames")) {
+        if (ImGui::BeginTabItem("Frames", nullptr, to_frames_tab_ ? ImGuiTabItemFlags_SetSelected : 0)) {
+            frame_tab();
+            ImGui::EndTabItem();
+        }
+        if (ImGui::BeginTabItem("Animations", nullptr, to_animations_tab_ ? ImGuiTabItemFlags_SetSelected : 0)) {
+            animation_tab();
+            ImGui::EndTabItem();
+        }
+        to_frames_tab_ = to_animations_tab_ = false;
+        ImGui::EndTabBar();
+    }
+    ImGui::End();
+}
+
+void App::frame_tab() {
+    const std::vector<SpriteFrame> list = frame_list();  // a copy: a write reads them again
+    ImGui::SetNextItemWidth(90 * scale_);
+    if (ImGui::InputTextWithHint("##find", "frame (hex)", frame_find_, sizeof frame_find_,
+                                 ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_CharsHexadecimal)) {
+        const u32 n = static_cast<u32>(std::strtoul(frame_find_, nullptr, 16));
+        if (frame_of(n)) {
+            frame_pick_ = n;
+            piece_pick_ = -1;
+        } else {
+            message("No such frame: they are 0-8ff and 1000-13ff.");
+        }
+    }
+    ImGui::SetItemTooltip("A frame's number, then Enter: it's picked.");
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(120 * scale_);
+    ImGui::SliderInt("Colour", &frame_colour_, 0, 15);
+    ImGui::SetItemTooltip("The colour the frames are shown in: an object's, which the game adds to each piece's.");
+    ImGui::SameLine();
+    ImGui::TextDisabled("%zu frames", list.size());
+
+    const float list_w = 190 * scale_;
+    ImGui::BeginChild("frame list", ImVec2(list_w, 0), ImGuiChildFlags_Borders);
+    ImGuiListClipper clip;
+    clip.Begin(static_cast<int>(list.size()));
+    int picked_row = -1;
+    for (size_t i = 0; i < list.size(); ++i)
+        if (list[i].number == frame_pick_) picked_row = static_cast<int>(i);
+    if (picked_row >= 0) clip.IncludeItemByIndex(picked_row);
+    while (clip.Step())
+        for (int i = clip.DisplayStart; i < clip.DisplayEnd; ++i) {
+            const SpriteFrame &f = list[static_cast<size_t>(i)];
+            char label[48];
+            if (f.pieces.empty()) std::snprintf(label, sizeof label, "%04x  -", f.number);
+            else std::snprintf(label, sizeof label, "%04x  %zu piece%s%s", f.number, f.pieces.size(), f.pieces.size() > 1 ? "s" : "",
+                               f.shared > 1 ? "  *" : "");
+            if (f.pieces.empty()) ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+            if (ImGui::Selectable(label, f.number == frame_pick_)) {
+                frame_pick_ = f.number;
+                piece_pick_ = -1;
+            }
+            if (f.pieces.empty()) ImGui::PopStyleColor();
+            if (f.number == frame_pick_ && ImGui::IsWindowAppearing()) ImGui::SetScrollHereY();
+        }
+    ImGui::EndChild();
+    ImGui::SameLine();
+    ImGui::BeginChild("frame", ImVec2(0, 0));
+    const SpriteFrame *pf = frame_of(frame_pick_);
+    if (!pf) {
+        ImGui::EndChild();
+        return;
+    }
+    const SpriteFrame f = *pf;
+    std::vector<FramePiece> pieces = f.pieces;
+    if (piece_pick_ >= static_cast<int>(pieces.size())) piece_pick_ = -1;
+    ImGui::Text("Frame %x", f.number);
+    ImGui::SameLine();
+    ImGui::TextDisabled("%zu pieces at %05x (the table's long at %05x)%s", pieces.size(), f.record, f.entry,
+                        f.shared > 1 ? "; frames share it" : "");
+    if (f.shared > 1)
+        ImGui::SetItemTooltip("%d frames point at these pieces (an empty or spare number does). An edit gives this one "
+                              "a copy of its own in free space.", f.shared);
+
+    // The frame, (0, 0) its object's place; a piece dragged moves.
+    constexpr float kHalf = 96;
+    const ImVec2 room = ImGui::GetContentRegionAvail();
+    const float side = std::max(2 * kHalf, std::min({room.x - 150 * scale_, room.y * 0.58f, 2 * kHalf * 3}));
+    const float z = side / (2 * kHalf);
+    const ImVec2 corner = ImGui::GetCursorScreenPos();
+    ImGui::InvisibleButton("canvas", ImVec2(side, side));
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    const ImVec2 origin(corner.x + side / 2, corner.y + side / 2 + side / 6);
+    dl->AddRectFilled(corner, ImVec2(corner.x + side, corner.y + side), kBackdrop);
+    dl->PushClipRect(corner, ImVec2(corner.x + side, corner.y + side), true);
+    const int moving = piece_drag_ ? piece_drag_->piece : -1;
+    draw_frame(dl, origin, z, f.number, frame_colour_, frame_tex_, moving, piece_drag_ ? piece_drag_->dx : 0,
+               piece_drag_ ? piece_drag_->dy : 0);
+    dl->AddLine(ImVec2(origin.x - 6 * scale_, origin.y), ImVec2(origin.x + 6 * scale_, origin.y), IM_COL32(255, 255, 255, 150));
+    dl->AddLine(ImVec2(origin.x, origin.y - 6 * scale_), ImVec2(origin.x, origin.y + 6 * scale_), IM_COL32(255, 255, 255, 150));
+    const ImVec2 mouse = ImGui::GetIO().MousePos;
+    int under = -1;
+    for (size_t i = 0; i < pieces.size(); ++i) {
+        const FramePiece &p = pieces[i];
+        const int ox = static_cast<int>(i) == moving ? piece_drag_->dx : 0, oy = static_cast<int>(i) == moving ? piece_drag_->dy : 0;
+        const ImVec2 a(origin.x + static_cast<float>(p.dx + ox) * z, origin.y + static_cast<float>(p.dy + oy) * z);
+        const ImVec2 b(a.x + static_cast<float>(16 * p.w) * z, a.y + static_cast<float>(16 * p.h) * z);
+        const bool picked = static_cast<int>(i) == piece_pick_;
+        dl->AddRect(a, b, picked ? IM_COL32(255, 220, 0, 255) : IM_COL32(255, 64, 160, 140), 0, 0, picked ? 2.0f * scale_ : 1.0f);
+        if (ImGui::IsItemHovered() && mouse.x >= a.x && mouse.x < b.x && mouse.y >= a.y && mouse.y < b.y && under < 0)
+            under = static_cast<int>(i);  // the first drawn on top
+    }
+    dl->PopClipRect();
+    if (ImGui::IsItemActivated()) {
+        piece_pick_ = under;
+        if (under >= 0) piece_drag_ = PieceDrag{under, mouse, 0, 0};
+    }
+    if (piece_drag_) {
+        const ImVec2 d(mouse.x - piece_drag_->from.x, mouse.y - piece_drag_->from.y);
+        piece_drag_->dx = static_cast<int>(std::lround(d.x / z));
+        piece_drag_->dy = static_cast<int>(std::lround(d.y / z));
+        if (!ImGui::IsItemActive()) {
+            const PieceDrag pd = *piece_drag_;
+            piece_drag_.reset();
+            if ((pd.dx || pd.dy) && pd.piece < static_cast<int>(pieces.size())) {
+                pieces[static_cast<size_t>(pd.piece)].dx += pd.dx;
+                pieces[static_cast<size_t>(pd.piece)].dy += pd.dy;
+                write_frame(f.number, pieces, nullptr);
+            }
+        } else {
+            ImGui::SetTooltip("piece %d: %+d, %+d", piece_drag_->piece + 1, piece_drag_->dx, piece_drag_->dy);
+        }
+    } else if (under >= 0) {
+        const FramePiece &p = pieces[static_cast<size_t>(under)];
+        ImGui::SetTooltip("piece %d: %dx%d tiles from %04x at %d, %d\ndrag: move it", under + 1, p.w, p.h, p.tile, p.dx, p.dy);
+    }
+    ImGui::SameLine();
+    ImGui::BeginGroup();
+    const auto button = [&](const char *label, bool on, const char *tip) {
+        ImGui::BeginDisabled(!on);
+        const bool b = ImGui::Button(label);
+        ImGui::EndDisabled();
+        ImGui::SetItemTooltip("%s", tip);
+        return b;
+    };
+    const bool one = piece_pick_ >= 0;
+    if (button("Add piece", pieces.size() < 64, "A piece after the one picked (a copy of it), else a 2x2 one at 0, 0.")) {
+        FramePiece n;
+        n.w = n.h = 2;
+        if (one) {
+            n = pieces[static_cast<size_t>(piece_pick_)];
+            n.dx += 16 * n.w;
+        }
+        const size_t at = one ? static_cast<size_t>(piece_pick_) + 1 : pieces.size();
+        pieces.insert(pieces.begin() + static_cast<long>(at), n);
+        piece_pick_ = static_cast<int>(at);
+        write_frame(f.number, pieces, "a piece added");
+    }
+    if (button("Delete piece", one, "The piece picked goes.")) {
+        pieces.erase(pieces.begin() + piece_pick_);
+        piece_pick_ = -1;
+        write_frame(f.number, pieces, "a piece taken out");
+    }
+    if (button("Up", one && piece_pick_ > 0, "Drawn over the piece before it.")) {
+        std::swap(pieces[static_cast<size_t>(piece_pick_)], pieces[static_cast<size_t>(piece_pick_ - 1)]);
+        --piece_pick_;
+        write_frame(f.number, pieces, nullptr);
+    }
+    ImGui::SameLine();
+    if (button("Down", one && piece_pick_ + 1 < static_cast<int>(pieces.size()), "Drawn under the piece after it.")) {
+        std::swap(pieces[static_cast<size_t>(piece_pick_)], pieces[static_cast<size_t>(piece_pick_ + 1)]);
+        ++piece_pick_;
+        write_frame(f.number, pieces, nullptr);
+    }
+    if (button("Open tiles", one, "The picked piece's tiles in the Editor, to draw.")) {
+        const std::vector<SpriteInfo> parts = doc_.inspect().frame_sprites(f.number, static_cast<u32>(frame_colour_));
+        if (piece_pick_ < static_cast<int>(parts.size())) pick_sprite(parts[static_cast<size_t>(piece_pick_)], false);
+    }
+    if (button("Clear", !pieces.empty(), "The frame draws nothing.")) {
+        piece_pick_ = -1;
+        write_frame(f.number, {}, "cleared");
+    }
+    ImGui::SetNextItemWidth(70 * scale_);
+    ImGui::InputTextWithHint("##copy", "frame", frame_copy_, sizeof frame_copy_, ImGuiInputTextFlags_CharsHexadecimal);
+    ImGui::SameLine();
+    if (button("Copy in", frame_copy_[0] != 0, "That frame's pieces, in place of this one's.")) {
+        const u32 from = static_cast<u32>(std::strtoul(frame_copy_, nullptr, 16));
+        if (const SpriteFrame *src = frame_of(from)) {
+            piece_pick_ = -1;
+            write_frame(f.number, src->pieces, "copied in");
+        } else {
+            message("No such frame to copy.");
+        }
+    }
+    ImGui::EndGroup();
+
+    // The pieces, the first drawn on top.
+    const ImGuiTableFlags flags = ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_SizingFixedFit |
+                                  ImGuiTableFlags_ScrollY;
+    if (ImGui::BeginTable("pieces", 9, flags, ImVec2(0, std::max(120.0f * scale_, ImGui::GetContentRegionAvail().y)))) {
+        ImGui::TableSetupScrollFreeze(0, 1);
+        for (const char *c : {"#", "X", "Y", "W", "H", "Tile", "Colour", "Flip", "Behind"}) ImGui::TableSetupColumn(c);
+        ImGui::TableHeadersRow();
+        bool changed = false;
+        for (size_t i = 0; i < pieces.size(); ++i) {
+            FramePiece &p = pieces[i];
+            ImGui::PushID(static_cast<int>(i));
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            char n[24];
+            std::snprintf(n, sizeof n, "%zu", i + 1);
+            if (ImGui::Selectable(n, piece_pick_ == static_cast<int>(i))) piece_pick_ = static_cast<int>(i);
+            const auto number = [&](const char *id, int &v, int lo, int hi, int step) {
+                ImGui::TableNextColumn();
+                ImGui::SetNextItemWidth((hi > 255 ? 84 : 66) * scale_);
+                int x = v;
+                if (ImGui::InputInt(id, &x, step, step * 4, ImGuiInputTextFlags_EnterReturnsTrue)) {
+                    x = std::clamp(x, lo, hi);
+                    if (x != v) {
+                        v = x;
+                        changed = true;
+                        piece_pick_ = static_cast<int>(i);
+                    }
+                }
+            };
+            number("##x", p.dx, -32768, 32767, 1);
+            number("##y", p.dy, -32768, 32767, 1);
+            number("##w", p.w, 1, 8, 1);
+            number("##h", p.h, 1, 8, 1);
+            ImGui::TableNextColumn();
+            ImGui::SetNextItemWidth(60 * scale_);
+            char tile[8];
+            std::snprintf(tile, sizeof tile, "%04x", p.tile);
+            if (ImGui::InputText("##tile", tile, sizeof tile, ImGuiInputTextFlags_CharsHexadecimal | ImGuiInputTextFlags_EnterReturnsTrue)) {
+                const u32 t = static_cast<u32>(std::strtoul(tile, nullptr, 16)) & 0x1fff;
+                if (t != p.tile) {
+                    p.tile = t;
+                    changed = true;
+                }
+            }
+            ImGui::SetItemTooltip("Its first tile (hex); the others follow down each column.");
+            number("##c", p.colour, 0, 15, 1);
+            ImGui::TableNextColumn();
+            changed |= ImGui::Checkbox("X##fx", &p.flip_x);
+            ImGui::SameLine();
+            changed |= ImGui::Checkbox("Y##fy", &p.flip_y);
+            ImGui::TableNextColumn();
+            changed |= ImGui::Checkbox("##behind", &p.behind);
+            ImGui::SetItemTooltip("Drawn behind the foreground layer.");
+            ImGui::PopID();
+        }
+        ImGui::EndTable();
+        if (changed) write_frame(f.number, pieces, nullptr);
+    }
+    ImGui::EndChild();
+}
+
+void App::animation_tab() {
+    const std::vector<AnimationList> list = animation_list();
+    if (list.empty()) {
+        ImGui::TextWrapped("The animation lists weren't found in this program.");
+        return;
+    }
+    ImGui::SetNextItemWidth(110 * scale_);
+    ImGui::InputTextWithHint("##find", "with frame (hex)", anim_find_, sizeof anim_find_, ImGuiInputTextFlags_CharsHexadecimal);
+    ImGui::SetItemTooltip("Only the animations that show this frame.");
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(140 * scale_);
+    ImGui::SliderInt("Frames a step", &anim_speed_, 1, 60);
+    ImGui::SetItemTooltip("How long each frame shows in the preview. In the game the object's code sets it (its slot's +11).");
+    ImGui::SameLine();
+    ImGui::TextDisabled("%zu animations", list.size());
+    const u32 with = anim_find_[0] ? static_cast<u32>(std::strtoul(anim_find_, nullptr, 16)) : 0;
+
+    ImGui::BeginChild("anim list", ImVec2(230 * scale_, 0), ImGuiChildFlags_Borders);
+    std::vector<int> shown;
+    for (size_t i = 0; i < list.size(); ++i)
+        if (!with || std::find(list[i].frames.begin(), list[i].frames.end(), with) != list[i].frames.end())
+            shown.push_back(static_cast<int>(i));
+    ImGuiListClipper clip;
+    clip.Begin(static_cast<int>(shown.size()));
+    while (clip.Step())
+        for (int r = clip.DisplayStart; r < clip.DisplayEnd; ++r) {
+            const int i = shown[static_cast<size_t>(r)];
+            const AnimationList &a = list[static_cast<size_t>(i)];
+            char label[64];
+            std::snprintf(label, sizeof label, "%3d  %05x  %zu frame%s, %s", i, a.address, a.frames.size(),
+                          a.frames.size() > 1 ? "s" : "", a.loop == -1 ? "stops" : "loops");
+            if (ImGui::Selectable(label, anim_pick_ == i)) anim_pick_ = i;
+        }
+    ImGui::EndChild();
+    ImGui::SameLine();
+    ImGui::BeginChild("anim", ImVec2(0, 0));
+    if (anim_pick_ < 0 || anim_pick_ >= static_cast<int>(list.size())) anim_pick_ = 0;
+    const AnimationList &a = list[static_cast<size_t>(anim_pick_)];
+    ImGui::Text("Animation %d", anim_pick_);
+    ImGui::SameLine();
+    ImGui::TextDisabled("at %05x, %zu frames; colour %d", a.address, a.frames.size(), a.colour);
+    // The preview: the frames one after another as the game steps them.
+    const int steps = static_cast<int>(a.frames.size());
+    const int ticks = static_cast<int>(ImGui::GetTime() * 60.0) / std::max(anim_speed_, 1);
+    int step = 0;
+    if (a.loop >= 0 && steps > 0) {
+        const int lead = a.loop, cycle = steps - a.loop;
+        step = ticks < lead ? ticks : lead + (ticks - lead) % std::max(cycle, 1);
+    } else {
+        step = ticks % (steps + 2);  // stops on its last a while, then again
+        step = std::min(step, steps - 1);
+    }
+    constexpr float kHalf = 80;
+    const float side = 2 * kHalf * 2.0f * scale_;
+    const ImVec2 corner = ImGui::GetCursorScreenPos();
+    ImGui::Dummy(ImVec2(side, side));
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(corner, ImVec2(corner.x + side, corner.y + side), kBackdrop);
+    dl->PushClipRect(corner, ImVec2(corner.x + side, corner.y + side), true);
+    const ImVec2 origin(corner.x + side / 2, corner.y + side * 0.7f);
+    draw_frame(dl, origin, 2.0f * scale_, a.frames[static_cast<size_t>(step)], a.colour ? a.colour : frame_colour_, anim_tex_);
+    dl->PopClipRect();
+    // Its frames: a click opens one in the Frames tab.
+    ImGui::TextDisabled("Its frames (click one to edit it):");
+    for (size_t i = 0; i < a.frames.size(); ++i) {
+        if (i) ImGui::SameLine();
+        char b[24];
+        std::snprintf(b, sizeof b, "%x##%zu", a.frames[i], i);
+        const bool now = static_cast<int>(i) == step;
+        if (now) ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+        if (ImGui::SmallButton(b)) {
+            frame_pick_ = a.frames[i];
+            piece_pick_ = -1;
+            to_frames_tab_ = true;
+        }
+        if (now) ImGui::PopStyleColor();
+        if (ImGui::GetContentRegionAvail().x < 60 * scale_) ImGui::NewLine();
+    }
+    // Typed over: its frames, hex, and where it goes after its last.
+    std::string typed;
+    for (u32 fr : a.frames) {
+        char w[8];
+        std::snprintf(w, sizeof w, "%s%x", typed.empty() ? "" : " ", fr);
+        typed += w;
+    }
+    const auto typing = anim_typing_.find(anim_pick_);
+    static char buf[1024];
+    std::snprintf(buf, sizeof buf, "%s", typing != anim_typing_.end() ? typing->second.c_str() : typed.c_str());
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    const bool enter = ImGui::InputText("##frames", buf, sizeof buf, ImGuiInputTextFlags_EnterReturnsTrue);
+    ImGui::SetItemTooltip("Its frames (hex), as many as it has or fewer, then Enter: the lists sit one after another, "
+                          "so it can't grow.");
+    const auto parse = [&](const char *text, std::vector<u32> &out) {
+        out.clear();
+        for (const char *c = text; *c;) {
+            while (*c == ' ' || *c == ',') ++c;
+            if (!*c) break;
+            char *e = nullptr;
+            const unsigned long v = std::strtoul(c, &e, 16);
+            if (e == c) return false;
+            out.push_back(static_cast<u32>(v));
+            c = e;
+        }
+        return !out.empty();
+    };
+    if (enter) {
+        anim_typing_.erase(anim_pick_);
+        std::vector<u32> frames;
+        if (!parse(buf, frames)) message("Frames are hex numbers with spaces between.");
+        else if (frames != a.frames) write_animation(anim_pick_, frames, std::min(a.loop, static_cast<int>(frames.size()) - 1));
+    } else if (ImGui::IsItemActive()) {
+        if (typed != buf) anim_typing_[anim_pick_] = buf;
+        else anim_typing_.erase(anim_pick_);
+    } else if (ImGui::IsItemDeactivated()) {
+        anim_typing_.erase(anim_pick_);
+    }
+    // After its last: it stops there, or goes back to one of its frames.
+    std::string current = a.loop == -1 ? "stops on its last" : a.loop == -2 ? "goes on in another list" : "";
+    if (a.loop >= 0) current = "back to frame " + std::to_string(a.loop + 1);
+    ImGui::SetNextItemWidth(220 * scale_);
+    if (ImGui::BeginCombo("After its last", current.c_str())) {
+        if (ImGui::Selectable("stops on its last", a.loop == -1) && a.loop != -1) write_animation(anim_pick_, a.frames, -1);
+        if (a.loop_to && ImGui::Selectable("goes on in another list", a.loop == -2) && a.loop != -2)
+            write_animation(anim_pick_, a.frames, -2);
+        for (size_t i = 0; i < a.frames.size(); ++i) {
+            char l[48];
+            std::snprintf(l, sizeof l, "back to frame %zu (%x)", i + 1, a.frames[i]);
+            if (ImGui::Selectable(l, a.loop == static_cast<int>(i)) && a.loop != static_cast<int>(i))
+                write_animation(anim_pick_, a.frames, static_cast<int>(i));
+        }
+        ImGui::EndCombo();
+    }
+    ImGui::EndChild();
 }
 
 const Hud &App::hud_parts() {

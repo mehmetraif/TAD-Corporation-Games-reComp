@@ -84,6 +84,7 @@ games' own graphics. `scripts/editor-screenshots.sh` takes them again.
 | Debug | Blood Bros. only: the debug tools the game's code keeps but never runs, patched in or out (Windows menu). See below. |
 | Texts | Blood Bros. only: every string the program prints, typed over in place; see below. |
 | HUD | Blood Bros. only: the HUD's parts (the scores, lives, dynamite, the enemy gauge, the credits), moved by row and column or dragged; see below. |
+| Frames | Blood Bros. only: the sprite frames, piece by piece, and the animation lists that step through them; see below. |
 | Sounds | Blood Bros. only: every sound the sound program has, which of them the game asks for, and the OKI's samples; each plays and goes out as a WAV. See below. |
 | Memory | The main CPU's work RAM as the game has it now, 16 bytes a row (Windows menu). The places the editor knows are tinted; hover over a byte for its name and what it's for, or pick one from the list. Click a byte and type a value: see *RAM edits* below. |
 
@@ -851,6 +852,37 @@ is drawn. The scores on row 2 move in the top line's picture the game
 starts with too; one moved off row 2 is taken out of it, so the attract
 screens (which show row 2 as the last game left it) don't have it.
 Hover a part's name for its routine and places.
+
+## Frames
+
+The Frames window has the program's sprite frames and its animation lists
+(Windows menu).
+
+**Frames.** Every frame by its number (0-8ff, and 1000-13ff, the second
+table), found by typing its number or picked in the list; *Colour* is the
+one it's shown in (an object adds its own to each piece's). A frame is a
+list of pieces, each a block of 1 to 8 by 1 to 8 tiles (numbered down
+each column) at an offset from the object's place. The picture shows them
+over a cross at that place; drag a piece to move it, or type its X and Y,
+W and H, first tile, colour, flips and *Behind* (under the foreground
+layer) in the table. *Add piece* (a copy of the picked), *Delete piece*,
+*Up* and *Down* (the order they're drawn in), *Clear* (nothing drawn),
+*Copy in* (another frame's pieces), and *Open tiles* (the picked piece's
+tiles in the Editor). An edit that fits in the frame's own record is
+written there; a bigger one, or one of a record other frames share, goes
+into the free space at the end of the program ROM and the frame's table
+entry points there (the old copy is freed if it was there too). The game
+runs again with it.
+
+**Animations.** The lists the program steps an object's frame through,
+each with its frames played in a loop at *Frames a step* (in the game the
+object's code sets how long). *with frame* shows only the lists that have
+that frame. Click a frame of the picked list to edit it in the Frames
+tab. Type its frames (hex) and press Enter: as many as it has or fewer,
+as the lists sit one after another; one that something else points into
+can't get shorter past that place. *After its last* says what it does at
+its end: stays on its last frame, or goes back to one of its frames (or
+to the place outside it that it went back to).
 
 ## Layers
 

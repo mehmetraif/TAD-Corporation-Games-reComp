@@ -691,6 +691,34 @@ struct TextFont {
     std::string letters;     // what its letters are, in order, as words
 };
 
+// A piece of a sprite frame: a sprite of w x h tiles (numbered down each
+// column from `tile`) at (dx, dy) from the object's place, in `colour`
+// (or-ed with the object's).
+struct FramePiece {
+    int dx = 0, dy = 0, w = 1, h = 1;
+    u32 tile = 0;
+    int colour = 0;
+    bool flip_x = false, flip_y = false, behind = false;
+    u16 attr_bits = 0, tile_bits = 0;  // the words' other bits, kept as they are
+};
+// A frame of the game's animations (Inspect::sprite_frames()): the pieces
+// at `record`, which the table's long at `entry` points at.
+struct SpriteFrame {
+    u32 number = 0;
+    u32 entry = 0, record = 0, bytes = 0;
+    std::vector<FramePiece> pieces;  // none: it draws nothing
+    int shared = 1;                  // frames with the same record
+};
+// An animation list (Inspect::animations()): the frames an object shows one
+// after another, and what comes after its last.
+struct AnimationList {
+    u32 address = 0;
+    std::vector<u32> frames;
+    int loop = -1;    // the frame it goes back to; -1: it stops on its last; -2: back to `loop_to`, outside it
+    u32 loop_to = 0;
+    int colour = 0;   // the colour the game's debug viewer shows it in
+};
+
 // A part of the game's HUD on the text layer (a score, the lives, ...): a
 // box of `w` by `h` characters at `row`, `column`. The program has it at
 // `places`: longs, each the text RAM address of a cell of the box, that
@@ -999,6 +1027,26 @@ public:
                            std::string &error) const {
         (void)address, (void)bytes, (void)free_from, (void)out;
         error = "This game's texts aren't known.";
+        return false;
+    }
+    // The sprite frames, and the writes that give frame `number` these
+    // pieces: where it is when they fit (and no other frame shares it), else
+    // a copy in free space (from `free_from`) the table points at.
+    virtual std::vector<SpriteFrame> sprite_frames() const { return {}; }
+    virtual bool edit_frame(u32 number, const std::vector<FramePiece> &pieces, u32 free_from, ScriptWrites &out,
+                            std::string &error) const {
+        (void)number, (void)pieces, (void)free_from, (void)out;
+        error = "This game's frames aren't known.";
+        return false;
+    }
+    // The animation lists, and the writes that make animations()'s list
+    // `index` show `frames` and go back to `loop` (as AnimationList::loop),
+    // where it is: no longer than it was.
+    virtual std::vector<AnimationList> animations() const { return {}; }
+    virtual bool edit_animation(int index, const std::vector<u32> &frames, int loop, ScriptWrites &out,
+                                std::string &error) const {
+        (void)index, (void)frames, (void)loop, (void)out;
+        error = "This game's animations aren't known.";
         return false;
     }
     // The HUD's parts, and the writes that move hud()'s part `part` to

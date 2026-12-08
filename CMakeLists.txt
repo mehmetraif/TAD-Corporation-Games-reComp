@@ -66,6 +66,7 @@ add_library(tadcore STATIC
   src/boards/bloodbro/bloodbro_game.cpp
   src/boards/bloodbro/bloodbro_text.cpp
   src/boards/bloodbro/bloodbro_hud.cpp
+  src/boards/bloodbro/bloodbro_frames.cpp
   src/boards/bloodbro/bloodbro_video.cpp
   src/boards/bloodbro/bloodbro_sets.cpp
   src/boards/exzisus/exzisus.cpp
