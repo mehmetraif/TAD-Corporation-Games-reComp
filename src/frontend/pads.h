@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Gamepads (SDL3), as tadrecomp and tadedit read them: each pad a player's,
-// its buttons as a settings file's [gamepad1] and [gamepad2] name them (as
-// OSD/OS writes them: SDL gamepad button names, or lefttrigger/righttrigger,
-// or none), the player of each kind of pad from [controllers].
+// Gamepads (SDL3), as tadrecomp and tadedit read them: each pad a player's
+// (1 to 4), its buttons as a settings file's [gamepad1] to [gamepad4] name
+// them (as OSD/OS writes them: SDL gamepad button names, or
+// lefttrigger/righttrigger, or none), the player of each kind of pad from
+// [controllers]. Players 3 and 4 play only where the game has them.
 #pragma once
 
 #include <SDL3/SDL.h>
@@ -17,6 +18,9 @@ namespace tad::frontend {
 
 class Pads {
 public:
+    // The players pads go to: as many as OSD/OS has sections for.
+    static constexpr int kPlayers = 4;
+
     ~Pads();
     // The actions of each player's pads ([gamepadN]), the defaults where
     // `ini` has none: with `fill`, written into it. True: something was
@@ -42,7 +46,7 @@ private:
         int player = 0;
     };
     Ini ini_;  // its [controllers]
-    std::vector<Binding> bindings_[2];
+    std::vector<Binding> bindings_[kPlayers];
     std::vector<Pad> pads_;
 };
 

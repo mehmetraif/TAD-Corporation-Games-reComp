@@ -21,6 +21,7 @@
 #include "editor/texts.h"
 #include "editor/sounds.h"
 #include "frontend/agent.h"
+#include "frontend/controls.h"
 #include "frontend/png.h"
 #include "romset/crc32.h"
 #include "romset/patch.h"
@@ -288,6 +289,23 @@ void program_bytes(const fs::path &roms) {
     check(doc.patch().empty(), "all undone: the patch is empty");
     doc.redo();
     check(prog[at] == 0x34 && prog[at + 2] == a[0], "redo puts it again");
+}
+
+// Controls by name for players 1 to 6; a state keeps players 1 and 2 as before.
+void controls() {
+    std::printf("controls: six players\n");
+    Inputs in;
+    check(frontend::press(in, "p6_b1") && frontend::press(in, "coin6") && frontend::press(in, "start4") &&
+              frontend::press(in, "p1_up") && in.player[5] == (kButton1 | kCoin) && in.player[3] == kStart &&
+              in.player[0] == kUp,
+          "p6_b1, coin6, start4, p1_up");
+    check(!frontend::press(in, "p7_b1") && !frontend::press(in, "coin7") && !frontend::press(in, "start0") &&
+              !frontend::press(in, "p1_b4"),
+          "no player 7, no button 4");
+    std::vector<u8> bytes;
+    State st(bytes);
+    in.state(st);
+    check(bytes.size() == 2 * 4 + 1 + 4 * 4, "a state's inputs: players 1 and 2, service, trackballs (as before)");
 }
 
 // Native mode: the program and sprite regions grown past the PCB's, an edit
@@ -912,6 +930,7 @@ int main(int argc, char **argv) {
     bloodbro(sets / "bloodbro", tmp);
     program_bytes(sets / "bloodbro");
     native(sets / "bloodbro", tmp);
+    controls();
     text_typing();
     exzisus(sets / "exzisus", tmp);
     png(tmp);

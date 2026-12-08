@@ -28,16 +28,23 @@ enum Control : u32 {
     kCoin = 1u << 8,
 };
 
+// Players the controls go to: the boards' two, and more for a mod that
+// plays more (Blood Bros.' native mode).
+constexpr int kMostPlayers = 6;
+
 struct Inputs {
-    u32 player[2] = {};
+    u32 player[kMostPlayers] = {};
     bool service = false;
     // Trackball movement since the last frame (trackball cabinets).
     int trackball_x[2] = {};
     int trackball_y[2] = {};
 
     // Member by member: the padding after `service` isn't the state.
+    // Players 1 and 2 only, as the states saved before there were more: a
+    // board that reads the others saves them itself.
     void state(State &s) {
-        s(player);
+        s(player[0]);
+        s(player[1]);
         s(service);
         s(trackball_x);
         s(trackball_y);

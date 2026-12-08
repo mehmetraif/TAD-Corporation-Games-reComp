@@ -2276,7 +2276,7 @@ void App::game_window() {
             ImGui::SameLine();
             ImGui::TextDisabled("(%zu pad%s)", pads.size(), pads.size() > 1 ? "s" : "");
             ImGui::SetItemTooltip("%s\nThe pads play whatever has the keys: the stick and the d-pad move, and "
-                                  "the buttons are as the settings file's [gamepad1] and [gamepad2] say (--settings; "
+                                  "the buttons are as the settings file's [gamepad1] to [gamepad4] say (--settings; "
                                   "else a: fire, b: 2, x: 3, back: coin, start: start).", list.c_str());
         }
     }

@@ -33,7 +33,7 @@ bool Pads::load(Ini &ini, bool fill) {
     bool filled = false;
     const std::pair<const char *, u32> actions[] = {
         {"b1", kButton1}, {"b2", kButton2}, {"b3", kButton3}, {"coin", kCoin}, {"start", kStart}};
-    for (int p = 0; p < 2; ++p) {
+    for (int p = 0; p < kPlayers; ++p) {
         const std::string sec = "gamepad" + std::to_string(p + 1);
         bindings_[p].clear();
         for (const auto &[action, control] : actions) {
@@ -78,8 +78,9 @@ void Pads::added(SDL_JoystickID id) {
         if (pad_guid(p.id) == guid) ++nth;
     const std::string key = nth == 1 ? guid : guid + "-" + std::to_string(nth);
     int player = -1;
-    if (ini_.has("controllers", key)) player = std::clamp(std::atoi(ini_.get("controllers", key).c_str()) - 1, 0, 1);
-    for (int p = 0; p < 2 && player < 0; ++p) {
+    if (ini_.has("controllers", key))
+        player = std::clamp(std::atoi(ini_.get("controllers", key).c_str()) - 1, 0, kPlayers - 1);
+    for (int p = 0; p < kPlayers && player < 0; ++p) {
         bool taken = false;
         for (const Pad &q : pads_) taken |= q.player == p;
         if (!taken) player = p;

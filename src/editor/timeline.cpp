@@ -5,6 +5,7 @@
 #include <array>
 #include <cstdio>
 #include <fstream>
+#include <iterator>
 #include <sstream>
 
 namespace tad::editor {
@@ -30,10 +31,12 @@ void hold(Inputs &in, const Lane &lane, bool on) {
 namespace {
 
 bool same_controls(const Inputs &a, const Inputs &b) {
-    return a.player[0] == b.player[0] && a.player[1] == b.player[1] && a.service == b.service;
+    return std::equal(std::begin(a.player), std::end(a.player), std::begin(b.player)) && a.service == b.service;
 }
 
-bool any(const Inputs &in) { return in.player[0] || in.player[1] || in.service; }
+bool any(const Inputs &in) {
+    return in.service || std::any_of(std::begin(in.player), std::end(in.player), [](u32 p) { return p != 0; });
+}
 
 // The trackballs moved.
 bool rolled(const Inputs &in) {

@@ -205,7 +205,7 @@ std::string usage(const char *program, bool headless) {
              "  --screenshot FILE    write the last frame as PNG\n"
              "  --wav FILE           write the sound as WAV\n"
              "  --press F:C[,C]      hold controls from frame F for 6 frames: coin1, start1,\n"
-             "                       p1_up/down/left/right, p1_b1..b3, the same for p2, service\n"
+             "                       p1_up/down/left/right, p1_b1..b3, the same for p2 (to p6), service\n"
              "  --scene NAME         games begin at this scene (Blood Bros.: 1-1 to 5-4)\n"
              "  --agent              a player of its own plays player 1 (Blood Bros.): coin,\n"
              "                       start, aims and fires; enemies take one hit, nothing\n"
