@@ -82,6 +82,7 @@ public:
     void set_hidden_layers(u32 mask) override { hidden_layers_ = mask; }
     PaletteSource palette_source() const override;
     std::vector<CatalogTable> catalog_tables() const override;
+    std::vector<CatalogExtra> catalog_extras() const override { return bloodbro::catalog_extras(rom(), scenes_); }
     std::vector<u16> palette_words() const override;
     RamView work_ram() const override;
     bool poke(u32 address, u8 value) override;

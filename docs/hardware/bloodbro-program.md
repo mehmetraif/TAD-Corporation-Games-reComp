@@ -255,8 +255,8 @@ through a block of its own that this call goes to (see
   0214c6). In state 2 (0216d8) it fires the bullet list 02126c at the top level
   and 021012 otherwise.
 - 5-4 (type 50 in slot 0818a0): it picks its next state at random from the 16
-  bytes at 02802c (at 027ffa). State 5 (0277d0) throws the keg, type 1c, at its
-  animation's step 9 (02818a).
+  bytes at 02802c (at 027ffa; 4 of them are 5). State 5 (0277d0) throws the
+  keg, type 1c, at its animation's step 9 (02818a).
 - Boss part setup that nothing calls: 024c4a.
 
 ## Players and shots
@@ -383,7 +383,7 @@ button skips it.
 | 011242-011528 | the hidden scene select, a coin count screen (01149e prints 03ffe0) and the warning screen, with their strings |
 | 01101e-01123e | the warning's text layer block |
 | 016f90, 017006 | player state 3c, which nothing sets |
-| 01c024-01c0f4 | type 2f: a bull walking along the ground, with no hit test; no script sends it |
+| 01c024-01c0f4 | type 2f: a bull walking along the ground, with no hit test; no script sends it (with 1-1's step at 0281fc as 2f, not 1d, it walks in 1-1) |
 | 01abcc | moves command 06 (used in 3-1); 01ac1c: command 0c, used by no list |
 | 01efcc-01f136 | a bullet list, a copy of 01d9d8, that nothing points to |
 | 02cbd6, 02cc6a, 02d1e8, 02d3c4, 02d3f0, 02d41c, 02d478, 02f9b8, 02fa16 | complete enemy moves lists that nothing points to (and children 02f9da, 02fa38) |

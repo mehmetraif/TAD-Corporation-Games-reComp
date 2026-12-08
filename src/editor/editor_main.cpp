@@ -392,6 +392,7 @@ private:
                         const std::function<bool(int)> &in_level);
     void database_objects(const std::vector<const CatalogObject *> &objects);
     void database_cans(const std::function<bool(int)> &in_level);
+    void database_extras();
     void can_look(u32 frame, int attr, int scene, float box);
     void database_look(const CatalogEntry &e);
     bool scene_frames(int scene, int *from, int *to) const;
@@ -794,6 +795,8 @@ private:
     // (the can's first picture, in its scene's colours).
     BonusCans db_cans_;
     u64 db_cans_revision_ = ~0ull;
+    std::vector<CatalogExtra> db_extras_;  // what a scan doesn't meet, before one
+    u64 db_extras_revision_ = ~0ull;
     struct DbCanLook {
         u64 revision = ~0ull;
         bool grey = false;
@@ -5478,6 +5481,7 @@ void App::database_window() {
         database_cans(in_level);
         ImGui::PopID();
     }
+    database_extras();
     ImGui::EndChild();
     ImGui::End();
 }
@@ -5580,7 +5584,7 @@ void App::database_table(CatalogEntry::Kind kind, const std::vector<const Catalo
 
 // The entry's animation as it moved, round and round, in the colours it had.
 void App::database_look(const CatalogEntry &e) {
-    DbLook &l = db_looks_[{e.table, e.type}];
+    DbLook &l = db_looks_[{e.extra >= 0 ? 1000 + e.extra : e.table, e.type}];
     if (l.revision != doc_.revision() || l.grey != grey_) {
         l.revision = doc_.revision();
         l.grey = grey_;
@@ -5636,6 +5640,58 @@ void App::database_look(const CatalogEntry &e) {
     add_pixels(dl, l.tex.id(), o, end);
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("%zu frames of animation, %d frames round", e.animation.size(), total);
+}
+
+// What the game has that a scan doesn't meet in play: what a patched play
+// of a scene showed of it, or what it is.
+void App::database_extras() {
+    if (catalog_.extras.empty() && db_extras_revision_ != doc_.revision()) {
+        db_extras_revision_ = doc_.revision();
+        db_extras_ = doc_.inspect().catalog_extras();
+    }
+    const std::vector<CatalogExtra> &extras = catalog_.extras.empty() ? db_extras_ : catalog_.extras;
+    if (extras.empty()) return;
+    const std::string label = "Not met in play (" + std::to_string(extras.size()) + ")###extras";
+    if (!ImGui::CollapsingHeader(label.c_str())) return;
+    ImGui::TextWrapped("What the program has that no scene shows, or too seldom for a scan to meet. A scan plays a scene "
+                       "again with the program changed for that play alone, to see it; the ROMs stay as they are.");
+    const ImGuiTableFlags flags = ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingFixedFit;
+    if (!ImGui::BeginTable("extras", 5, flags)) return;
+    ImGui::TableSetupColumn("#");
+    ImGui::TableSetupColumn("Look");
+    ImGui::TableSetupColumn("What");
+    ImGui::TableSetupColumn("Where");
+    ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthStretch);
+    ImGui::TableHeadersRow();
+    const std::vector<SceneInfo> &scenes = doc_.inspect().scenes();
+    for (size_t i = 0; i < extras.size(); ++i) {
+        const CatalogExtra &x = extras[i];
+        const CatalogEntry *seen = i < catalog_.seen.size() && !catalog_.seen[i].animation.empty() ? &catalog_.seen[i] : nullptr;
+        ImGui::PushID(static_cast<int>(i));
+        ImGui::TableNextRow();
+        index_cell(i);
+        ImGui::TableNextColumn();
+        if (seen) database_look(*seen);
+        else if (!x.text.empty()) ImGui::TextUnformatted(x.text.c_str());
+        else if (x.scene >= 0) ImGui::TextDisabled(catalog_.extras.empty() ? "Scan to see it" : "not seen");
+        ImGui::TableNextColumn();
+        ImGui::TextUnformatted(x.name.c_str());
+        if (x.scene >= 0) {
+            ImGui::TextDisabled("type %02x%s", x.type, x.in_play ? ", in play" : "");
+            if (seen) {
+                if (seen->hits >= 0) ImGui::TextDisabled("%d hits", seen->hits);
+                if (seen->half_w || seen->half_h) ImGui::TextDisabled("box %dx%d", 2 * seen->half_w, 2 * seen->half_h);
+            }
+        }
+        ImGui::TableNextColumn();
+        ImGui::TextUnformatted(x.address.c_str());
+        if (x.scene >= 0 && x.scene < static_cast<int>(scenes.size()))
+            ImGui::TextDisabled("played in %s", scenes[static_cast<size_t>(x.scene)].name.c_str());
+        ImGui::TableNextColumn();
+        ImGui::TextWrapped("%s", x.about.c_str());
+        ImGui::PopID();
+    }
+    ImGui::EndTable();
 }
 
 // A picture of the can: `frame` with `attr`, in `scene`'s colours.

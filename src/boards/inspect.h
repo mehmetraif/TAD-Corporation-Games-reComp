@@ -307,6 +307,20 @@ struct CatalogTable {
     int origin = -1;  // as SlotTable::origin: where it came from (an enemy's moves)
 };
 
+// Something the game has that a database scan doesn't meet in play
+// (Inspect::catalog_extras()): seen by playing a scene with the program
+// ROM patched, or only told of.
+struct CatalogExtra {
+    std::string name, about;
+    std::string address;  // where the program ROM has it, as text
+    int scene = -1;       // the scene to play to see it, patched (-1: nothing to play)
+    std::vector<std::pair<u32, std::vector<u8>>> patches;  // program ROM bytes, for that play only
+    int table = 0, type = 0;  // what the play shows (in catalog_tables())
+    u32 spare = 0;            // an enemy slot the scan's one-hit aid leaves alone (0: none)
+    bool in_play = false;     // the game has it in play (a scan only misses it)
+    std::string text;         // a string, as the ROM has it now (0xff: _)
+};
+
 // What a field of a table's slots is.
 struct SlotField {
     const char *name = nullptr;  // nullptr: not known
@@ -738,6 +752,8 @@ public:
     virtual std::vector<SlotTable> slot_tables() const { return {}; }
     // The tables the editor's database plays the scenes to look in.
     virtual std::vector<CatalogTable> catalog_tables() const { return {}; }
+    // What a scan doesn't meet in play: never sent, too seldom, or not used.
+    virtual std::vector<CatalogExtra> catalog_extras() const { return {}; }
     virtual PlayAids play_aids() const { return {}; }
     virtual SlotField slot_field(int table, int offset) const {
         (void)table;

@@ -85,6 +85,8 @@ bool edit_high_scores(std::span<const u8> program, const std::vector<HighScore> 
 std::vector<DebugTool> debug_tools(std::span<const u8> program);
 bool set_debug_tools(std::span<const u8> program, const std::vector<bool> &on, u32 free_from, ScriptWrites &out,
                      std::string &error);
+// Inspect::catalog_extras() on `program`.
+std::vector<CatalogExtra> catalog_extras(std::span<const u8> program, const std::vector<SceneInfo> &scenes);
 // Inspect::bonus_cans() and set_bonus_cans() on `program`.
 BonusCans bonus_cans(std::span<const u8> program);
 bool set_bonus_cans(std::span<const u8> program, const std::vector<BonusCan> &cans, u32 free_from, ScriptWrites &out,

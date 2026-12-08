@@ -53,6 +53,7 @@ struct CatalogEntry {
     // then.
     std::vector<AnimStep> animation;
     std::vector<u32> palette;
+    int extra = -1;  // seen in the play of Catalog::extras[extra], patched
 };
 
 // An object of a scene as the game's code has it (Inspect::object_looks):
@@ -80,6 +81,10 @@ std::vector<CatalogObject> scene_objects(const Inspect &ins, int scene);
 struct Catalog {
     std::vector<CatalogTable> tables;
     std::vector<CatalogEntry> entries;  // by table, then type
+    // What a scan doesn't meet in play (Inspect::catalog_extras()), and by
+    // each, what its patched play showed (no animation: nothing).
+    std::vector<CatalogExtra> extras;
+    std::vector<CatalogEntry> seen;
 };
 
 // What a thing of `table` is, from what was seen of it: the table says
@@ -93,7 +98,8 @@ std::string stage_of(const std::string &scene_name);
 class CatalogScan {
 public:
     // Plays every scene of `set` (copied) with frontend::Agent, till it's
-    // cleared or for `frames` frames once it's on.
+    // cleared or for `frames` frames once it's on; then the scenes of the
+    // extras that have one, patched, till what they show has come and gone.
     explicit CatalogScan(const romset::LoadedSet &set, int frames = 12000);
     ~CatalogScan();  // stops it
     CatalogScan(const CatalogScan &) = delete;

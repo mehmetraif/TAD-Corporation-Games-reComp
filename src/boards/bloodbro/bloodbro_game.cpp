@@ -3244,6 +3244,113 @@ bool set_bonus_cans(std::span<const u8> p, const std::vector<BonusCan> &cans, u3
     return true;
 }
 
+// ---------------------------------------------------------------------------
+// What a database scan doesn't meet: the bull (type 2f, 1c024 in
+// bloodbroja: it walks along the ground, with no hit test) no script
+// sends; the 5-4 boss's keg
+// (type 1c), thrown in its state 5, which the scan's one-hit boss never
+// gets to; a bullet list nothing points to, a copy of another; and the
+// title string the dead coin count screen prints.
+// ---------------------------------------------------------------------------
+namespace {
+
+// The 5-4 boss's next state: move.b $80052, d0; andi.w #$f, d0; lea table,
+// a1; move.b (a1,d0.w), $30(a0)
+constexpr std::array<int, 20> kBossStates = {0x10, 0x39, 0x00, 0x08, 0x00, 0x52, 0x02, 0x40, 0x00, 0x0f,
+                                             0x43, 0xf9, -1,   -1,   -1,   -1,   0x11, 0x71, 0x00, 0x00};
+// The coin count screen's title: lea string, a0; jsr print (at 11498).
+constexpr std::array<int, 8> kTitlePrint = {0x41, 0xf9, 0x00, 0x03, 0xff, 0xe0, 0x4e, 0xb9};
+constexpr u8 kBull = 0x2f, kKeg = 0x1c, kKegState = 5;
+
+}  // namespace
+
+std::vector<CatalogExtra> catalog_extras(std::span<const u8> p, const std::vector<SceneInfo> &scenes) {
+    std::vector<CatalogExtra> out;
+    char at[64];
+    // The bull: 1-1's first enemy 1d sends it instead.
+    if (!scenes.empty())
+        for (const SpawnStep &st : scenes.front().steps)
+            if (st.kind == SpawnStep::Kind::Spawn && st.type && st.type.value == 0x1d) {
+                CatalogExtra e;
+                e.name = "Bull";
+                e.about = "Type 2f: a bull that walks along the ground; shots pass it by (it has no hit test, and 99 "
+                          "hits). No scene's script sends it: seen here in " + scenes.front().name +
+                          ", its first enemy 1d made one.";
+                std::snprintf(at, sizeof at, "%s's step at %06x as 2f", scenes.front().name.c_str(), st.at);
+                e.address = at;
+                e.scene = 0;
+                e.patches.push_back({st.type.address, {kBull}});
+                e.type = kBull;
+                out.push_back(std::move(e));
+                break;
+            }
+    // The keg: the boss in state 5 each time.
+    const auto boss = std::find_if(scenes.begin(), scenes.end(), [](const SceneInfo &s) { return s.id == 0x54; });
+    if (const auto m = find(p, kBossStates); m && boss != scenes.end()) {
+        const u32 table = long_at(p, static_cast<u32>(*m) + 12);
+        if (table + 16 <= p.size()) {
+            CatalogExtra e;
+            e.name = "Keg";
+            e.about = "Type 1c: the keg the 5-4 boss throws in its state 5, one of the 16 its next state is picked "
+                      "from at random. In play, but the scan's boss goes down before it throws one: seen here with the "
+                      "boss left its hits and state 5 picked each time.";
+            std::snprintf(at, sizeof at, "the boss's states at %06x, all 5", table);
+            e.address = at;
+            e.scene = static_cast<int>(boss - scenes.begin());
+            e.patches.push_back({table, std::vector<u8>(16, kKegState)});
+            e.type = kKeg;
+            e.spare = ram::kEnemySlots;
+            e.in_play = true;
+            out.push_back(std::move(e));
+        }
+    }
+    // A bullet list nothing points to: the same bytes as one an enemy's
+    // routine sets (move.l #list, $50(a0)), elsewhere.
+    for (u32 a = 0; a + 8 <= p.size() && a < 0x40000; a += 2) {
+        if (word_at(p, a) != 0x217c || word_at(p, a + 6) != 0x0050) continue;
+        const u32 list = long_at(p, a + 2);
+        if (list + 64 > p.size() || list >= 0x40000) continue;
+        for (u32 c = 0; c + 64 <= 0x40000 && c + 64 <= p.size(); c += 2) {
+            if (c == list || !std::equal(p.begin() + list, p.begin() + list + 64, p.begin() + c)) continue;
+            bool pointed = false;
+            for (u32 q = 0; q + 4 <= p.size() && !pointed; q += 2) pointed = long_at(p, q) == c;
+            if (pointed) continue;
+            u32 n = 64;
+            while (c + n < p.size() && list + n < c && p[list + n] == p[c + n]) ++n;
+            CatalogExtra e;
+            e.name = "Bullet list";
+            char about[160];
+            std::snprintf(about, sizeof about,
+                          "%u bytes the same as the bullet list at %06x (set at %06x), which nothing points to: what it "
+                          "fires is that one's.",
+                          n, list, a);
+            e.about = about;
+            std::snprintf(at, sizeof at, "%06x-%06x", c, c + n);
+            e.address = at;
+            out.push_back(std::move(e));
+            break;
+        }
+        if (out.size() && out.back().name == "Bullet list") break;
+    }
+    // The title string.
+    if (const auto m = find(p, kTitlePrint); m && 0x40000u <= p.size()) {
+        CatalogExtra e;
+        e.name = "Title string";
+        int lost = 0;
+        for (u32 a = 0x3ffe0; a < 0x40000; ++a) {
+            e.text += p[a] == 0xff ? '_' : (p[a] >= 0x20 && p[a] < 0x7f) ? static_cast<char>(p[a]) : '?';
+            lost += p[a] == 0xff;
+        }
+        std::snprintf(at, sizeof at, "03ffe0-040000 (printed at %06x)", static_cast<u32>(*m));
+        e.address = at;
+        e.about = "32 characters the coin count screen prints, a screen nothing shows.";
+        if (lost) e.about += " Half erased: 2j (the odd bytes) is ff from 01fe00 to its end, so only every other "
+                             "character is left.";
+        out.push_back(std::move(e));
+    }
+    return out;
+}
+
 bool add_scene(std::span<const u8> p, int scene, bool empty, u32 free_from, ScriptWrites &out, std::string &error) {
     out = {};
     const std::vector<SceneInfo> scenes = find_scenes(p);

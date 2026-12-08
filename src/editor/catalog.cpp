@@ -168,14 +168,19 @@ void CatalogScan::run() {
         error = "no scenes found in the program";
         return finish();
     }
-    scenes_ = static_cast<int>(scenes.size());
+    cat.extras = ins->catalog_extras();
+    cat.seen.resize(cat.extras.size());
+    int plays = static_cast<int>(scenes.size());
+    for (const CatalogExtra &x : cat.extras) plays += x.scene >= 0 && x.scene < static_cast<int>(scenes.size());
+    scenes_ = plays;
     int enemies = -1;
     for (size_t t = 0; t < cat.tables.size(); ++t)
         if (cat.tables[t].holds == CatalogTable::Holds::Enemies && enemies < 0) enemies = static_cast<int>(t);
 
     std::map<std::pair<int, int>, CatalogEntry> found;  // (table, type)
+    std::map<std::pair<int, int>, CatalogEntry> *into = &found;
     auto close = [&](int table, const Life &l) {
-        CatalogEntry &e = found[{table, l.type}];
+        CatalogEntry &e = (*into)[{table, l.type}];
         e.table = table;
         e.type = l.type;
         for (CatalogEntry::Came *c : {&e.came, &e.scenes[l.scene]}) {
@@ -195,7 +200,9 @@ void CatalogScan::run() {
         }
     };
 
-    for (int sc = 0; sc < static_cast<int>(scenes.size()) && !stop_; ++sc) {
+    // Plays scene `sc` till it's cleared, or till `until` (table, type) has
+    // come and gone; the agent's one-hit aid leaves `spare` alone.
+    const auto play_scene = [&](int sc, u32 spare, std::pair<int, int> until) {
         std::set<u32> moves;  // the scene's spawns' moves, as the origin field has them
         for (const SpawnStep &st : scenes[static_cast<size_t>(sc)].steps)
             if (st.kind == SpawnStep::Kind::Spawn) moves.insert(st.moves);
@@ -208,6 +215,7 @@ void CatalogScan::run() {
         frontend::Agent agent(*game);
         auto leave = [&](u32 slot) {
             if (enemies < 0) return false;
+            if (spare && slot == spare) return true;
             const CatalogTable &e = cat.tables[static_cast<size_t>(enemies)];
             const std::unique_ptr<Life> &l = open[static_cast<size_t>(enemies)][(slot - e.base) / e.stride];
             return !l || l->age < 1;
@@ -225,6 +233,10 @@ void CatalogScan::run() {
 
             if (on < 0 && g.scene == sc && g.script) on = f;
             if (on >= 0 && (g.scene != sc || g.section == "ending")) break;  // cleared
+            if (until.first >= 0) {
+                const auto seen = into->find(until);
+                if (seen != into->end() && seen->second.came.lives > 0) break;
+            }
             if (!play && on >= 0 && f == on + kFadeIn) {
                 play = true;
                 play_from = f;
@@ -308,7 +320,40 @@ void CatalogScan::run() {
         for (size_t t = 0; t < open.size(); ++t)
             for (const auto &l : open[t])
                 if (l) close(static_cast<int>(t), *l);
-        done_ = sc + 1;
+        ++done_;
+    };
+    for (int sc = 0; sc < static_cast<int>(scenes.size()) && !stop_; ++sc) play_scene(sc, 0, {-1, 0});
+
+    // The extras: each scene played again with the program patched (and
+    // put back after), watching for what it shows alone.
+    std::vector<u8> &program = set_.mutable_region("maincpu");
+    for (size_t i = 0; i < cat.extras.size() && !stop_; ++i) {
+        const CatalogExtra &x = cat.extras[i];
+        if (x.scene < 0 || x.scene >= static_cast<int>(scenes.size()) || x.table < 0 ||
+            x.table >= static_cast<int>(cat.tables.size()))
+            continue;
+        std::vector<std::pair<u32, std::vector<u8>>> before;
+        bool fits = true;
+        for (const auto &[at, bytes] : x.patches) fits = fits && at + bytes.size() <= program.size();
+        if (!fits) {
+            ++done_;
+            continue;
+        }
+        for (const auto &[at, bytes] : x.patches) {
+            before.push_back({at, std::vector<u8>(program.begin() + at, program.begin() + at + bytes.size())});
+            std::copy(bytes.begin(), bytes.end(), program.begin() + at);
+        }
+        std::map<std::pair<int, int>, CatalogEntry> shown;
+        into = &shown;
+        play_scene(x.scene, x.spare, {x.table, x.type});
+        into = &found;
+        for (const auto &[at, bytes] : before) std::copy(bytes.begin(), bytes.end(), program.begin() + at);
+        if (const auto e = shown.find({x.table, x.type}); e != shown.end() && !e->second.animation.empty()) {
+            CatalogEntry &seen = cat.seen[i];
+            seen = std::move(e->second);
+            seen.kind = kind_of(cat.tables[static_cast<size_t>(seen.table)], seen);
+            seen.extra = static_cast<int>(i);
+        }
     }
 
     for (auto &[key, e] : found) {

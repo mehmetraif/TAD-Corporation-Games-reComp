@@ -475,6 +475,24 @@ the game: a thing the scan never met isn't there, and a scan that played
 differently may count differently. A scene cleared quickly can leave out
 what comes late in it.
 
+### Not met in play
+
+Last, under its own header, *Not met in play* lists what the program has
+that a scan doesn't meet, read from the program as it is now:
+
+| | |
+|--|--|
+| Bull | type 2f, a bull walking along the ground that shots pass by. No scene's script sends it. |
+| Keg | type 1c, thrown by the 5-4 boss in its state 5 (4 of the 16 it picks from at random). In play, but the scan's one-hit boss goes down before it throws one. |
+| Bullet list | a copy of type 1f's bullet list that nothing points to. |
+| Title string | the 32 characters the dead coin count screen prints, as the ROM has them (`_` where a byte is 0xff): half erased in the dumps, every other one left. |
+
+After its scenes, a scan plays a scene again for each of the first two,
+with the program changed for that play alone and put back after: 1-1
+with its first enemy 1d sent as 2f, and 5-4 with the boss's 16 states
+all 5 and its hits left to it. Their *Look* is what it showed, as the
+tables' are; the others show what they are and where.
+
 ### Bonus cans
 
 Last in each level, *Bonus cans* lists the cans its scenes put in as they

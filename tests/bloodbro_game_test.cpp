@@ -1171,6 +1171,35 @@ int main() {
               "its record's type alone 0: none");
     }
 
+    // What a scan doesn't meet: 1-1's first enemy 1d sent as the bull; a
+    // bullet list's copy nothing points to; the coin count screen's title.
+    {
+        Program pr = program();
+        pr.bytes[kScript] = 0x1d;
+        pr.words(0x2400, {0x217c, 0, 0x2440, 0x0050, 0x4e75});
+        for (u32 k = 0; k < 40; ++k) pr.words(0x2440 + 2 * k, {static_cast<u16>(0x1804 + 3 * k)});
+        std::copy(pr.bytes.begin() + 0x2440, pr.bytes.begin() + 0x2440 + 80, pr.bytes.begin() + 0x2500);
+        pr.bytes[0x2550] = 0x77;  // what comes after it
+        pr.words(0x2600, {0x41f9, 0x0003, 0xffe0, 0x4eb9, 0, 0x2700, 0x4e75});
+        std::vector<u8> rom = pr.bytes;
+        rom.resize(0x40000, 0);
+        for (u32 k = 0; k < 32; ++k) rom[0x3ffe0 + k] = k & 1 ? 0xff : static_cast<u8>('A' + k / 2);
+        const std::vector<CatalogExtra> x = bloodbro::catalog_extras(rom, bloodbro::find_scenes(rom));
+        const auto named = [&](const char *n) {
+            const auto it = std::find_if(x.begin(), x.end(), [&](const CatalogExtra &e) { return e.name == n; });
+            return it == x.end() ? nullptr : &*it;
+        };
+        const CatalogExtra *bull = named("Bull"), *list = named("Bullet list"), *title = named("Title string");
+        check(bull && bull->scene == 0 && bull->type == 0x2f && bull->patches.size() == 1 &&
+                  bull->patches[0].first == kScript && bull->patches[0].second == std::vector<u8>{0x2f} && !bull->in_play,
+              "the bull: 1-1's first enemy 1d, as 2f");
+        check(list && list->scene < 0 && list->address == "002500-002550", "the bullet list's copy, its 80 bytes");
+        check(title && title->text == "A_B_C_D_E_F_G_H_I_J_K_L_M_N_O_P_" &&
+                  title->about.find("Half erased") != std::string::npos,
+              "the title string as the ROM has it, half erased");
+        check(!named("Keg"), "no 5-4 boss: no keg");
+    }
+
     // The attract mode: its loop of screens, the demo's pick, setup,
     // playback and the recorder left in the program, put together here.
     {
