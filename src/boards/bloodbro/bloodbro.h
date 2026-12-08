@@ -134,6 +134,10 @@ public:
     bool edit_high_scores(const std::vector<HighScore> &entries, ScriptWrites &out, std::string &error) const override {
         return bloodbro::edit_high_scores(rom(), entries, out, error);
     }
+    std::vector<DebugTool> debug_tools() const override { return bloodbro::debug_tools(rom()); }
+    bool set_debug_tools(const std::vector<bool> &on, u32 free_from, ScriptWrites &out, std::string &error) const override {
+        return bloodbro::set_debug_tools(rom(), on, free_from, out, error);
+    }
     Fades fades() const override { return bloodbro::fades(rom()); }
     bool edit_fades(const Fades &fades, u32 free_from, ScriptWrites &out, std::string &error) const override {
         return bloodbro::edit_fades(rom(), fades, free_from, out, error);

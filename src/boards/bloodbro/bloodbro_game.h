@@ -81,6 +81,10 @@ GameFlow game_flow(std::span<const u8> program, const std::vector<SceneInfo> &sc
 HighScores high_scores(std::span<const u8> program);
 bool edit_high_scores(std::span<const u8> program, const std::vector<HighScore> &entries, ScriptWrites &out,
                       std::string &error);
+// Inspect::debug_tools() and set_debug_tools() on `program`.
+std::vector<DebugTool> debug_tools(std::span<const u8> program);
+bool set_debug_tools(std::span<const u8> program, const std::vector<bool> &on, u32 free_from, ScriptWrites &out,
+                     std::string &error);
 // Inspect::fades() and edit_fades() on `program`.
 Fades fades(std::span<const u8> program);
 bool edit_fades(std::span<const u8> program, const Fades &fades, u32 free_from, ScriptWrites &out, std::string &error);

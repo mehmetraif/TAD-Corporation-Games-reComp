@@ -552,6 +552,19 @@ struct HighScores {
     std::string letters;             // what a name can have
 };
 
+// A tool for testing the game that its code has and never runs, or runs
+// only after a hidden code (Inspect::debug_tools()), with the editor's
+// patch that reaches it.
+struct DebugTool {
+    std::string name, about;
+    std::vector<std::pair<std::string, std::string>> controls;  // a control, what it does
+    // The controls held together that go in and that leave (the timeline's
+    // lanes: start1, p1_b1, p1_up ...); none: it's always on.
+    std::vector<std::string> enter, leave;
+    bool found = false;  // the program has it, and the places the patch needs
+    bool on = false;     // the patch is in
+};
+
 // The sound board on its own, from its reset: it plays what it is asked for
 // as the game asks for it.
 class SoundTest {
@@ -781,6 +794,16 @@ public:
     virtual bool edit_high_scores(const std::vector<HighScore> &entries, ScriptWrites &out, std::string &error) const {
         (void)entries, (void)out;
         error = "This game's high scores aren't known.";
+        return false;
+    }
+    // The tools for testing the game that its code has but never runs (or
+    // runs only after a hidden code), and the writes that put in the
+    // patches reaching those `on` asks for (in debug_tools()'s order: in
+    // free space, from `free_from`) and take out the others.
+    virtual std::vector<DebugTool> debug_tools() const { return {}; }
+    virtual bool set_debug_tools(const std::vector<bool> &on, u32 free_from, ScriptWrites &out, std::string &error) const {
+        (void)on, (void)free_from, (void)out;
+        error = "This game's debug tools aren't known.";
         return false;
     }
 };

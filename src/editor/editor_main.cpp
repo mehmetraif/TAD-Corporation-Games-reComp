@@ -364,6 +364,11 @@ private:
     const std::vector<SoundInfo> &sound_list();
     // The High scores window: the table the game begins with.
     void high_scores_window();
+    // The Debug window: the game's dead debug tools, patched in or out.
+    void debug_window();
+    // Holds the timeline's lanes `names` from this frame on, `frames` long,
+    // and plays on.
+    void hold_lanes(const std::vector<std::string> &names, int frames);
     void write_demos(const std::vector<DemoEdit> &demos, const std::string &done);
     void write_attract(const Attract &flow, const std::string &done);
     // The Fades window: the game's fade routines, each as it fades now.
@@ -523,6 +528,9 @@ private:
     bool show_high_scores_ = false;
     u64 high_scores_revision_ = ~0ull;
     HighScores high_scores_;
+    bool show_debug_ = false;
+    u64 debug_revision_ = ~0ull;
+    std::vector<DebugTool> debug_tools_;
     bool show_fades_ = false;
     u64 fades_revision_ = ~0ull;
     Fades fades_;
@@ -1731,6 +1739,7 @@ void App::draw_ui() {
     if (show_attract_) attract_window();
     if (show_fades_) fades_window();
     if (show_high_scores_) high_scores_window();
+    if (show_debug_) debug_window();
     if (show_memory_) memory_window();
     if (show_library_) library_window();
     path_popup();
@@ -1786,7 +1795,7 @@ void App::dock_space() {
         ImGui::DockBuilderSplitNode(mid, ImGuiDir_Up, 0.55f, &tiles, &maps);
         ImGui::DockBuilderSplitNode(bottom, ImGuiDir_Left, 0.615f, &timeline, &side);
         const std::pair<const char *, ImGuiID> places[] = {
-            {"Game", game},         {"Tiles", tiles},  {"Tilemaps", maps},   {"Editor", right},  {"Scenes", right}, {"Database", right}, {"Sounds", right}, {"Flow", right}, {"Fades", right}, {"High scores", right},
+            {"Game", game},         {"Tiles", tiles},  {"Tilemaps", maps},   {"Editor", right},  {"Scenes", right}, {"Database", right}, {"Sounds", right}, {"Flow", right}, {"Fades", right}, {"High scores", right}, {"Debug", right},
             {"Timeline", timeline}, {"Enemy", side},   {"Sprites", side},    {"Palette", side},  {"Step library", side},
         };
         for (const auto &[name, node] : places) ImGui::DockBuilderDockWindow(name, node);
@@ -1908,6 +1917,7 @@ void App::menu_bar() {
         ImGui::MenuItem("Flow", nullptr, &show_attract_, !doc_.inspect().scenes().empty());
         ImGui::MenuItem("High scores", nullptr, &show_high_scores_, !doc_.inspect().scenes().empty());
         ImGui::MenuItem("Fades", nullptr, &show_fades_, !doc_.inspect().scenes().empty());
+        ImGui::MenuItem("Debug", nullptr, &show_debug_, !doc_.inspect().scenes().empty());
         ImGui::MenuItem("Memory", nullptr, &show_memory_);
         ImGui::MenuItem("Step library", nullptr, &show_library_, !doc_.inspect().scenes().empty());
         ImGui::Separator();
@@ -6939,6 +6949,118 @@ void App::high_scores_window() {
     if (!done.empty()) {
         ScriptWrites out;
         if (!in.edit_high_scores(want, out, error)) {
+            message(error);
+        } else {
+            doc_.begin_edit();
+            for (const ScriptWrites::Write &w : out.writes) doc_.write_bytes("maincpu", w.address, w.bytes);
+            doc_.end_edit();
+            if (doc_.take_bytes_changed()) rom_changed(0);
+            message(done);
+        }
+    }
+    ImGui::End();
+}
+
+void App::hold_lanes(const std::vector<std::string> &names, int frames) {
+    const int at = timeline_.current();
+    for (const std::string &name : names)
+        for (size_t l = 0; l < kLanes.size(); ++l)
+            if (kLanes[l].name == name) timeline_.set(static_cast<int>(l), at, at + frames, true);
+    paused_ = false;
+}
+
+void App::debug_window() {
+    ImGui::SetNextWindowSize(ImVec2(460 * scale_, 620 * scale_), ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin("Debug", &show_debug_)) {
+        ImGui::End();
+        return;
+    }
+    Inspect &in = doc_.inspect();
+    if (debug_revision_ != doc_.revision()) {
+        debug_revision_ = doc_.revision();
+        debug_tools_ = in.debug_tools();
+    }
+    if (debug_tools_.empty()) {
+        ImGui::TextWrapped("The debug tools are known for Blood Bros. for now.");
+        ImGui::End();
+        return;
+    }
+    ImGui::TextWrapped("Tools for testing the game that its code keeps but never runs. Each one on is a patch: stubs in "
+                       "the free space at the end of the program ROM, each called in place of one of the game's calls "
+                       "(which it makes first). Off puts the game's bytes back.");
+    // An always-on tool with controls of its own (the pause) takes the
+    // Starts the others go in and out with.
+    const DebugTool *starts = nullptr;
+    for (const DebugTool &t : debug_tools_)
+        if (t.on && t.enter.empty() && !t.controls.empty()) starts = &t;
+    std::vector<bool> want;
+    for (const DebugTool &t : debug_tools_) want.push_back(t.on);
+    std::string done;
+    const auto join = [](const std::vector<std::string> &v) {
+        std::string s;
+        for (const std::string &x : v) s += (s.empty() ? "" : " + ") + x;
+        return s;
+    };
+    for (size_t i = 0; i < debug_tools_.size(); ++i) {
+        const DebugTool &t = debug_tools_[i];
+        ImGui::PushID(static_cast<int>(i));
+        ImGui::Separator();
+        ImGui::BeginDisabled(!t.found);
+        bool on = t.on;
+        if (ImGui::Checkbox(t.name.c_str(), &on)) {
+            want[i] = on;
+            done = t.name + (on ? " is patched in." : " is out: the game's bytes are back.");
+        }
+        ImGui::EndDisabled();
+        if (!t.found) ImGui::SetItemTooltip("This program hasn't got it, or the places its patch needs.");
+        if (t.found && t.enter.empty()) {
+            ImGui::SameLine();
+            ImGui::TextDisabled(t.controls.empty() ? "(always on)" : "(in play)");
+        }
+        ImGui::Indent();
+        ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+        ImGui::TextWrapped("%s", t.about.c_str());
+        ImGui::PopStyleColor();
+        if (!t.controls.empty() && ImGui::TreeNode("Controls")) {
+            if (ImGui::BeginTable("controls", 2, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_SizingFixedFit)) {
+                for (const auto &[control, does] : t.controls) {
+                    ImGui::TableNextRow();
+                    ImGui::TableNextColumn();
+                    ImGui::TextUnformatted(control.c_str());
+                    ImGui::TableNextColumn();
+                    ImGui::TextUnformatted(does.c_str());
+                }
+                ImGui::EndTable();
+            }
+            ImGui::TreePop();
+        }
+        if (t.on && !t.enter.empty()) {
+            constexpr int kHold = 10;
+            if (ImGui::Button("Go in")) {
+                hold_lanes(t.enter, kHold);
+                message("Holding " + join(t.enter) + ": " + t.name + " comes once the fades are over.");
+            }
+            ImGui::SetItemTooltip("Holds %s on the timeline from this frame, %d frames, and plays on. It works in play.",
+                                  join(t.enter).c_str(), kHold);
+            ImGui::SameLine();
+            if (ImGui::Button("Leave")) {
+                hold_lanes(t.leave, kHold);
+                message("Holding " + join(t.leave) + ": a new one-player game at the scene.");
+            }
+            ImGui::SetItemTooltip("Holds %s on the timeline from this frame, %d frames: a new one-player game at the scene.",
+                                  join(t.leave).c_str(), kHold);
+            if (starts) {
+                ImGui::SameLine();
+                ImGui::TextColored(ImVec4(1.0f, 0.7f, 0.3f, 1.0f), "%s takes the Starts first", starts->name.c_str());
+            }
+        }
+        ImGui::Unindent();
+        ImGui::PopID();
+    }
+    if (!done.empty()) {
+        ScriptWrites out;
+        std::string error;
+        if (!in.set_debug_tools(want, free_from(), out, error)) {
             message(error);
         } else {
             doc_.begin_edit();

@@ -80,6 +80,7 @@ games' own graphics. `scripts/editor-screenshots.sh` takes them again.
 | Flow | Blood Bros. only: what the game runs through, the attract mode, a game scene by scene and its end, with their fades and numbers; and the attract mode's demos, recording new ones (Windows menu). See below. |
 | High scores | Blood Bros. only: the high score table the game begins with (Windows menu). See below. |
 | Fades | Blood Bros. only: the game's fades of the palette, in and out (Windows menu). See below. |
+| Debug | Blood Bros. only: the debug tools the game's code keeps but never runs, patched in or out (Windows menu). See below. |
 | Sounds | Blood Bros. only: every sound the sound program has, which of them the game asks for, and the OKI's samples; each plays and goes out as a WAV. See below. |
 | Memory | The main CPU's work RAM as the game has it now, 16 bytes a row (Windows menu). The places the editor knows are tinted; hover over a byte for its name and what it's for, or pick one from the list. Click a byte and type a value: see *RAM edits* below. |
 
@@ -598,6 +599,31 @@ it in their place until the power goes off. Change a name (A-Z, 0-9, `.`,
 also the HI score at the top before the first game, and it changes with
 it. The game needs them best first: *Sort* puts them in order. *As the
 game has it* puts the table back.
+
+## Debug tools
+
+Blood Bros.' program keeps tools its makers tested the game with, which
+the game as sold never runs. The **Debug** window (Windows menu) patches
+each one in with a tick, and takes it out again: the patch is stubs in
+the free space at the end of the program ROM, each called in place of
+one of the game's calls (it makes that call first), so with none of the
+tools' controls held the game plays as it did. Off puts the game's bytes
+back. Each tool has its controls under it.
+
+| Tool | |
+|---|---|
+| Rank line | A line at the bottom of the screen in play: the difficulty, the scene, how many times a player came back, the frames to the next step of difficulty, the seconds a step of rank takes, and the rank. Always on. |
+| Sprite viewer | Player 1 holds Start, both buttons and up in play: the scene's background with a sprite frame by its number (player 1's buttons go through them) and an animation (player 2's), with their pieces and numbers on the text layer. |
+| Animation sandbox | The same with down: the scene with player 1 playing and its own moving parts, but none of its enemies. Player 2 puts animations in the enemies' places and changes the one picked. |
+| Pause and frame step | The routine each frame waits in pauses on player 1's Start and runs a step of frames (8 at first) on player 2's, while there are no credits. It's live code, behind a flag only a button code at the power-on DIP switch screen sets: hold a button at power on, then P1 Up, Down, Right, Left, B1, B2, B1, B1 + B2. The patch skips the flag. |
+| Scene 1-4's old routine | An older routine of each frame for scene 1-4 that nothing calls: it breaks three of its objects, which drop pieces. The scene as it is has one of them, the tall bush, which falls at once. The patch runs it before the scene's own routine. |
+
+The viewer and the sandbox load the scene being played, and both Starts
+held leave them for a new one-player game at that scene, with no score
+(they clear every object, so the game played can't go on). *Go in* and
+*Leave* hold those controls on the timeline for 10 frames from the frame
+on screen and play on. The pause takes the Starts first: turn it off to
+go in and out.
 
 ## Fades
 

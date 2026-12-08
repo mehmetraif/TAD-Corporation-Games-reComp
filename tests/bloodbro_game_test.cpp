@@ -621,6 +621,95 @@ int main() {
         check(bloodbro::high_scores(program().bytes).entries.empty(), "no table: none");
     }
 
+    std::printf("bloodbro: debug tools\n");
+    {
+        // A program with the places the patches need, then free space.
+        Program d;
+        constexpr u32 kFrame = 0x980, kInput = 0xa80, kHead = 0x2a00, kEnd = kHead + 0x52, kViewer = 0x2b00,
+                      kSandbox = 0x2c00, kClear = 0x2e00, kPlayer1 = 0x2e40, kStart = 0x2e80, kRank = 0x2f00, kOld = 0x2f40;
+        d.put_long(0, 0x8b000);  // the stack at power on
+        d.words(0x994, {0x0839, 0x0007, 0x0008, 0x0048, 0x6700, 0x00a8, 0x4a39, 0x0008, 0x002d});  // the pause's flag
+        d.words(0x2d00, {0x08f9, 0x0007, 0x0008, 0x0048, 0x13fc, 0x0006, 0x0008, 0x004b});      // the button code's
+        // The play loop: jsr's (a bsr.w among them), the play's end, bne.w back.
+        for (u32 a = kHead; a < kEnd; a += a == kHead + 0x12 ? 4 : 6)
+            if (a == kHead + 0x12) d.words(a, {0x6100, 0x0100});
+            else d.words(a, {0x4eb9, 0, static_cast<u16>(a == kHead ? kFrame : a == kHead + 12 ? kInput : 0x3000 + (a - kHead))});
+        d.words(kEnd, {0x0839, 0x0006, 0x0008, 0x0058, 0x6628, 0x1039, 0x0008, 0x0820, 0x8039, 0x0008, 0x0ee0,
+                       0x6600, static_cast<u16>(kHead - (kEnd + 0x18))});
+        // The tools: their starts, and their loops 70 / 8c bytes on.
+        d.words(kViewer, {0x4eb9, 0, kClear, 0x13fc, 0x0001, 0x0008, 0x6c5a});
+        d.words(kViewer + 0x70, {0x4eb9, 0, kFrame, 0x4eb9, 0, kInput, 0x4eb9, 0, 0x0714, 0x6100});
+        d.words(kSandbox, {0x4eb9, 0, kClear, 0x13fc, 0x0001, 0x0008, 0x6c5a});
+        d.words(kSandbox + 0x8c, {0x4eb9, 0, kFrame, 0x4eb9, 0, kInput, 0x0839, 0x0003, 0x0008, 0x0000});
+        d.words(0x2d40, {0x4eb9, 0, kClear, 0x4eb9, 0, kPlayer1, 0x23fc, 0, 0, 0x0008, 0x5be4});
+        d.words(0x2d80, {0x08b9, 0x0007, 0x0008, 0x5aea, 0x4ef9, 0, kStart});
+        d.words(kRank, {0x43f9, 0x0008, 0xdec8, 0x1039, 0x0008, 0x000c});
+        d.words(kOld - 8, {0x4eb9, 0, 0x3f00, 0x4e75, 0x41f9, 0x0008, 0x22c0, 0x7e0f});
+        constexpr u32 kFree = 0x4000;
+        d.bytes.resize(0x5000, 0xff);
+        const std::vector<u8> game = d.bytes;
+        const auto long_of = [](const std::vector<u8> &r, u32 a) {
+            return static_cast<u32>(r[a] << 24 | r[a + 1] << 16 | r[a + 2] << 8 | r[a + 3]);
+        };
+        const auto set = [&](std::vector<u8> &r, std::vector<bool> on, u32 free_from, std::string &error) {
+            ScriptWrites out;
+            if (!bloodbro::set_debug_tools(r, on, free_from, out, error)) return false;
+            for (const ScriptWrites::Write &w : out.writes) std::copy(w.bytes.begin(), w.bytes.end(), r.begin() + w.address);
+            return true;
+        };
+        std::vector<DebugTool> t = bloodbro::debug_tools(game);
+        check(t.size() == 5 && std::all_of(t.begin(), t.end(), [](const DebugTool &x) { return x.found && !x.on; }),
+              "five tools, all found, none in");
+        check(t[1].enter == std::vector<std::string>{"start1", "p1_b1", "p1_b2", "p1_up"} && t[2].enter.back() == "p1_down" &&
+                  t[1].leave == std::vector<std::string>{"start1", "start2"} && t[0].enter.empty(),
+              "the viewer goes in with up, the sandbox with down; both leave with the Starts");
+        std::vector<u8> rom = game;
+        std::string error;
+        check(set(rom, std::vector<bool>(5, true), kFree, error), "all in");
+        t = bloodbro::debug_tools(rom);
+        check(std::all_of(t.begin(), t.end(), [](const DebugTool &x) { return x.found && x.on; }), "all read back as in");
+        // The viewer's hook: its stub makes the call it took the place of, then
+        // tests the combo, then goes to the tool.
+        const u32 entry = long_of(rom, kHead + 8);
+        check(entry >= kFree && rom[entry] == 0x4e && rom[entry + 1] == 0xb9 && long_of(rom, entry + 2) == 0x3006 &&
+                  long_of(rom, entry + 0x34) == 0x4ef9u << 16 && long_of(rom, entry + 0x36) == kViewer,
+              "the viewer's stub: the call, then the tool");
+        const u32 exit = long_of(rom, kViewer + 0x72);
+        check(exit >= kFree && long_of(rom, exit + 2) == kFrame && long_of(rom, exit + 0x1a) == 0x8b000 &&
+                  long_of(rom, exit + 0x28) == kClear && long_of(rom, exit + 0x2e) == kPlayer1 && long_of(rom, exit + 0x34) == kStart,
+              "its loop's: the frame, then a new game (the stack, clear, player 1, the start)");
+        check(rom[long_of(rom, kHead + 0x24) + 0x1d] == 0x32, "the sandbox's combo: down");
+        const u32 rank = long_of(rom, kEnd - 4);
+        check(long_of(rom, rank + 2) == 0x304c && long_of(rom, rank + 8) == kRank, "the rank line after the call");
+        const u32 step = long_of(rom, 0x998);
+        check(long_of(rom, 0x994) == 0x4e714eb9 && long_of(rom, 0x99c) == 0x4e714e71 && rom[step + 11] == 6,
+              "the pause: its flag's test a call that sets the button code's step");
+        const u32 old = long_of(rom, kOld - 6);
+        check(long_of(rom, old + 2) == kOld && long_of(rom, old + 8) == 0x3f00, "1-4: the old routine, then the scene's");
+        // One out: its bytes back, the others kept.
+        std::vector<bool> some(5, true);
+        some[1] = false;
+        check(set(rom, some, kFree, error), "the viewer out");
+        t = bloodbro::debug_tools(rom);
+        check(!t[1].on && t[0].on && t[2].on && t[3].on && t[4].on && long_of(rom, kHead + 8) == 0x3006 &&
+                  long_of(rom, kViewer + 0x72) == kFrame,
+              "the viewer's calls as the game has them");
+        check(set(rom, std::vector<bool>(5, false), kFree, error) && rom == game, "all out: the program as it was");
+        std::vector<bool> one(5, false);
+        one[0] = true;
+        rom = game;
+        check(!set(rom, one, 0, error), "no free space: refused");
+        Program none;
+        none.bytes.resize(0x5000, 0xff);
+        check(bloodbro::debug_tools(none.bytes).empty(), "none of the places: no tools");
+        rom = game;
+        rom[kOld + 1] = 0;  // not the old routine
+        t = bloodbro::debug_tools(rom);
+        one.assign(5, false);
+        one[4] = true;
+        check(!t[4].found && t[0].found && !set(rom, one, kFree, error), "a tool not found: off, and refused");
+    }
+
     snd.words(0x3c0a, {0x0013});
     check(bloodbro::find_sound_calls(snd.bytes).routine == 0 && bloodbro::find_sound_calls(snd.bytes).calls.empty(),
           "no such routine: no calls");

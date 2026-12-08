@@ -2548,6 +2548,399 @@ bool edit_high_scores(std::span<const u8> p, const std::vector<HighScore> &entri
     return true;
 }
 
+// ---------------------------------------------------------------------------
+// The debug tools the game's code keeps and never runs: a sprite viewer
+// (1456) and an animation sandbox (1906), each an endless loop of its own,
+// and a line with the difficulty, the scene and the rank (148f0). The
+// editor reaches them through stubs in free space, each called by a jsr of
+// the play loop that it takes the place of (the stub makes that call
+// first). The tools go in when player 1 holds Start, both buttons and up
+// (the viewer) or down (the sandbox), and leave to a new one-player game at
+// the scene when both Starts are held. The frame routine (980) has a pause
+// and a frame step, live but behind a flag that only a button code at the
+// power-on DIP screen sets: the patch skips its test. Scene 1-4 has an old
+// routine of each frame (c4dc) that nothing calls.
+// ---------------------------------------------------------------------------
+namespace {
+
+enum DebugId : u8 { kRankLine, kViewer, kSandbox, kPause, kOld14, kDebugTools };
+
+// The editor's block: the magic, the count of patches, its length, then 10
+// bytes a patch (where: the 4 bytes it wrote over; those bytes as they were;
+// its tool; 0), then the stubs.
+constexpr std::array<u8, 6> kDebugMagic = {'T', 'A', 'D', 'D', 'B', 'G'};
+constexpr u32 kDebugHead = 12, kDebugPatch = 10;
+// RAM the stubs read and set.
+constexpr u32 kHeldSystem = 0x80001;  // the Starts held (bit 3 P1, bit 4 P2)
+constexpr u32 kHeldP1 = 0x80017;      // player 1's stick and buttons held
+constexpr u32 kSceneNow = 0x85c28, kSceneLoad = 0x85c24;  // the scene's place, and the one a tool loads (-1)
+constexpr u32 kGameFlags = 0x80058;   // bit 7: a game on (the card shows), bit 0: player 1 in
+constexpr u8 kComboUp = 0x31, kComboDown = 0x32;  // B1 + B2 + up / down, of the mask 33
+
+// The rank line's routine: lea $8dec8, a1 (row 27 of the text); move.b $8000c, d0
+constexpr std::array<int, 12> kRankRoutine = {0x43, 0xf9, 0x00, 0x08, 0xde, 0xc8, 0x10, 0x39, 0x00, 0x08, 0x00, 0x0c};
+// The frame routine's pause: btst #7, $80048; beq.w (none); tst.b $8002d (the credits)
+constexpr std::array<int, 18> kPauseTest = {0x08, 0x39, 0x00, 0x07, 0x00, 0x08, 0x00, 0x48, 0x67,
+                                            0x00, -1,   -1,   0x4a, 0x39, 0x00, 0x08, 0x00, 0x2d};
+// ... and the button code's (at the DIP switch screen): bset #7, $80048;
+// move.b #step, $8004b (the frames a step runs)
+constexpr std::array<int, 16> kPauseOn = {0x08, 0xf9, 0x00, 0x07, 0x00, 0x08, 0x00, 0x48,
+                                          0x13, 0xfc, 0x00, -1,   0x00, 0x08, 0x00, 0x4b};
+constexpr u32 kStepFrames = 0x8004b;
+// A tool's start: jsr clear (every object); move.b #1, $86c5a (fade out)
+constexpr std::array<int, 14> kToolStart = {0x4e, 0xb9, -1, -1, -1, -1, 0x13, 0xfc, 0x00, 0x01, 0x00, 0x08, 0x6c, 0x5a};
+// Scene 1-4's routine: jsr routine; rts, then the old one: lea $822c0, a0; moveq #$f, d7
+constexpr std::array<int, 16> kOld14Call = {0x4e, 0xb9, -1, -1, -1, -1, 0x4e, 0x75,
+                                        0x41, 0xf9, 0x00, 0x08, 0x22, 0xc0, 0x7e, 0x0f};
+
+struct DebugPatch {
+    u32 at = 0, was = 0;
+    u8 tool = 0;
+    int stub = -1;  // where its stub is in the block's code (-1: `now` as it is)
+    u32 now = 0;
+};
+struct DebugBlock {
+    u32 block = 0, end = 0;
+    std::vector<DebugPatch> patches;
+};
+
+std::optional<DebugBlock> debug_block(std::span<const u8> p) {
+    const auto m = std::search(p.begin(), p.end(), kDebugMagic.begin(), kDebugMagic.end());
+    if (m == p.end()) return std::nullopt;
+    DebugBlock b;
+    b.block = static_cast<u32>(m - p.begin());
+    if (b.block & 1 || b.block + kDebugHead > p.size()) return std::nullopt;
+    const u16 n = word_at(p, b.block + 6);
+    b.end = b.block + long_at(p, b.block + 8);
+    if (b.end > p.size() || b.block + kDebugHead + kDebugPatch * n > b.end) return std::nullopt;
+    for (u16 i = 0; i < n; ++i) {
+        const u32 e = b.block + kDebugHead + kDebugPatch * i;
+        DebugPatch d;
+        d.at = long_at(p, e);
+        d.was = long_at(p, e + 4);
+        d.tool = p[e + 8];
+        if (d.at + 4 > p.size() || d.tool >= kDebugTools) return std::nullopt;
+        b.patches.push_back(d);
+    }
+    return b;
+}
+
+// The places the patches need, in the program as the game has it.
+struct DebugPlaces {
+    u32 frame = 0, input = 0;                             // the routines of a frame and of the controls
+    u32 rank_call = 0, viewer_call = 0, sandbox_call = 0;  // jsr's of the play loop the stubs go in for
+    u32 rank = 0;                                          // the rank line
+    u32 viewer = 0, viewer_loop = 0, sandbox = 0, sandbox_loop = 0;  // the tools, their loops (jsr frame)
+    u32 clear = 0, player1 = 0, start = 0, stack = 0;      // what a new game at the scene needs
+    u32 pause = 0;                                         // its test of the flag (btst; beq.w)
+    u8 step = 8;                                           // the frames a step runs, at first
+    u32 old14_call = 0, old14 = 0;
+    bool has(int tool) const {
+        const bool game = clear && player1 && start && stack;
+        switch (tool) {
+        case kRankLine: return rank_call && rank;
+        case kViewer: return viewer_call && viewer && viewer_loop && game;
+        case kSandbox: return sandbox_call && sandbox && sandbox_loop && game;
+        case kPause: return pause;
+        case kOld14: return old14_call && old14;
+        default: return false;
+        }
+    }
+};
+
+void put_long(std::vector<int> &v, u32 x) {
+    for (int s = 24; s >= 0; s -= 8) v.push_back(static_cast<int>((x >> s) & 0xff));
+}
+
+DebugPlaces debug_places(std::span<const u8> p) {
+    DebugPlaces d;
+    const auto jsr_at = [&](u32 a) { return a + 6 <= p.size() && word_at(p, a) == 0x4eb9; };
+    // The play loop: from its head (jsr frame; jsr; jsr controls; ...) to
+    // the end (jsr; the play's end ...; bne.w head).
+    if (const auto end = find(p, kPlayEnd); end && *end >= 6 && *end + 0x18 <= p.size() && word_at(p, *end + 0x16) == 0x6600) {
+        const u32 L = static_cast<u32>(*end), head = pc_target(p, L + 0x16);
+        if (head < L && L - head < 0x100 && jsr_at(head) && jsr_at(head + 6) && jsr_at(head + 12) && jsr_at(head + 0x22) &&
+            jsr_at(L - 6)) {
+            d.frame = long_at(p, head + 2);
+            d.input = long_at(p, head + 14);
+            d.viewer_call = head + 6;
+            d.sandbox_call = head + 0x22;
+            d.rank_call = L - 6;
+        }
+    }
+    if (const auto r = find(p, kRankRoutine)) d.rank = static_cast<u32>(*r);
+    // Each tool's loop: jsr frame; jsr controls; then the viewer's jsr text;
+    // bsr.w, the sandbox's btst #3, $80000 (P1 Start). The tool starts
+    // 70 / 8c bytes before.
+    const auto tool = [&](bool sandbox, u32 &entry, u32 &loop) {
+        if (!d.frame || !d.input) return;
+        std::vector<int> pat = {0x4e, 0xb9};
+        put_long(pat, d.frame);
+        pat.insert(pat.end(), {0x4e, 0xb9});
+        put_long(pat, d.input);
+        if (sandbox) pat.insert(pat.end(), {0x08, 0x39, 0x00, 0x03, 0x00, 0x08, 0x00, 0x00});
+        else pat.insert(pat.end(), {0x4e, 0xb9, -1, -1, -1, -1, 0x61, 0x00});
+        const u32 back = sandbox ? 0x8c : 0x70;
+        for (auto m = find(p, pat); m; m = find(p, pat, *m + 2))
+            if (*m >= back && find(p, kToolStart, *m - back, *m - back + kToolStart.size())) {
+                entry = static_cast<u32>(*m - back);
+                loop = static_cast<u32>(*m);
+                return;
+            }
+    };
+    tool(false, d.viewer, d.viewer_loop);
+    tool(true, d.sandbox, d.sandbox_loop);
+    // A new game at the scene: clear every object; put player 1 in (jsr
+    // clear; jsr player 1; move.l #0, $85be4: the score); its start (the
+    // attract mode's way out); the stack as at power on.
+    if (d.viewer || d.sandbox) {
+        d.clear = long_at(p, (d.viewer ? d.viewer : d.sandbox) + 2);
+        std::vector<int> pat = {0x4e, 0xb9};
+        put_long(pat, d.clear);
+        pat.insert(pat.end(), {0x4e, 0xb9, -1, -1, -1, -1, 0x23, 0xfc, 0, 0, 0, 0, 0x00, 0x08, 0x5b, 0xe4});
+        if (const auto m = find(p, pat)) d.player1 = long_at(p, *m + 8);
+    }
+    if (const auto out = find(p, kFlowOut)) d.start = long_at(p, *out + 10);
+    if (p.size() >= 4 && !(long_at(p, 0) & 1) && long_at(p, 0) > 0x80000) d.stack = long_at(p, 0);
+    if (const auto m = find(p, kPauseTest)) d.pause = static_cast<u32>(*m);
+    if (const auto m = find(p, kPauseOn); m && p[*m + 11]) d.step = p[*m + 11];
+    if (const auto m = find(p, kOld14Call)) {
+        d.old14_call = static_cast<u32>(*m);
+        d.old14 = d.old14_call + 8;
+    }
+    return d;
+}
+
+// The program without the editor's patches (and the block, if any).
+std::vector<u8> without_debug(std::span<const u8> p, std::array<bool, kDebugTools> *on = nullptr) {
+    std::vector<u8> rom(p.begin(), p.end());
+    if (const std::optional<DebugBlock> b = debug_block(p)) {
+        for (const DebugPatch &d : b->patches) {
+            for (int i = 0; i < 4; ++i) rom[d.at + static_cast<u32>(i)] = static_cast<u8>(d.was >> (24 - 8 * i));
+            if (on) (*on)[d.tool] = true;
+        }
+        std::fill(rom.begin() + b->block, rom.begin() + b->end, u8{0xff});
+    }
+    return rom;
+}
+
+}  // namespace
+
+std::vector<DebugTool> debug_tools(std::span<const u8> p) {
+    std::array<bool, kDebugTools> on{};
+    const std::vector<u8> rom = without_debug(p, &on);
+    const DebugPlaces d = debug_places(rom);
+    if (!d.has(kRankLine) && !d.has(kViewer) && !d.has(kSandbox) && !d.has(kPause) && !d.has(kOld14)) return {};
+    std::vector<DebugTool> t(kDebugTools);
+    t[kRankLine].name = "Rank line";
+    t[kRankLine].about =
+        "A line at the bottom of the screen in play: the difficulty, the scene, how many times a player came back, the "
+        "frames to the next step of difficulty, the seconds a step of rank takes, and the rank. The game has the routine "
+        "and never calls it.";
+    t[kViewer].name = "Sprite viewer";
+    t[kViewer].about =
+        "The game's own sprite viewer, never reached: the scene's background, a sprite frame by its number (player 1) "
+        "and an animation (player 2), with their pieces and numbers on the text layer. It loads the scene being played. "
+        "Leaving starts a new one-player game at that scene, with no score.";
+    t[kViewer].controls = {{"P1 Start + B1 + B2 + Up, held in play", "Go in"},
+                           {"P1 B1 / B2", "Frame +1 / -1 (0-8ff, 1000-12ff)"},
+                           {"P1 B1 + B2", "Frame 0 again, where it began"},
+                           {"P1 stick", "Moves the frame"},
+                           {"P1 Start", "The frame's colour +1"},
+                           {"P2 B1 / B2", "Animation +1 / -1 (0-2ba)"},
+                           {"P2 B3", "Its speed +1"},
+                           {"P2 B1 + B2", "Animation 0 again, where it began"},
+                           {"P2 stick", "Moves the animation"},
+                           {"P2 Start", "The animation's colour +1"},
+                           {"P1 Start + P2 Start, held", "Leave: a new one-player game at the scene"}};
+    t[kViewer].enter = {"start1", "p1_b1", "p1_b2", "p1_up"};
+    t[kViewer].leave = {"start1", "start2"};
+    t[kSandbox].name = "Animation sandbox";
+    t[kSandbox].about =
+        "The game's own sandbox, never reached: the scene with player 1 playing and the scene's own moving parts, but "
+        "none of its enemies. Player 2 puts animations in the enemies' places and changes the one picked, which "
+        "flashes. Leaving starts a new one-player game at that scene, with no score.";
+    t[kSandbox].controls = {{"P1 Start + B1 + B2 + Down, held in play", "Go in"},
+                            {"P2 Start", "A new animation, picked"},
+                            {"P1 Start", "Picks the next (the scene's own objects too)"},
+                            {"P2 B1 / B2", "The picked one's animation +1 / -1"},
+                            {"P2 B3", "Its speed +1"},
+                            {"P2 B1 + B2", "Puts it back as it began"},
+                            {"P2 stick", "Moves it"},
+                            {"P1 B1", "Behind the foreground, or in front"},
+                            {"P1 B2 / B3", "Its y offset +1 / -1"},
+                            {"P1 stick, B1-B3", "Player 1 plays too"},
+                            {"P1 Start + P2 Start, held", "Leave: a new one-player game at the scene"}};
+    t[kSandbox].enter = {"start1", "p1_b1", "p1_b2", "p1_down"};
+    t[kSandbox].leave = {"start1", "start2"};
+    t[kPause].name = "Pause and frame step";
+    t[kPause].about =
+        "Live code of the routine every frame waits in, behind a flag that only a button code sets: hold a button at "
+        "power on, then at the DIP switch screen P1 Up, Down, Right, Left, B1, B2, B1, B1 + B2. The patch skips the "
+        "flag. It works while there are no credits. Its Starts get in the way of the viewer's and the sandbox's.";
+    t[kPause].controls = {{"P1 Start", "Pause, or go on"},
+                          {"P2 Start", "Runs a step of frames (8 at first), then pauses"},
+                          {"P1 B1 / B2, held while paused", "A step's frames +1 / -1"}};
+    t[kOld14].name = "Scene 1-4's old routine";
+    t[kOld14].about =
+        "A routine of each frame for scene 1-4 that nothing calls, from an earlier version of the scene: it breaks "
+        "three of its objects, which drop pieces. The scene as it is has one of them, the tall bush, which falls at "
+        "once. The patch runs it, then the scene's own routine, so the rest plays as it does.";
+    for (int i = 0; i < kDebugTools; ++i) {
+        t[static_cast<size_t>(i)].found = d.has(i);
+        t[static_cast<size_t>(i)].on = on[static_cast<size_t>(i)];
+    }
+    return t;
+}
+
+bool set_debug_tools(std::span<const u8> p, const std::vector<bool> &want, u32 free_from, ScriptWrites &out,
+                     std::string &error) {
+    out = {};
+    std::vector<u8> rom = without_debug(p);
+    const DebugPlaces d = debug_places(rom);
+    std::vector<u8> code;
+    const auto w16 = [&](u32 v) {
+        code.push_back(static_cast<u8>(v >> 8));
+        code.push_back(static_cast<u8>(v));
+    };
+    const auto w32 = [&](u32 v) {
+        w16(v >> 16);
+        w16(v & 0xffff);
+    };
+    std::vector<DebugPatch> patches;
+    // A jsr of the game's that calls a stub instead (which makes that call).
+    const auto hook = [&](u32 call, u8 tool) {
+        DebugPatch h;
+        h.at = call + 2;
+        h.was = long_at(rom, h.at);
+        h.tool = tool;
+        h.stub = static_cast<int>(code.size());
+        patches.push_back(h);
+        return h.was;
+    };
+    // In play: the call it goes in for; then, the combo held, the tool at
+    // the scene being played.
+    //   jsr call; btst #3, $80001; beq.b out; move.b $80017, d0; andi.b #$33, d0;
+    //   cmpi.b #combo, d0; bne.b out; move.b $85c28, d0; subq.b #1, d0;
+    //   move.b d0, $85c24; clr.b $80058; jmp tool; out: rts
+    const auto go_in = [&](u32 call, u8 tool, u8 combo, u32 entry) {
+        const u32 was = hook(call, tool);
+        w16(0x4eb9), w32(was);
+        w16(0x0839), w16(3), w32(kHeldSystem);
+        w16(0x672a);
+        w16(0x1039), w32(kHeldP1);
+        w16(0x0200), w16(0x33);
+        w16(0x0c00), w16(combo);
+        w16(0x661a);
+        w16(0x1039), w32(kSceneNow);
+        w16(0x5300);
+        w16(0x13c0), w32(kSceneLoad);
+        w16(0x4239), w32(kGameFlags);
+        w16(0x4ef9), w32(entry);
+        w16(0x4e75);
+    };
+    // In the tool's loop: its frame; then, both Starts held, a new
+    // one-player game at the scene.
+    //   jsr frame; move.b $80001, d0; andi.b #$18, d0; cmpi.b #$18, d0; beq.b on;
+    //   rts; on: lea stack, a7; move.b #$81, $80058; jsr clear; jsr player 1; jmp start
+    const auto leave = [&](u32 loop, u8 tool) {
+        const u32 was = hook(loop, tool);
+        w16(0x4eb9), w32(was);
+        w16(0x1039), w32(kHeldSystem);
+        w16(0x0200), w16(0x18);
+        w16(0x0c00), w16(0x18);
+        w16(0x6702);
+        w16(0x4e75);
+        w16(0x4ff9), w32(d.stack);
+        w16(0x13fc), w16(0x81), w32(kGameFlags);
+        w16(0x4eb9), w32(d.clear);
+        w16(0x4eb9), w32(d.player1);
+        w16(0x4ef9), w32(d.start);
+    };
+    for (int i = 0; i < kDebugTools; ++i) {
+        if (static_cast<size_t>(i) >= want.size() || !want[static_cast<size_t>(i)]) continue;
+        if (!d.has(i)) {
+            error = "That tool isn't in this program.";
+            return false;
+        }
+        const u8 tool = static_cast<u8>(i);
+        switch (i) {
+        case kRankLine: {  // jsr call; jmp rank line
+            const u32 was = hook(d.rank_call, tool);
+            w16(0x4eb9), w32(was);
+            w16(0x4ef9), w32(d.rank);
+            break;
+        }
+        case kViewer:
+            go_in(d.viewer_call, tool, kComboUp, d.viewer);
+            leave(d.viewer_loop, tool);
+            break;
+        case kSandbox:
+            go_in(d.sandbox_call, tool, kComboDown, d.sandbox);
+            leave(d.sandbox_loop, tool);
+            break;
+        case kPause: {
+            // The flag's test (btst; beq.w) as: nop; jsr stub; nop; nop. The
+            // stub sets the frames a step runs, as the button code does,
+            // while they're 0:
+            //   tst.b $8004b; bne.b out; move.b #step, $8004b; out: rts
+            for (u32 i = 0; i < 3; ++i) {
+                DebugPatch h;
+                h.at = d.pause + 4 * i;
+                h.was = long_at(rom, h.at);
+                h.tool = tool;
+                h.now = i == 0 ? 0x4e714eb9 : 0x4e714e71;
+                if (i == 1) h.stub = static_cast<int>(code.size());
+                patches.push_back(h);
+            }
+            w16(0x4a39), w32(kStepFrames);
+            w16(0x6608);
+            w16(0x13fc), w16(d.step), w32(kStepFrames);
+            w16(0x4e75);
+            break;
+        }
+        case kOld14: {  // jsr old routine; jmp the scene's
+            const u32 now = long_at(rom, d.old14_call + 2);
+            DebugPatch h;
+            h.at = d.old14_call + 2;
+            h.was = now;
+            h.tool = tool;
+            h.stub = static_cast<int>(code.size());
+            patches.push_back(h);
+            w16(0x4eb9), w32(d.old14);
+            w16(0x4ef9), w32(now);
+            break;
+        }
+        }
+    }
+    if (!patches.empty()) {
+        const u32 size = kDebugHead + kDebugPatch * static_cast<u32>(patches.size()) + static_cast<u32>(code.size());
+        const std::optional<u32> block = free_from ? free_place(rom, free_from, size) : std::nullopt;
+        if (!block) {
+            error = "The program ROM has no room left for it.";
+            return false;
+        }
+        const auto put = [&](u32 at, u32 v, int bytes) {
+            for (int i = 0; i < bytes; ++i) rom[at + static_cast<u32>(i)] = static_cast<u8>(v >> (8 * (bytes - 1 - i)));
+        };
+        std::copy(kDebugMagic.begin(), kDebugMagic.end(), rom.begin() + *block);
+        put(*block + 6, static_cast<u32>(patches.size()), 2);
+        put(*block + 8, size, 4);
+        const u32 stubs = *block + kDebugHead + kDebugPatch * static_cast<u32>(patches.size());
+        std::copy(code.begin(), code.end(), rom.begin() + stubs);
+        for (size_t i = 0; i < patches.size(); ++i) {
+            const DebugPatch &h = patches[i];
+            const u32 e = *block + kDebugHead + kDebugPatch * static_cast<u32>(i);
+            put(e, h.at, 4);
+            put(e + 4, h.was, 4);
+            put(e + 8, static_cast<u32>(h.tool) << 8, 2);
+            put(h.at, h.stub >= 0 ? stubs + static_cast<u32>(h.stub) : h.now, 4);
+        }
+    }
+    changes(p, rom, out);
+    return true;
+}
+
 bool add_scene(std::span<const u8> p, int scene, bool empty, u32 free_from, ScriptWrites &out, std::string &error) {
     out = {};
     const std::vector<SceneInfo> scenes = find_scenes(p);
