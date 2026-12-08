@@ -33,6 +33,7 @@ inline u32 after_call(std::span<const u8> p, u32 a) {
 
 struct WriteTracer {
     u32 rom_end = 0;  // reads below this are of the program ROM
+    u32 native_from = ~0u;  // and from this on (native mode's room for more)
     u32 from = 0, to = 0;
     WriteTrace fn;
     // The long on top of the 68000's stack (TracedWrite::returns_to), if
@@ -50,7 +51,7 @@ struct WriteTracer {
 
     // A data read of `size` bytes (1 or 2), or an instruction word (0).
     void read(u32 address, u16 value, u8 size) {
-        if (size && address >= rom_end) {
+        if (size && address >= rom_end && address < native_from) {
             ++count;
             return;
         }

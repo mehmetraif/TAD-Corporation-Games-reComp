@@ -739,6 +739,12 @@ std::optional<u32> free_place(const std::vector<u8> &rom, u32 free_from, size_t 
     constexpr size_t kMargin = 16;
     size_t run = 0;
     for (size_t a = free_from; a < rom.size(); ++a) {
+        // Native mode's room goes on at 100000: work RAM and chips between.
+        if (a >= kPcbProgramEnd && a < kNativeProgram) {
+            a = kNativeProgram - 1;
+            run = 0;
+            continue;
+        }
         run = rom[a] == 0xff ? run + 1 : 0;
         if (run < n + 2 * kMargin + 1) continue;
         size_t at = a + 1 - run + kMargin;
@@ -5063,7 +5069,7 @@ std::vector<SpriteInfo> frame_sprites(std::span<const u8> p, const FrameTables &
         s.h = ((a >> 4) & 7) + 1;
         s.x = static_cast<s16>(word_at(p, at));
         s.y = static_cast<s16>(word_at(p, at + 2));
-        const u32 code = word_at(p, at + 6) & 0x1fff;
+        const u32 code = sprite_code(word_at(p, at + 6), t.tiles);
         for (int r = 0; r < s.h; ++r)
             for (int c = 0; c < s.w; ++c) s.tiles.push_back(code + static_cast<u32>(c * s.h + r));
         if (code || n) out.push_back(std::move(s));

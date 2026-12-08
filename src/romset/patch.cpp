@@ -14,7 +14,7 @@ namespace tad::romset {
 namespace {
 
 constexpr char kMagic[8] = {'T', 'A', 'D', 'P', 'A', 'T', 'C', 'H'};
-constexpr u32 kVersion = 2;  // reads 1 too
+constexpr u32 kVersion = 3;  // reads 1 and 2 too; writes 2 unless a region grows
 constexpr u32 kMaxName = 255;
 
 void put32(std::vector<u8> &out, u32 v) {
@@ -61,33 +61,37 @@ Patch make_patch(const LoadedSet &original, const LoadedSet &edited, u32 merge_g
     if (edited.def) patch.set = edited.def->name;
     for (const auto &[name, before] : original.regions) {
         const std::span<const u8> after = edited.region(name);
-        if (after.size() != before.size()) continue;
-        RegionPatch rp{name, static_cast<u32>(before.size()), crc32(before), {}};
+        if (after.size() < before.size()) continue;
+        RegionPatch rp{name, static_cast<u32>(before.size()), crc32(before), 0, {}};
+        if (after.size() > before.size()) rp.grown = static_cast<u32>(after.size());
+        // What it grew by reads as 0xff before the patch.
+        const auto was = [&](size_t i) { return i < before.size() ? before[i] : u8{0xff}; };
         size_t i = 0;
-        while (i < before.size()) {
-            if (before[i] == after[i]) {
+        while (i < after.size()) {
+            if (was(i) == after[i]) {
                 ++i;
                 continue;
             }
             // A run from here to the last difference no more than merge_gap
             // bytes from the one before it.
             size_t end = i + 1, last = i;
-            while (end < before.size() && end - last <= merge_gap) {
-                if (before[end] != after[end]) last = end;
+            while (end < after.size() && end - last <= merge_gap) {
+                if (was(end) != after[end]) last = end;
                 ++end;
             }
             rp.runs.push_back({static_cast<u32>(i), std::vector<u8>(after.begin() + static_cast<std::ptrdiff_t>(i),
                                                                      after.begin() + static_cast<std::ptrdiff_t>(last + 1))});
             i = last + 1;
         }
-        if (!rp.runs.empty()) patch.regions.push_back(std::move(rp));
+        if (!rp.runs.empty() || rp.grown) patch.regions.push_back(std::move(rp));
     }
     return patch;
 }
 
 bool save_patch(const Patch &patch, const std::filesystem::path &path, std::string &error) {
     std::vector<u8> out(std::begin(kMagic), std::end(kMagic));
-    put32(out, kVersion);
+    const u32 version = patch.native() ? 3 : 2;
+    put32(out, version);
     put_string(out, patch.set);
     put_string(out, patch.name);
     put_string(out, patch.version);
@@ -96,6 +100,7 @@ bool save_patch(const Patch &patch, const std::filesystem::path &path, std::stri
         put_string(out, rp.region);
         put32(out, rp.size);
         put32(out, rp.crc);
+        if (version >= 3) put32(out, rp.grown);
         put32(out, static_cast<u32>(rp.runs.size()));
         for (const PatchRun &run : rp.runs) {
             put32(out, run.offset);
@@ -161,12 +166,15 @@ bool load_patch(const std::filesystem::path &path, Patch &patch, std::string &er
         rp.region = r.string();
         rp.size = r.u32le();
         rp.crc = r.u32le();
+        if (version >= 3) rp.grown = r.u32le();
+        if (rp.grown && rp.grown <= rp.size) r.ok = false;
+        const u32 size = std::max(rp.size, rp.grown);
         const u32 runs = r.u32le();
         for (u32 j = 0; r.ok && j < runs; ++j) {
             PatchRun run;
             run.offset = r.u32le();
             const u32 n = r.u32le();
-            if (!r.need(n) || run.offset > rp.size || n > rp.size - run.offset) {
+            if (!r.need(n) || run.offset > size || n > size - run.offset) {
                 r.ok = false;
                 break;
             }
@@ -199,6 +207,7 @@ bool apply_patch(LoadedSet &set, const Patch &patch, std::string &error) {
     }
     for (const RegionPatch &rp : patch.regions) {
         std::vector<u8> &region = set.mutable_region(rp.region);
+        if (rp.grown > region.size()) region.resize(rp.grown, 0xff);
         for (const PatchRun &run : rp.runs)
             std::copy(run.bytes.begin(), run.bytes.end(), region.begin() + run.offset);
     }

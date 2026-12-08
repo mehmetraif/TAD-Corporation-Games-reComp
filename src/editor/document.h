@@ -109,9 +109,19 @@ public:
     // The ROM files with the edits, in a zip that plays on its own.
     bool save_rom_zip(const std::filesystem::path &path, std::string &error) const;
 
+    // Native mode: ROM regions bigger than the PCB's (Inspect::native_room),
+    // for more room than its ROMs have. Such a mod plays only in these
+    // programs, so it saves as a patch, not as ROM files. Turning it on or
+    // off is an edit (it undoes); off only while the room is empty (0xff).
+    bool native() const;
+    const std::vector<NativeRoom> &native_room() const { return native_room_; }
+    bool set_native(bool on, std::string &error);
+
 private:
     // A tile's pens, or (bank < 0) bytes of the region regions_[-1 - bank]
-    // from offset `code`.
+    // from offset `code`, or (bank kResize) region regions_[code] resized
+    // (0xff filled) from the u32 in `before` to the one in `after`.
+    static constexpr int kResize = -0x40000000;
     struct TileEdit {
         int bank;
         u32 code;
@@ -126,6 +136,7 @@ private:
     frontend::Session &session_;
     Inspect *inspect_;
     std::vector<GfxBank> banks_;
+    std::vector<NativeRoom> native_room_;
     std::vector<Step> undo_, redo_;
     Step *pending_ = nullptr;
     Step pending_step_;

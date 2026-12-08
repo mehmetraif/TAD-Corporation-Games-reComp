@@ -19,6 +19,7 @@ Block Block::run(int bank, u32 first, int w, int h, bool columns, u32 colour) {
 Document::Document(frontend::Session &session) : session_(session), inspect_(session.game->inspect()) {
     if (!inspect_) throw std::runtime_error("this board has no editor support");
     banks_ = inspect_->gfx_banks();
+    native_room_ = inspect_->native_room();
     for (const romset::Patch &p : session_.patches) {
         if (p.name.empty() && p.version.empty()) continue;
         mod_name_ = p.name;
@@ -83,9 +84,18 @@ std::string Document::mod_file_stem(const std::string &name, const std::string &
     return stem;
 }
 
+namespace {
+
+// Whether tile `index` of the layout is all in `region`.
+bool holds_tile(std::span<const u8> region, const gfx::Layout &layout, u32 index) {
+    return (static_cast<u64>(index) + 1) * layout.increment <= static_cast<u64>(region.size()) * 8;
+}
+
+}  // namespace
+
 void Document::read_tile(int bank, u32 code, u8 *pens) const {
     const GfxBank &b = banks_[static_cast<size_t>(bank)];
-    if (code >= b.count) {
+    if (code >= b.count || !holds_tile(session_.set.region(b.region), b.layout, b.first + code)) {
         std::fill(pens, pens + b.layout.width * b.layout.height, 0);
         return;
     }
@@ -94,6 +104,7 @@ void Document::read_tile(int bank, u32 code, u8 *pens) const {
 
 void Document::put_tile(int bank, u32 code, const u8 *pens) {
     const GfxBank &b = banks_[static_cast<size_t>(bank)];
+    if (!holds_tile(session_.set.region(b.region), b.layout, b.first + code)) return;
     gfx::encode_tile(session_.set.mutable_region(b.region), b.layout, b.first + code, pens);
     decode_ = true;
     ++revision_;
@@ -184,6 +195,51 @@ bool Document::rom_file_holds(const std::string &region, u32 offset) const {
     return false;
 }
 
+namespace {
+
+std::vector<u8> size_bytes(size_t size) {
+    const u32 n = static_cast<u32>(size);
+    return {static_cast<u8>(n), static_cast<u8>(n >> 8), static_cast<u8>(n >> 16), static_cast<u8>(n >> 24)};
+}
+
+size_t size_of(const std::vector<u8> &v) { return v[0] | (v[1] << 8) | (v[2] << 16) | (static_cast<size_t>(v[3]) << 24); }
+
+}  // namespace
+
+bool Document::native() const {
+    for (const NativeRoom &room : native_room_)
+        if (session_.set.region(room.region).size() > session_.dumped.region(room.region).size()) return true;
+    return false;
+}
+
+bool Document::set_native(bool on, std::string &error) {
+    std::vector<TileEdit> step;
+    for (const NativeRoom &room : native_room_) {
+        const std::span<const u8> now = session_.set.region(room.region);
+        const size_t pcb = session_.dumped.region(room.region).size();
+        if (now.empty() || pcb == 0 || room.size <= pcb) continue;
+        const size_t want = on ? room.size : pcb;
+        if (now.size() == want) continue;
+        if (!on && std::any_of(now.begin() + static_cast<std::ptrdiff_t>(pcb), now.end(), [](u8 b) { return b != 0xff; })) {
+            error = "Native mode can't go off while " + room.what +
+                    " holds edits. Undo them, or take out what uses that room.";
+            return false;
+        }
+        auto at = std::find(regions_.begin(), regions_.end(), room.region);
+        if (at == regions_.end()) at = regions_.insert(regions_.end(), room.region);
+        step.push_back({kResize, static_cast<u32>(at - regions_.begin()), size_bytes(now.size()), size_bytes(want)});
+    }
+    if (step.empty()) return true;
+    end_edit();
+    begin_edit();
+    for (const TileEdit &e : step) {
+        pending_->push_back(e);
+        put(e, true);
+    }
+    end_edit();
+    return true;
+}
+
 void Document::put(const TileEdit &e, bool forward) {
     ++revision_;
     const std::vector<u8> &v = forward ? e.after : e.before;
@@ -191,7 +247,18 @@ void Document::put(const TileEdit &e, bool forward) {
         put_tile(e.bank, e.code, v.data());
         return;
     }
+    if (e.bank == kResize) {
+        session_.set.mutable_region(regions_[e.code]).resize(size_of(v), 0xff);
+        // The board looks at its regions again now: what it held of them
+        // may have moved, and a shrunk one's tiles are gone.
+        inspect_->graphics_changed();
+        banks_ = inspect_->gfx_banks();
+        bytes_changed_ = true;
+        decode_ = false;
+        return;
+    }
     std::span<u8> r = session_.set.mutable_region(regions_[static_cast<size_t>(-1 - e.bank)]);
+    if (e.code + v.size() > r.size()) return;
     std::copy(v.begin(), v.end(), r.begin() + e.code);
     bytes_changed_ = true;
     decode_ = true;  // the board looks at its ROMs again (where its scenes are...)
@@ -245,6 +312,7 @@ bool Document::sync() {
     if (!decode_) return false;
     decode_ = false;
     inspect_->graphics_changed();
+    banks_ = inspect_->gfx_banks();
     return true;
 }
 
@@ -279,11 +347,27 @@ bool Document::save_patch(const std::filesystem::path &path, std::string &error)
     return true;
 }
 
+namespace {
+
+constexpr const char *kNativeFiles =
+    "Native mode is on: the ROMs are bigger than the PCB's, so no ROM files hold this mod. Save it as a patch "
+    "(File, Save patch), or turn native mode off (File, Native mode).";
+
+}  // namespace
+
 bool Document::export_rom_files(const std::filesystem::path &dir, std::string &error) const {
+    if (native()) {
+        error = kNativeFiles;
+        return false;
+    }
     return romset::write_rom_files(rom_files(), dir, error);
 }
 
 bool Document::save_rom_zip(const std::filesystem::path &path, std::string &error) const {
+    if (native()) {
+        error = kNativeFiles;
+        return false;
+    }
     std::string comment = mod_name_.empty() ? std::string("Edits") : mod_name_;
     if (!mod_version_.empty()) comment += " " + mod_version_;
     comment += " for " + std::string(set().name) + " (" + set().title +

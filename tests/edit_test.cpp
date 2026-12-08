@@ -290,6 +290,75 @@ void program_bytes(const fs::path &roms) {
     check(prog[at] == 0x34 && prog[at + 2] == a[0], "redo puts it again");
 }
 
+// Native mode: the program and sprite regions grown past the PCB's, an edit
+// that undoes; drawn into and written past the PCB's ROMs; a patch only.
+void native(const fs::path &roms, const fs::path &tmp) {
+    std::printf("bloodbro: native mode\n");
+    frontend::Session s;
+    if (!open(roms, s)) return check(false, "set opens");
+    Document doc(s);
+    int bank = -1;
+    for (size_t i = 0; i < doc.banks().size(); ++i)
+        if (doc.banks()[i].region == "sprites") bank = static_cast<int>(i);
+    if (bank < 0) return check(false, "a sprite bank");
+    const size_t program = doc.region("maincpu").size(), sprites = doc.region("sprites").size();
+    const u32 tiles = doc.banks()[static_cast<size_t>(bank)].count;
+    check(!doc.native() && doc.native_room().size() == 2, "off when opened; room in two regions");
+    std::string error;
+    check(doc.set_native(true, error) && doc.native() && doc.modified(), "on: an edit");
+    check(doc.region("maincpu").size() == 0x200000 && doc.region("sprites").size() == 0x200000 &&
+              doc.region("maincpu")[0x1fffff] == 0xff,
+          "the program and the sprites grown to 2 MB, 0xff");
+    const u32 more = doc.banks()[static_cast<size_t>(bank)].count;
+    check(more == 0x4000 && more > tiles, "16384 sprite tiles");
+    std::vector<u8> pens(256, 3), back(256);
+    doc.write_tile(bank, 0x2005, pens.data());
+    doc.read_tile(bank, 0x2005, back.data());
+    check(back == pens, "a tile past the PCB's drawn");
+    const u8 code[4] = {0x4e, 0x71, 0x4e, 0x75};
+    doc.write_bytes("maincpu", 0x100000, code);
+    check(doc.region("maincpu")[0x100001] == 0x71, "bytes past the PCB's program written");
+    check(!doc.export_rom_files(tmp / "native-files", error) && !doc.save_rom_zip(tmp / "native.zip", error),
+          "no ROM files, no zip");
+    const romset::Patch p = doc.patch();
+    size_t run_bytes = 0;
+    for (const romset::RegionPatch &rp : p.regions)
+        for (const romset::PatchRun &r : rp.runs) run_bytes += r.bytes.size();
+    check(p.native() && p.regions.size() == 2 && run_bytes < 0x400, "the patch: grown regions, the edits only");
+    const fs::path file = tmp / "native.tadpatch";
+    check(doc.save_patch(file, error), "saved as a patch");
+    {
+        frontend::Session patched;
+        if (open(roms, patched, {file})) {
+            Document again(patched);
+            std::vector<u8> read(256);
+            again.read_tile(bank, 0x2005, read.data());
+            check(again.native() && read == pens && again.region("maincpu")[0x100003] == 0x75,
+                  "the patch loads the set grown, with the edits");
+            check(!again.modified(), "and isn't an edit then");
+        } else {
+            check(false, "the set opens with the patch");
+        }
+    }
+    check(!doc.set_native(false, error) && doc.native(), "off refused while the room holds edits");
+    doc.undo();
+    doc.undo();
+    check(doc.set_native(false, error) && !doc.native() && doc.region("maincpu").size() == program &&
+              doc.region("sprites").size() == sprites && doc.banks()[static_cast<size_t>(bank)].count == tiles,
+          "off: the PCB's sizes again");
+    doc.undo();
+    check(doc.native() && doc.region("sprites").size() == 0x200000, "undone: on again");
+    doc.redo();
+    doc.undo();
+    doc.undo();
+    check(!doc.native() && doc.patch().empty(), "all undone: off, nothing to patch");
+    doc.redo();
+    doc.read_tile(bank, 0x2005, back.data());
+    check(doc.native() && back == std::vector<u8>(256, 15), "redone: on, its room empty (pen 15)");
+    doc.redo();
+    check(!doc.native(), "and off");
+}
+
 void exzisus(const fs::path &roms, const fs::path &tmp) {
     std::printf("exzisus: inverted tile ROMs\n");
     frontend::Session s;
@@ -842,6 +911,7 @@ int main(int argc, char **argv) {
     for (const char *b : {"cabal", "toki", "bloodbro", "exzisus"}) generic(b, sets / b);
     bloodbro(sets / "bloodbro", tmp);
     program_bytes(sets / "bloodbro");
+    native(sets / "bloodbro", tmp);
     text_typing();
     exzisus(sets / "exzisus", tmp);
     png(tmp);

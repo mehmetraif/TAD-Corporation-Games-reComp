@@ -2077,17 +2077,42 @@ void App::menu_bar() {
             ask_path(PathAction::SavePatch, "Save the edits as a patch (.tadpatch)",
                      doc_.mod_name().empty() ? patch_path_
                                              : patch_path_.parent_path() / (doc_.mod_file_stem() + ".tadpatch"));
-        if (ImGui::MenuItem("Save as ROM...")) {
+        const bool native = doc_.native();
+        const auto native_says = [&] {
+            if (native && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                ImGui::SetTooltip("Native mode is on: no ROM files hold this mod. Save it as a patch.");
+        };
+        if (ImGui::MenuItem("Save as ROM...", nullptr, false, !native)) {
             std::snprintf(mod_name_buf_, sizeof mod_name_buf_, "%s", doc_.mod_name().c_str());
             std::snprintf(mod_version_buf_, sizeof mod_version_buf_, "%s", doc_.mod_version().c_str());
             const fs::path zip = zip_suggestion();
             zip_suggested_ = zip.filename().string();
             ask_path(PathAction::SaveRomZip, "Write the ROMs, with the edits, into a zip that plays on its own", zip);
         }
-        if (ImGui::MenuItem("Export ROM files..."))
+        native_says();
+        if (ImGui::MenuItem("Export ROM files...", nullptr, false, !native))
             ask_path(PathAction::ExportRoms, "Write the set's ROM files, with the edits, into the folder",
                      work_dir() / (doc_.mod_name().empty() ? std::string(session_.set.def->name) + "-edited"
                                                            : doc_.mod_file_stem()));
+        native_says();
+        ImGui::Separator();
+        // More room than the PCB's ROMs: a mod for these programs only.
+        if (const std::vector<NativeRoom> &room = doc_.native_room(); !room.empty()) {
+            bool on = native;
+            if (ImGui::MenuItem("Native mode", nullptr, &on)) {
+                std::string error;
+                if (!doc_.set_native(on, error)) message(error);
+                else message(on ? "Native mode on: more room, for a mod that plays only in TAD reComp"
+                                : "Native mode off: the ROMs are the PCB's size again");
+            }
+            if (ImGui::IsItemHovered()) {
+                std::string tip = "ROMs bigger than the PCB's, for a mod that plays only in TAD reComp\n"
+                                  "and tadedit (it saves as a patch, not as ROM files):";
+                for (const NativeRoom &r : room) tip += "\n- " + r.what;
+                tip += "\nOff only while that room is empty. It undoes like an edit.";
+                ImGui::SetTooltip("%s", tip.c_str());
+            }
+        }
         ImGui::Separator();
         if (ImGui::MenuItem("Mod name and version...")) {
             std::snprintf(mod_name_buf_, sizeof mod_name_buf_, "%s", doc_.mod_name().c_str());
@@ -2168,7 +2193,8 @@ void App::menu_bar() {
         ImGui::TextUnformatted((doc_.mod_name() + (doc_.mod_version().empty() ? "" : " " + doc_.mod_version())).c_str());
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("The mod's name and version (File > Mod name and version)");
     }
-    ImGui::TextDisabled("%s%s", patch_path_.filename().string().c_str(), doc_.modified() ? " (modified)" : "");
+    ImGui::TextDisabled("%s%s%s", patch_path_.filename().string().c_str(), doc_.native() ? " (native)" : "",
+                        doc_.modified() ? " (modified)" : "");
     status_bar();
     ImGui::EndMainMenuBar();
 }
@@ -9058,13 +9084,14 @@ void App::frame_tab() {
             char tile[8];
             std::snprintf(tile, sizeof tile, "%04x", p.tile);
             if (ImGui::InputText("##tile", tile, sizeof tile, ImGuiInputTextFlags_CharsHexadecimal | ImGuiInputTextFlags_EnterReturnsTrue)) {
-                const u32 t = static_cast<u32>(std::strtoul(tile, nullptr, 16)) & 0x1fff;
+                // Past the tiles there are (1fff, 3fff in native mode): refused with why.
+                const u32 t = static_cast<u32>(std::strtoul(tile, nullptr, 16)) & 0xffff;
                 if (t != p.tile) {
                     p.tile = t;
                     changed = true;
                 }
             }
-            ImGui::SetItemTooltip("Its first tile (hex); the others follow down each column.");
+            ImGui::SetItemTooltip("Its first tile (hex, up to 1fff; 3fff in native mode); the others follow down each column.");
             number("##c", p.colour, 0, 15, 1);
             ImGui::TableNextColumn();
             changed |= ImGui::Checkbox("X##fx", &p.flip_x);

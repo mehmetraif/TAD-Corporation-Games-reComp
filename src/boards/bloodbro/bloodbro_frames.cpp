@@ -10,6 +10,7 @@
 // the debug viewer's table of a colour for each (003d0a). Nothing here
 // comes from the ROMs.
 #include <algorithm>
+#include <cstdio>
 #include <initializer_list>
 #include <map>
 #include <optional>
@@ -60,7 +61,7 @@ u32 entry_of(const FrameTables &t, u32 number) {
 }
 
 // The pieces at `record`, and the bytes they take.
-std::vector<FramePiece> decode(std::span<const u8> p, u32 record, u32 &bytes) {
+std::vector<FramePiece> decode(std::span<const u8> p, u32 record, u32 &bytes, u32 tiles) {
     std::vector<FramePiece> out;
     bytes = 0;
     for (size_t n = 0; n < kMostPieces && record + bytes + 8 <= p.size(); ++n) {
@@ -77,8 +78,9 @@ std::vector<FramePiece> decode(std::span<const u8> p, u32 record, u32 &bytes) {
         f.h = ((a >> 4) & 7) + 1;
         f.colour = a & 15;
         f.attr_bits = a & 0x8400;
-        f.tile = tile & 0x1fff;
-        f.tile_bits = tile & 0xe000;
+        // A tile past the PCB's (native mode), else its 13 bits (sprite_code()).
+        f.tile = sprite_code(tile, tiles);
+        f.tile_bits = f.tile == tile ? 0 : tile & 0xe000;
         // The first with tile 0 draws nothing (as frame_sprites() has it).
         if (f.tile || n) out.push_back(f);
         if (a & kLastPiece) break;
@@ -107,7 +109,7 @@ std::vector<u8> encode(const std::vector<FramePiece> &pieces) {
         put(static_cast<u16>(f.dx));
         put(static_cast<u16>(f.dy));
         put(a);
-        put(static_cast<u16>((f.tile & 0x1fff) | (f.tile_bits & 0xe000)));
+        put(f.tile >= kPcbSpriteTiles ? static_cast<u16>(f.tile) : static_cast<u16>((f.tile & 0x1fff) | (f.tile_bits & 0xe000)));
     }
     return out;
 }
@@ -171,7 +173,7 @@ bool frame_number(u32 f) { return f && (f < kMainFrames || (f >= kAlt && f < kAl
 
 }  // namespace
 
-std::vector<SpriteFrame> sprite_frames(std::span<const u8> program) {
+std::vector<SpriteFrame> sprite_frames(std::span<const u8> program, u32 tiles) {
     const FrameTables t = find_frame_tables(program);
     std::vector<SpriteFrame> out;
     if (!t.main) return out;
@@ -184,7 +186,7 @@ std::vector<SpriteFrame> sprite_frames(std::span<const u8> program) {
         f.entry = entry;
         f.record = lng(program, entry);
         if (f.record + 8 > program.size()) return;
-        f.pieces = decode(program, f.record, f.bytes);
+        f.pieces = decode(program, f.record, f.bytes, tiles);
         ++users[f.record];
         out.push_back(std::move(f));
     };
@@ -195,7 +197,7 @@ std::vector<SpriteFrame> sprite_frames(std::span<const u8> program) {
     return out;
 }
 
-bool edit_frame(std::span<const u8> program, u32 number, const std::vector<FramePiece> &pieces, u32 free_from,
+bool edit_frame(std::span<const u8> program, u32 number, const std::vector<FramePiece> &pieces, u32 free_from, u32 tiles,
                 ScriptWrites &out, std::string &error) {
     const FrameTables t = find_frame_tables(program);
     const u32 entry = entry_of(t, number);
@@ -208,12 +210,15 @@ bool edit_frame(std::span<const u8> program, u32 number, const std::vector<Frame
         return false;
     }
     for (const FramePiece &f : pieces)
-        if (f.w < 1 || f.w > 8 || f.h < 1 || f.h > 8 || f.tile > 0x1fff || f.colour < 0 || f.colour > 15 || f.dx < -32768 ||
-            f.dx > 32767 || f.dy < -32768 || f.dy > 32767) {
-            error = "A piece is 1 to 8 tiles each way, its tile below 2000 and its colour 0 to 15.";
+        if (f.w < 1 || f.w > 8 || f.h < 1 || f.h > 8 || f.tile >= std::max(tiles, kPcbSpriteTiles) || f.colour < 0 ||
+            f.colour > 15 || f.dx < -32768 || f.dx > 32767 || f.dy < -32768 || f.dy > 32767) {
+            char m[160];
+            std::snprintf(m, sizeof m, "A piece is 1 to 8 tiles each way, its tile below %x%s and its colour 0 to 15.",
+                          std::max(tiles, kPcbSpriteTiles), tiles > kPcbSpriteTiles ? "" : " (4000 in native mode)");
+            error = m;
             return false;
         }
-    const std::vector<SpriteFrame> all = sprite_frames(program);
+    const std::vector<SpriteFrame> all = sprite_frames(program, tiles);
     const auto it = std::find_if(all.begin(), all.end(), [&](const SpriteFrame &f) { return f.number == number; });
     if (it == all.end()) {
         error = "No such frame.";

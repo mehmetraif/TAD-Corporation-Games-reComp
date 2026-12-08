@@ -13,6 +13,7 @@ namespace tad::bloodbro {
 // ---------------------------------------------------------------------------
 // Main CPU (68000) memory map
 //   000000-07ffff  program ROM
+//   100000-1fffff  in native mode only (native_room()): the program past the PCB's ROM
 //   080000-08ffff  RAM, holding:
 //     08b000-08bfff  sprite list
 //     08c000-08c3ff  background layer    08d000-08d3ff  foreground layer
@@ -56,6 +57,7 @@ u16 Board::MainBus::word(u32 a) {
     }
     if (a >= 0xc0000 && a < 0xc0050) return b.crtc_[(a - 0xc0000) >> 1];
     if (a >= 0xe0000 && a < 0xe0006) return b.input_word(a);
+    if (a >= kNativeProgram && a + 1 < b.main_rom_.size()) return static_cast<u16>((b.main_rom_[a] << 8) | b.main_rom_[a + 1]);
     return 0;
 }
 
@@ -73,7 +75,8 @@ void Board::trace_writes(u32 from, u32 to, WriteTrace fn) {
         return;
     }
     trace_ = std::make_unique<WriteTracer>();
-    trace_->rom_end = 0x80000;
+    trace_->rom_end = kPcbProgramEnd;
+    trace_->native_from = kNativeProgram;
     trace_->from = from;
     trace_->to = to;
     trace_->fn = std::move(fn);
@@ -291,6 +294,11 @@ std::unique_ptr<Game> create(romset::LoadedSet &set, std::string &error) {
 
 std::vector<GfxBank> Board::gfx_banks() const { return video_.banks(); }
 
+std::vector<NativeRoom> Board::native_room() const {
+    return {{"maincpu", kNativeProgramEnd, "the program from 100000 to 1fffff (1 MB more): the editor's free space goes on there"},
+            {"sprites", kNativeSpriteBytes, "sprite tiles 2000 to 3fff (8192 more), for frames to use"}};
+}
+
 std::vector<u32> Board::palette() const {
     std::vector<u32> rgb(2048);
     for (size_t i = 0; i < rgb.size(); ++i) rgb[i] = gfx::xbgr444(ram_[kPalette + i]);
@@ -379,7 +387,7 @@ bool Board::move_tile_object(int scene, int object, int dx, int dy, std::span<co
 std::vector<RamName> Board::ram_names() const { return bloodbro::ram_names(); }
 
 std::vector<LivePicture> Board::enemy_pictures() const {
-    return bloodbro::enemy_pictures(work_ram(), main_rom_, {frames_, frames_alt_});
+    return bloodbro::enemy_pictures(work_ram(), main_rom_, {frames_, frames_alt_, video_.sprite_tiles()});
 }
 
 std::vector<LiveObject> Board::live_objects() const {
@@ -388,7 +396,8 @@ std::vector<LiveObject> Board::live_objects() const {
 
 std::vector<ObjectLook> Board::object_looks(int scene) const {
     const std::vector<TileLayer> layers = tile_layers();
-    return bloodbro::object_looks(scenes_, scene, main_rom_, {frames_, frames_alt_}, {layers[0].bank, layers[1].bank});
+    return bloodbro::object_looks(scenes_, scene, main_rom_, {frames_, frames_alt_, video_.sprite_tiles()},
+                                  {layers[0].bank, layers[1].bank});
 }
 
 std::vector<u32> Board::scene_palette(int scene) const {
@@ -468,7 +477,7 @@ std::vector<SpriteInfo> Board::sprites() const {
         if (s.x >= 0x180) s.x -= 0x200;
         if (s.y >= 0x180) s.y -= 0x200;
         s.y -= Video::kFirstLine;
-        const u32 code = w[1] & 0x1fff;
+        const u32 code = sprite_code(w[1], video_.sprite_tiles());
         // Tiles run down each column, then across.
         for (int r = 0; r < s.h; ++r)
             for (int c = 0; c < s.w; ++c) s.tiles.push_back(code + static_cast<u32>(c * s.h + r));
@@ -585,7 +594,7 @@ PlayAids Board::play_aids() const {
 SlotField Board::slot_field(int table, int offset) const { return table == 0 ? enemy_field(offset) : thing_field(table, offset); }
 
 std::vector<SpriteInfo> Board::frame_sprites(u32 frame, u32 attr) const {
-    return bloodbro::frame_sprites(main_rom_, {frames_, frames_alt_}, frame, attr);
+    return bloodbro::frame_sprites(main_rom_, {frames_, frames_alt_, video_.sprite_tiles()}, frame, attr);
 }
 
 std::vector<SoundInfo> Board::sounds() const {

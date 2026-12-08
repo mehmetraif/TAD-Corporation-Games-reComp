@@ -17,6 +17,17 @@
 
 namespace tad::bloodbro {
 
+// The sprite tiles the PCB has: a sprite's tile word holds 13 bits of it.
+// Native mode (Inspect::native_room()) has more, from 2000 on: a word below
+// the tiles there is is the tile, any other its 13 bits (as the PCB reads
+// the few of the program's frames with the top bits set).
+constexpr u32 kPcbSpriteTiles = 0x2000;
+inline u32 sprite_code(u16 word, u32 tiles) { return word < tiles ? word : word & 0x1fffu; }
+// The program's room in native mode: the PCB's ROM up to 80000, then from
+// 100000 (80000-fffff is the work RAM and the chips).
+constexpr u32 kPcbProgramEnd = 0x80000, kNativeProgram = 0x100000, kNativeProgramEnd = 0x200000;
+constexpr u32 kNativeSpriteBytes = 0x200000;  // 16384 tiles of 128 bytes
+
 // Work RAM (the same in every version dumped).
 namespace ram {
 constexpr u32 kGameFlags = 0x80058;     // bit 7: a game is on; bits 0-2: the attract mode's demo
@@ -124,6 +135,7 @@ std::vector<std::pair<u32, std::vector<u8>>> record_patches(std::span<const u8> 
 // `main`, those with bit 12 in `alt`. 0 where not found.
 struct FrameTables {
     u32 main = 0, alt = 0;
+    u32 tiles = kPcbSpriteTiles;  // the sprite tiles the board has (more in native mode)
 };
 FrameTables find_frame_tables(std::span<const u8> program);
 // The enemies on screen and where their pictures are.
@@ -181,8 +193,8 @@ bool edit_text(std::span<const u8> program, u32 address, const std::vector<u8> &
 
 // Inspect::sprite_frames(), edit_frame(), animations() and edit_animation()
 // (bloodbro_frames.cpp).
-std::vector<SpriteFrame> sprite_frames(std::span<const u8> program);
-bool edit_frame(std::span<const u8> program, u32 number, const std::vector<FramePiece> &pieces, u32 free_from,
+std::vector<SpriteFrame> sprite_frames(std::span<const u8> program, u32 tiles = kPcbSpriteTiles);
+bool edit_frame(std::span<const u8> program, u32 number, const std::vector<FramePiece> &pieces, u32 free_from, u32 tiles,
                 ScriptWrites &out, std::string &error);
 std::vector<AnimationList> animations(std::span<const u8> program);
 bool edit_animation(std::span<const u8> program, int index, const std::vector<u32> &frames, int loop, ScriptWrites &out,

@@ -7,10 +7,14 @@
 // that size and CRC, so a patch made on one set applies to any clone sharing
 // those ROMs, and never to a different dump.
 //
+// A native mod (one only these programs run) grows regions past the
+// PCB's: the region's size after the patch, the growth 0xff till its runs.
+//
 // File (.tadpatch), little endian:
-//   "TADPATCH" u32 version (2)  u16 length + set name
+//   "TADPATCH" u32 version (2, or 3 when a region grows)  u16 length + set name
 //   u16 length + the mod's name  u16 length + its version   (not in version 1)
-//   u32 regions, each: u16 length + name  u32 size  u32 crc32  u32 runs,
+//   u32 regions, each: u16 length + name  u32 size  u32 crc32
+//                      u32 size after (version 3; 0: as it was)  u32 runs,
 //                      each run: u32 offset  u32 length  bytes
 //   u32 CRC32 of everything before it
 #pragma once
@@ -32,6 +36,7 @@ struct RegionPatch {
     std::string region;
     u32 size = 0;
     u32 crc = 0;  // of the region before the patch
+    u32 grown = 0;  // its size after the patch, if bigger (native mode); 0: as it was
     std::vector<PatchRun> runs;
 };
 
@@ -41,6 +46,11 @@ struct Patch {
     std::string name, version;
     std::vector<RegionPatch> regions;
     bool empty() const { return regions.empty(); }
+    bool native() const {
+        for (const RegionPatch &r : regions)
+            if (r.grown) return true;
+        return false;
+    }
 };
 
 // The differences between `original` and `edited`, region by region. Runs

@@ -1832,7 +1832,7 @@ int main() {
         const auto edited = [&](const std::vector<u8> &from, u32 n, const std::vector<FramePiece> &pieces) {
             std::vector<u8> r = from;
             out = {};
-            if (!bloodbro::edit_frame(from, n, pieces, kFree, out, error)) return std::vector<u8>{};
+            if (!bloodbro::edit_frame(from, n, pieces, kFree, 0x2000, out, error)) return std::vector<u8>{};
             for (const ScriptWrites::Write &w : out.writes) std::copy(w.bytes.begin(), w.bytes.end(), r.begin() + w.address);
             return r;
         };
@@ -1865,6 +1865,37 @@ int main() {
         check(edited(rom, 1, {wide}).empty() && !error.empty(), "9 tiles wide: refused");
         check(edited(rom, 0x900, {one.pieces[0]}).empty(), "no frame 900");
         check(edited(rom, 1, std::vector<FramePiece>(65, one.pieces[0])).empty(), "65 pieces: refused");
+
+        // Native mode: sprite tiles 2000 to 3fff, in the word whole.
+        FramePiece more = one.pieces[0];
+        more.tile = 0x2100;
+        check(edited(rom, 1, {more}).empty() && !error.empty(), "tile 2100 on the PCB's 8192: refused");
+        std::vector<u8> n = rom;
+        out = {};
+        if (bloodbro::edit_frame(rom, 1, {more, one.pieces[1]}, kFree, 0x4000, out, error))
+            for (const ScriptWrites::Write &w : out.writes) std::copy(w.bytes.begin(), w.bytes.end(), n.begin() + w.address);
+        const auto native_frame = [&](const std::vector<u8> &r, u32 f) {
+            for (const SpriteFrame &x : bloodbro::sprite_frames(r, 0x4000))
+                if (x.number == f) return x;
+            return SpriteFrame{};
+        };
+        const SpriteFrame nf = native_frame(n, 1);
+        check(nf.pieces.size() == 2 && nf.pieces[0].tile == 0x2100 && nf.pieces[0].tile_bits == 0 &&
+                  nf.pieces[1].tile == 0x200 && nf.pieces[1].tile_bits == 0x8000 && frame(n, 1).pieces[0].tile == 0x100,
+              "with 16384 tiles: tile 2100 kept; a high bit past them still masked; the PCB's sees tile 100");
+        check(bloodbro::sprite_code(0x2100, 0x4000) == 0x2100 && bloodbro::sprite_code(0xc100, 0x4000) == 0x100 &&
+                  bloodbro::sprite_code(0x2100, 0x2000) == 0x100,
+              "a sprite's code: the word below the tiles, else its low 13 bits");
+    }
+
+    std::printf("bloodbro: free space in native mode\n");
+    {
+        std::vector<u8> rom(bloodbro::kNativeProgramEnd, 0);
+        std::fill(rom.begin() + 0x7ff00, rom.end(), 0xff);  // the hole too: not ROM
+        check(bloodbro::free_place(rom, 0x7ff00, 0x40) == 0x7ff10u, "what fits: in the PCB's ROM");
+        check(bloodbro::free_place(rom, 0x7ff00, 0x200) == 0x100010u, "what doesn't: from 100000, past RAM and chips");
+        check(!bloodbro::free_place(std::vector<u8>(rom.begin(), rom.begin() + 0x80000), 0x7ff00, 0x200),
+              "the PCB's size: no room");
     }
 
     // Animation lists: the debug walk's next-list routine, three lists after

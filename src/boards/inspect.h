@@ -749,9 +749,20 @@ public:
     virtual int rate() const = 0;
 };
 
+// Native mode: a ROM region a mod can grow past the PCB's, to `size` bytes
+// (the growth reads as 0xff), which only these programs run.
+struct NativeRoom {
+    std::string region;
+    u32 size = 0;
+    std::string what;  // what the room is for
+};
+
 class Inspect {
 public:
     virtual ~Inspect() = default;
+
+    // The regions native mode grows, and to what (empty: the board has none).
+    virtual std::vector<NativeRoom> native_room() const { return {}; }
 
     virtual std::vector<GfxBank> gfx_banks() const = 0;
     // XRGB8888 of every pen, as the palette is now.

@@ -35,6 +35,7 @@ autovector) is raised. It is held until the 68000 takes it.
 | 0e0000 | DIP switches (SW1 low byte, SW2 high byte) |
 | 0e0002 | P1 up/down/left/right/fire/roll/dynamite bits 0-6, P2 bits 8-14, active low |
 | 0e0004 | start 1 bit 0, start 2 bit 4, service bit 12, active low |
+| 100000-1fffff | not on the board: native mode's program past the ROM (below) |
 
 CRTC registers used: `1c` disables layers (bit 0 background, 1 foreground,
 3 text, 4 sprites); `20`/`22` scroll the background (X, Y), `24`/`26` the
@@ -64,6 +65,21 @@ half is bank 0, selected at reset.
 - Order: background (opaque), foreground, sprites, text; pen 15 is
   transparent. A sprite with its priority bit goes behind the foreground. An
   earlier sprite in the list covers a later one.
+
+## Native mode (these programs only)
+
+What tadedit's *Native mode* adds to the board, for mods too big for its ROMs
+(`docs/editor.md`):
+
+- The program region grows from 512 KiB to 2 MiB (0xff filled). The 68000
+  reads 100000-1fffff from it as ROM (080000-0fffff stay RAM and the chips);
+  the editor's free space goes on at 100000 once 000000-07ffff is full.
+- The sprite region grows from 1 MiB to 2 MiB: tiles 2000-3fff. A sprite
+  word 1 below the tile count (4000) is the tile itself; a higher one keeps
+  its low 13 bits, as on the board. Four of the program's frame pieces
+  have bits 14-15 set and still read as tiles 0-1fff: in bloodbroja the
+  tile words at 0575b6 and 0575be (frame 4af, record 0575b0) and at 0575de
+  and 0575e6 (frame 4b3, record 0575d8).
 
 ## Sets
 

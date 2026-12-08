@@ -973,6 +973,31 @@ takes it flipped back). A tile it shows twice takes the copy you changed
 tile is shared by every frame and sprite that uses it, so an edit shows in
 all of them. Clearing a pixel over another sprite shows that one there.
 
+## Native mode
+
+*File, Native mode* gives a mod more room than the PCB's ROMs have
+(Blood Bros. so far):
+
+- **The program from 100000 to 1fffff**: 1 MB more, past the work RAM and
+  the chips at 80000-fffff. The free space the editor puts things in (new
+  scenes and their tables, frame copies, moved scripts, its routines) goes
+  on there once the ROM's own runs out. The 68000 reads and runs it as ROM.
+- **Sprite tiles 2000 to 3fff**: 8192 more, empty at first (pen 15, not
+  drawn). Draw them in the Editor (the Sprites bank goes on to 3fff) and
+  give them to frame pieces in the Frames window (*first tile* up to 3fff).
+  On the PCB a sprite's tile word keeps its low 13 bits (2000 is tile 0
+  again); in native mode a word below 4000 is the tile itself, and a
+  higher one still its low 13 bits (four of the game's pieces carry such
+  bits), so the game plays as it did.
+
+Such a mod plays only in these programs (`./bloodbro --roms bloodbro.zip
+--patch mod.tadpatch`, and tadedit): it saves as a patch, which records the
+size each region grew to (version 3 of the format; one with no region grown
+is still written as version 2). *Save as ROM* and *Export ROM files* are off
+while it's on, and the menu bar shows *(native)*. Turning it on or off is an
+edit and undoes like one; it goes off only while the room past the PCB's
+is empty (0xff) again.
+
 ## Saving
 
 - **Save patch** (Ctrl+S) writes `<set>.tadpatch` beside your ROMs (or in
@@ -1001,18 +1026,17 @@ all of them. Clearing a pixel over another sprite shows that one there.
 
 Stage and enemy editing come in two modes: **PCB-compatible**, where every
 edit fits in the original ROMs and the exported files can be burnt to
-EPROMs for the board (Blood Bros.' map painting is the first), and
-**native**, where stages and enemy lists can grow past the ROMs' sizes and
-only these programs can run them (not yet).
+EPROMs for the board, and **native** (*Native mode*, above), where the
+program and the sprite tiles grow past the ROMs' sizes and only these
+programs can run the mod. Native mode is Blood Bros.' only so far.
 
 - **Stages (maps).** Blood Bros.' scene maps can be painted (above). On
   Cabal and Toki, a cell whose word the game read from the ROM can be
   painted there (*Where a cell came from*, above); a cell it worked out
   (from blocks, a decompressor) can't yet: that needs each game's level
   format, which the traces point to. Exzisus (Z80s) isn't traced yet.
-- **Enemies and objects.** Blood Bros.' can be edited in place (above):
-  steps and objects can't be added yet. That needs room past the ROMs: the
-  native mode. An enemy's moves are a script each kind of enemy reads in
+- **Enemies and objects.** Blood Bros.' can be edited (above), steps added
+  from the Step library into the free space (native mode's too). An enemy's moves are a script each kind of enemy reads in
   its own way: the Enemy window shows the numbers it reads from them, not
   yet the script itself. The other games' enemy tables are still to be
   found.
