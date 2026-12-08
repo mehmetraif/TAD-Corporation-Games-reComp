@@ -37,7 +37,7 @@ constexpr int kTrackballKeyDelta = 8;
 //   0e8000-0e800d  Seibu sound link (low byte); 0e8008: sound IRQ trigger
 // ---------------------------------------------------------------------------
 
-u16 Board::MainBus::read16(u32 a) {
+u16 Board::MainBus::word(u32 a) {
     a &= 0xfffffe;
     if (a < 0x40000) return static_cast<u16>((b.main_rom_[a] << 8) | b.main_rom_[a + 1]);
     if (a >= 0x40000 && a < 0x50000) return b.ram_[(a - 0x40000) >> 1];
@@ -53,12 +53,27 @@ u16 Board::MainBus::read16(u32 a) {
 }
 
 u8 Board::MainBus::read8(u32 a) {
-    const u16 w = read16(a);
-    return static_cast<u8>((a & 1) ? w : w >> 8);
+    const u16 w = word(a);
+    const u8 v = static_cast<u8>((a & 1) ? w : w >> 8);
+    if (b.trace_) b.trace_->read(a & 0xffffff, v, 1);
+    return v;
+}
+
+u16 Board::MainBus::read16(u32 a) {
+    const u16 w = word(a);
+    if (b.trace_) b.trace_->read(a & 0xfffffe, w, 2);
+    return w;
+}
+
+u16 Board::MainBus::fetch16(u32 a) {
+    const u16 w = word(a);
+    if (b.trace_) b.trace_->read(a & 0xfffffe, w, 0);
+    return w;
 }
 
 void Board::MainBus::write16(u32 a, u16 v) {
     a &= 0xfffffe;
+    if (b.trace_) b.trace_->write(a, 2, v);
     if (a >= 0x40000 && a < 0x50000) {
         b.ram_[(a - 0x40000) >> 1] = v;
     } else if (a >= 0x60000 && a < 0x60800) {
@@ -79,6 +94,7 @@ void Board::MainBus::write16(u32 a, u16 v) {
 
 void Board::MainBus::write8(u32 a, u8 v) {
     a &= 0xffffff;
+    if (b.trace_) b.trace_->write(a, 1, v);
     const bool low = a & 1;
     auto merge = [&](u16 &w) { w = low ? static_cast<u16>((w & 0xff00) | v) : static_cast<u16>((w & 0x00ff) | (v << 8)); };
     const u32 even = a & ~1u;
@@ -452,7 +468,22 @@ void Board::graphics_changed() {
     video_.decode(set_->region("chars"), set_->region("tiles"), set_->region("sprites"));
     // The program edited (an instruction's operand, say): code generated from
     // the dump would run the dump's, so it's interpreted until it's back.
-    if (!main_.program() || !m68k::program_matches(*main_.program(), main_rom_)) main_.attach(m68k::find_program(main_rom_));
+    if (!trace_ && (!main_.program() || !m68k::program_matches(*main_.program(), main_rom_)))
+        main_.attach(m68k::find_program(main_rom_));
+}
+
+void Board::trace_writes(u32 from, u32 to, WriteTrace fn) {
+    if (!fn) {
+        trace_.reset();
+        main_.attach(m68k::find_program(main_rom_));
+        return;
+    }
+    trace_ = std::make_unique<WriteTracer>();
+    trace_->rom_end = 0x40000;
+    trace_->from = from;
+    trace_->to = to;
+    trace_->fn = std::move(fn);
+    main_.attach(nullptr);  // native code has its immediates in the code
 }
 
 std::vector<TileLayer> Board::tile_layers() const {
@@ -476,6 +507,17 @@ void Board::set_cell(int layer, int col, int row, const Cell &c) {
         bg_vram_[row * 16 + col] = static_cast<u16>(((c.colour & 15) << 12) | (c.code & 0xfff));
     else if (layer == kLayerText && col >= 0 && col < 32 && row >= 0 && row < 32)
         text_vram_[row * 32 + col] = static_cast<u16>(((c.colour & 63) << 10) | (c.code & 0x3ff));
+}
+
+u32 Board::cell_address(int layer, int col, int row) const {
+    if (layer == kLayerBg && col >= 0 && col < 16 && row >= 0 && row < 16) return 0x80000 + static_cast<u32>(row * 16 + col) * 2;
+    if (layer == kLayerText && col >= 0 && col < 32 && row >= 0 && row < 32) return 0x60000 + static_cast<u32>(row * 32 + col) * 2;
+    return 0;
+}
+
+u16 Board::map_word(int layer, const Cell &c) const {
+    if (layer == kLayerText) return static_cast<u16>(((c.colour & 63) << 10) | (c.code & 0x3ff));
+    return static_cast<u16>(((c.colour & 15) << 12) | (c.code & 0xfff));
 }
 
 std::vector<std::string> Board::layers() const { return {"Background", "Sprites", "Text"}; }

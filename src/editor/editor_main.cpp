@@ -35,6 +35,7 @@
 #include "editor/document.h"
 #include "editor/picture.h"
 #include "editor/scene_trace.h"
+#include "editor/tile_trace.h"
 #include "editor/sounds.h"
 #include "editor/timeline.h"
 #include "frontend/controls.h"
@@ -635,6 +636,22 @@ private:
     int map_mode_ = 0;  // 0 pick, 1 paint
     bool map_rom_ = true;       // paint into the scene's map in the program ROM too
     bool map_stroke_ = false;   // painting cells: one undo step
+    // Where the cells came from (trace_tiles()): the last seconds before the
+    // frame on screen run again on a thread, on a copy of the game.
+    struct TileJob {
+        int from = 0, to = 0;
+        std::atomic<bool> stop{false}, done{false};
+        std::atomic<int> ran{0};
+        TileSources sources;
+        std::thread thread;
+    };
+    std::unique_ptr<TileJob> tile_job_;
+    TileSources tile_sources_;
+    int source_seconds_ = 20;
+    bool map_sources_ = true;       // tint the cells by where they came from
+    bool map_source_rom_ = true;    // paint into the ROM a cell came from
+    void trace_tile_sources();
+    void take_tile_sources();
 
     // Scenes window and the scene's layout on the game (Blood Bros.).
     int scene_pick_ = -1;     // the scene its tabs show; -1: the one on screen
@@ -1407,6 +1424,7 @@ std::optional<fs::path> App::run(int frames, const fs::path &screenshot) {
         if (!catching_up() && !reach_scene()) run_game();
         feed_sound();
         take_trace();
+        take_tile_sources();
         if (!catching_up()) {
             palette_ = doc_.inspect().palette();
             // The sprites on screen (boards list unused entries too, off it).
@@ -2808,6 +2826,39 @@ void App::palette_window() {
 // A tilemap in video RAM, drawn whole. Pick a cell's tile to edit it, or
 // paint the open tile into cells: video RAM, which the game redraws, and on
 // boards that know their scenes the scene's map in the program ROM too.
+// Where the cells on screen came from: the last source_seconds_ before the
+// frame on screen run again, traced, on a copy of the game (as trace_scene()).
+void App::trace_tile_sources() {
+    if (tile_job_ || catching_up()) return;
+    auto job = std::make_unique<TileJob>();
+    job->to = timeline_.current();
+    job->from = std::max(0, job->to - source_seconds_ * 60);
+    if (job->from >= job->to) return;
+    job->thread = std::thread([j = job.get(), set = doc_.loaded_set(), start = doc_.inspect().start_scene(),
+                               rec = recording_ ? std::optional<std::pair<int, int>>({recording_->scene, recording_->difficulty})
+                                                : std::nullopt,
+                               copy = timeline_.copy(job->from)]() mutable {
+        std::string error;
+        if (std::unique_ptr<Game> game = create_game(set, error)) {
+            if (Inspect *ins = game->inspect()) {
+                ins->set_start_scene(start);
+                if (rec) ins->record_demo(rec->first, rec->second);
+            }
+            Timeline t(*game, std::move(copy));
+            j->sources = trace_tiles(*game, t, j->from, j->to, &j->stop, &j->ran, false);
+        }
+        j->done = true;
+    });
+    tile_job_ = std::move(job);
+}
+
+void App::take_tile_sources() {
+    if (!tile_job_ || !tile_job_->done) return;
+    tile_job_->thread.join();
+    if (!tile_job_->stop) tile_sources_ = std::move(tile_job_->sources);
+    tile_job_.reset();
+}
+
 void App::tilemap_window() {
     ImGui::SetNextWindowPos(ImVec2(556 * scale_, 338 * scale_), ImGuiCond_FirstUseEver);
     ImGui::SetNextWindowSize(ImVec2(420 * scale_, 244 * scale_), ImGuiCond_FirstUseEver);
@@ -2867,6 +2918,65 @@ void App::tilemap_window() {
     }
     const bool into_rom = map_mode_ == 1 && map_rom_ && rom_map;
 
+    // Where each cell came from: the last seconds run again, traced.
+    const bool board_traces = doc_.inspect().cell_address(layer_, 0, 0) != 0;
+    TileSources::Layer *sources = nullptr;
+    if (layer_ < static_cast<int>(tile_sources_.layers.size()) &&
+        tile_sources_.layers[static_cast<size_t>(layer_)].cols == layer.cols &&
+        tile_sources_.layers[static_cast<size_t>(layer_)].rows == layer.rows)
+        sources = &tile_sources_.layers[static_cast<size_t>(layer_)];
+    const std::span<const u8> rom = doc_.region("maincpu");
+    // A cell's source, if painting there changes it: a word read from the
+    // ROM, the ROM still as it was then.
+    auto paintable = [&](const TileSource *s) {
+        return s && s->frame >= 0 && s->write.found && s->write.size == 2 && s->write.rom + 1 < rom.size() &&
+               static_cast<u32>(rom[s->write.rom] << 8 | rom[s->write.rom + 1]) == s->write.value;
+    };
+    if (board_traces) {
+        if (tile_job_) {
+            const int n = tile_job_->to - tile_job_->from;
+            char text[48];
+            std::snprintf(text, sizeof text, "tracing %d of %d frames", tile_job_->ran.load(), n);
+            ImGui::ProgressBar(n ? static_cast<float>(tile_job_->ran.load()) / static_cast<float>(n) : 0.0f,
+                               ImVec2(200 * scale_, 0), text);
+            ImGui::SameLine();
+            if (ImGui::Button("Stop")) tile_job_->stop = true;
+        } else {
+            ImGui::BeginDisabled(catching_up() || timeline_.current() == 0);
+            if (ImGui::Button("Trace sources")) trace_tile_sources();
+            ImGui::EndDisabled();
+            ImGui::SetItemTooltip("Runs the seconds before the frame on screen again, interpreted, and keeps each cell's\n"
+                                  "last write and where in the program ROM its word was read from just before:\n"
+                                  "the map, the table of blocks or the instruction that put it there.\n"
+                                  "Then, in Paint, a cell can be painted into that ROM, so the game draws it each time.");
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(90 * scale_);
+            ImGui::SliderInt("s back", &source_seconds_, 1, 120);
+        }
+        if (!tile_sources_.layers.empty()) {
+            ImGui::SameLine();
+            ImGui::Checkbox("Show sources", &map_sources_);
+            ImGui::SameLine();
+            ImGui::TextDisabled("frames %d-%d%s", tile_sources_.from, tile_sources_.to,
+                                tile_sources_.to != timeline_.current() ? " (not the frame on screen)" : "");
+            if (map_sources_) {
+                ImGui::TextColored(ImVec4(0.3f, 0.9f, 0.3f, 1), "read from the ROM");
+                ImGui::SameLine();
+                ImGui::TextColored(ImVec4(0.35f, 0.6f, 1.0f, 1), "an instruction's operand");
+                ImGui::SameLine();
+                ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.35f, 1), "worked out");
+                ImGui::SameLine();
+                ImGui::TextDisabled("none: not written in those frames");
+            }
+            if (map_mode_ == 1) {
+                ImGui::Checkbox("Paint into the ROM a cell came from", &map_source_rom_);
+                ImGui::SetItemTooltip("A cell whose word was read from the program ROM is painted there too, and the game\n"
+                                      "runs again from where it wrote it: each cell that took the same word changes with it.\n"
+                                      "The edit fits the PCB's EPROMs: the patch and Export ROMs carry it.");
+            }
+        }
+    }
+
     const int pw = layer.cols * tw, ph = layer.rows * th;
     map_px_.assign(static_cast<size_t>(pw) * ph, kBackdrop);
     for (int r = 0; r < layer.rows; ++r)
@@ -2888,6 +2998,19 @@ void App::tilemap_window() {
         dl->AddRect(origin, b, IM_COL32(0, 0, 0, 200), 0.0f, 0, 3.0f);
         dl->AddRect(origin, b, IM_COL32(255, 255, 255, 230));
     }
+    if (sources && map_sources_)
+        for (int r = 0; r < layer.rows; ++r)
+            for (int c = 0; c < layer.cols; ++c) {
+                const TileSource &s = sources->cells[static_cast<size_t>(r * layer.cols + c)];
+                if (s.frame < 0) continue;
+                // A mark in the cell's corner: the tiles stay as they are.
+                const ImU32 col = !s.write.found ? IM_COL32(255, 70, 60, 230)
+                                  : s.write.immediate ? IM_COL32(80, 140, 255, 230)
+                                                      : IM_COL32(70, 230, 70, 230);
+                const float m = std::max(3.0f, std::min(tw, th) * z / 4);
+                const ImVec2 a(origin.x + c * tw * z, origin.y + r * th * z);
+                dl->AddRectFilled(a, ImVec2(a.x + m, a.y + m), col);
+            }
     if (map_grid_) {
         for (int c = 1; c < layer.cols; ++c)
             dl->AddLine(ImVec2(origin.x + c * tw * z, origin.y), ImVec2(origin.x + c * tw * z, origin.y + ph * z),
@@ -2901,7 +3024,39 @@ void App::tilemap_window() {
         const int c = static_cast<int>((m.x - origin.x) / (tw * z)), r = static_cast<int>((m.y - origin.y) / (th * z));
         if (c >= 0 && r >= 0 && c < layer.cols && r < layer.rows) {
             const Cell cell = doc_.inspect().cell(layer_, c, r);
-            ImGui::SetTooltip("cell %d,%d: tile %05X, colour %u", c, r, cell.code, cell.colour);
+            const TileSource *src = sources ? &sources->cells[static_cast<size_t>(r * layer.cols + c)] : nullptr;
+            auto hex = [](u32 v, const char *f) {
+                char b[16];
+                std::snprintf(b, sizeof b, f, v);
+                return std::string(b);
+            };
+            std::string tip = "cell " + std::to_string(c) + "," + std::to_string(r) + ": tile " + hex(cell.code, "%05X") +
+                              ", colour " + std::to_string(cell.colour);
+            if (src && src->frame < 0) {
+                tip += "\nnot written in frames " + std::to_string(tile_sources_.from) + "-" + std::to_string(tile_sources_.to);
+            } else if (src) {
+                const TracedWrite &w = src->write;
+                tip += "\nwritten at frame " + std::to_string(src->frame) + ": ";
+                if (!w.found)
+                    tip += "worked out, not read from the ROM just before";
+                else
+                    tip += std::string(w.immediate ? "an instruction's operand" : w.size == 2 ? "a word" : "a byte") + " at " +
+                           hex(w.rom, "%06x") + " in the program ROM";
+                if (const int n = w.found ? tile_sources_.sharing(w.rom) : 0; n > 1)
+                    tip += " (" + std::to_string(n) + " cells took it)";
+                if (w.size == 2 && w.value != doc_.inspect().map_word(layer_, cell)) tip += "\nthe cell changed since";
+                else if (w.found && w.size == 2 && !paintable(src)) tip += "\nthe ROM there changed since";
+                // The other cells that took the same word.
+                if (w.found && map_sources_)
+                    for (int r2 = 0; r2 < layer.rows; ++r2)
+                        for (int c2 = 0; c2 < layer.cols; ++c2) {
+                            const TileSource &o = sources->cells[static_cast<size_t>(r2 * layer.cols + c2)];
+                            if (o.frame < 0 || !o.write.found || o.write.rom != w.rom || (c2 == c && r2 == r)) continue;
+                            const ImVec2 a(origin.x + c2 * tw * z, origin.y + r2 * th * z);
+                            dl->AddRect(a, ImVec2(a.x + tw * z, a.y + th * z), IM_COL32(255, 255, 255, 200));
+                        }
+            }
+            ImGui::SetTooltip("%s", tip.c_str());
             const ImVec2 a(origin.x + c * tw * z, origin.y + r * th * z);
             dl->AddRect(a, ImVec2(a.x + tw * z, a.y + th * z), IM_COL32(255, 220, 0, 255));
             if (map_mode_ == 0 && ImGui::IsItemClicked())
@@ -2918,6 +3073,23 @@ void App::tilemap_window() {
                     doc_.write_bytes("maincpu", rom_map->address + static_cast<u32>(r * rom_map->w + c) * 2, bytes);
                     // The game runs again from where it first shows the map.
                     if (doc_.take_bytes_changed()) rom_changed(first_frame_of(owner, last));
+                } else if (map_source_rom_ && sources && paintable(src) && doc_.inspect().map_word(layer_, to) != src->write.value) {
+                    if (!map_stroke_) doc_.begin_edit();
+                    map_stroke_ = true;
+                    const u32 at = src->write.rom;
+                    const u16 w = doc_.inspect().map_word(layer_, to);
+                    const u8 bytes[2] = {static_cast<u8>(w >> 8), static_cast<u8>(w)};
+                    doc_.write_bytes("maincpu", at, bytes);
+                    // Each cell that took the word takes the new one, from
+                    // the first frame that wrote it on.
+                    int first = src->frame;
+                    for (TileSources::Layer &l : tile_sources_.layers)
+                        for (TileSource &o : l.cells)
+                            if (o.frame >= 0 && o.write.found && o.write.size == 2 && o.write.rom == at) {
+                                o.write.value = w;
+                                first = std::min(first, o.frame);
+                            }
+                    if (doc_.take_bytes_changed()) rom_changed(first);
                 }
             }
         }
@@ -5327,6 +5499,11 @@ void App::take_trace() {
 }
 
 void App::stop_traces() {
+    if (tile_job_) {
+        tile_job_->stop = true;
+        tile_job_->thread.join();
+        tile_job_.reset();
+    }
     if (trace_job_) old_traces_.push_back(std::move(trace_job_));
     for (std::unique_ptr<TraceJob> &j : old_traces_) {
         j->stop = true;

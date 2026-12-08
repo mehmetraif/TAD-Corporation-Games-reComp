@@ -32,7 +32,7 @@ u16 *Board::ram_word(u32 a) {
     return nullptr;
 }
 
-u16 Board::MainBus::read16(u32 a) {
+u16 Board::MainBus::word(u32 a) {
     a &= 0xfffffe;
     if (a < 0x60000) return static_cast<u16>((b.main_rom_[a] << 8) | b.main_rom_[a + 1]);
     if (u16 *w = b.ram_word(a)) return *w;
@@ -45,12 +45,27 @@ u16 Board::MainBus::read16(u32 a) {
 }
 
 u8 Board::MainBus::read8(u32 a) {
-    const u16 w = read16(a);
-    return static_cast<u8>((a & 1) ? w : w >> 8);
+    const u16 w = word(a);
+    const u8 v = static_cast<u8>((a & 1) ? w : w >> 8);
+    if (b.trace_) b.trace_->read(a & 0xffffff, v, 1);
+    return v;
+}
+
+u16 Board::MainBus::read16(u32 a) {
+    const u16 w = word(a);
+    if (b.trace_) b.trace_->read(a & 0xfffffe, w, 2);
+    return w;
+}
+
+u16 Board::MainBus::fetch16(u32 a) {
+    const u16 w = word(a);
+    if (b.trace_) b.trace_->read(a & 0xfffffe, w, 0);
+    return w;
 }
 
 void Board::MainBus::write16(u32 a, u16 v) {
     a &= 0xfffffe;
+    if (b.trace_) b.trace_->write(a, 2, v);
     if (u16 *w = b.ram_word(a)) {
         *w = v;
     } else if (a >= 0x80000 && a < 0x8000e) {
@@ -63,6 +78,7 @@ void Board::MainBus::write16(u32 a, u16 v) {
 
 void Board::MainBus::write8(u32 a, u8 v) {
     a &= 0xffffff;
+    if (b.trace_) b.trace_->write(a, 1, v);
     const bool low = a & 1;
     const u32 even = a & ~1u;
     auto merge = [&](u16 &w) { w = low ? static_cast<u16>((w & 0xff00) | v) : static_cast<u16>((w & 0x00ff) | (v << 8)); };
@@ -266,7 +282,22 @@ void Board::graphics_changed() {
     video_.decode(set_->region("chars"), set_->region("sprites"), set_->region("bgtiles"), set_->region("fgtiles"));
     // The program edited (an instruction's operand, say): code generated from
     // the dump would run the dump's, so it's interpreted until it's back.
-    if (!main_.program() || !m68k::program_matches(*main_.program(), main_rom_)) main_.attach(m68k::find_program(main_rom_));
+    if (!trace_ && (!main_.program() || !m68k::program_matches(*main_.program(), main_rom_)))
+        main_.attach(m68k::find_program(main_rom_));
+}
+
+void Board::trace_writes(u32 from, u32 to, WriteTrace fn) {
+    if (!fn) {
+        trace_.reset();
+        main_.attach(m68k::find_program(main_rom_));
+        return;
+    }
+    trace_ = std::make_unique<WriteTracer>();
+    trace_->rom_end = 0x60000;
+    trace_->from = from;
+    trace_->to = to;
+    trace_->fn = std::move(fn);
+    main_.attach(nullptr);  // native code has its immediates in the code
 }
 
 std::vector<TileLayer> Board::tile_layers() const {
@@ -293,8 +324,17 @@ void Board::set_cell(int layer, int col, int row, const Cell &c) {
     const int at = cell_index(layer, col, row);
     if (at < 0) return;
     auto &vram = layer == 0 ? bg_vram_ : layer == 1 ? fg_vram_ : text_vram_;
-    vram[static_cast<size_t>(at)] = static_cast<u16>(((c.colour & 15) << 12) | (c.code & 0xfff));
+    vram[static_cast<size_t>(at)] = map_word(layer, c);
 }
+
+u32 Board::cell_address(int layer, int col, int row) const {
+    const int at = cell_index(layer, col, row);
+    if (at < 0) return 0;
+    const u32 base = layer == 0 ? 0x6e800 : layer == 1 ? 0x6f000 : 0x6f800;
+    return base + static_cast<u32>(at) * 2;
+}
+
+u16 Board::map_word(int, const Cell &c) const { return static_cast<u16>(((c.colour & 15) << 12) | (c.code & 0xfff)); }
 
 std::vector<std::string> Board::layers() const { return {"Background", "Foreground", "Sprites", "Text"}; }
 

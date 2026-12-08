@@ -15,6 +15,7 @@
 
 #include "boards/game.h"
 #include "boards/inspect.h"
+#include "boards/write_tracer.h"
 #include "cpu/m68k/m68k.h"
 #include "machine/seibu/seibu_opl_sound.h"
 #include "romset/romset.h"
@@ -80,6 +81,9 @@ public:
     std::vector<TileLayer> tile_layers() const override;
     Cell cell(int layer, int col, int row) const override;
     void set_cell(int layer, int col, int row, const Cell &cell) override;
+    u32 cell_address(int layer, int col, int row) const override;
+    u16 map_word(int layer, const Cell &cell) const override;
+    void trace_writes(u32 from, u32 to, WriteTrace fn) override;
     std::vector<SpriteInfo> sprites() const override;
     std::vector<std::string> layers() const override;
     void set_hidden_layers(u32 mask) override { hidden_layers_ = mask; }
@@ -104,9 +108,11 @@ private:
         explicit MainBus(Board &board) : b(board) {}
         u8 read8(u32 a) override;
         u16 read16(u32 a) override;
+        u16 fetch16(u32 a) override;
         void write8(u32 a, u8 v) override;
         void write16(u32 a, u16 v) override;
         int irq_acknowledge(int level) override;
+        u16 word(u32 a);
     };
 
     u16 *ram_word(u32 a);  // the RAM-backed word at `a`, or nullptr
@@ -138,6 +144,7 @@ private:
 
     std::vector<u16> pens_;  // the frame being drawn, as palette indexes
     u32 hidden_layers_ = 0;  // the editor's: bit n hides layer n
+    std::unique_ptr<WriteTracer> trace_;  // while tracing writes
     std::vector<u32> frame_;
 };
 

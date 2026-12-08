@@ -17,6 +17,7 @@
 #include "boards/bloodbro/bloodbro_game.h"
 #include "boards/game.h"
 #include "boards/inspect.h"
+#include "boards/write_tracer.h"
 #include "cpu/m68k/m68k.h"
 #include "machine/seibu/seibu_opl_sound.h"
 #include "romset/romset.h"
@@ -109,6 +110,7 @@ public:
     std::vector<RamName> ram_names() const override;
     bool move_tile_object(int scene, int object, int dx, int dy, std::span<const u8> program, ScriptWrites &out,
                           std::string &error) const override;
+    u32 cell_address(int layer, int col, int row) const override;
     void trace_writes(u32 from, u32 to, WriteTrace fn) override;
     std::vector<SlotTable> slot_tables() const override;
     SlotField slot_field(int table, int offset) const override;
@@ -175,23 +177,7 @@ private:
         u16 word(u32 a);
     };
 
-    // The write tracer: the last ROM reads, and whom to tell of writes.
-    struct Trace {
-        u32 from = 0, to = 0;
-        WriteTrace fn;
-        struct Read {
-            u32 address = 0;
-            u16 value = 0;
-            u8 size = 0;  // 0: an instruction word
-            u64 at = 0;   // bus access count
-        };
-        std::array<Read, 8> reads{};
-        unsigned next = 0;
-        u64 count = 0;
-        void read(u32 address, u16 value, u8 size) { reads[next++ & 7] = {address, value, size, count++}; }
-        void write(u32 address, int size, u32 value);
-    };
-    std::unique_ptr<Trace> trace_;
+    std::unique_ptr<WriteTracer> trace_;  // while tracing writes
 
     u16 input_word(u32 a) const;
     void sync_sound() { sound_.sync(main_cycles(), kMainClock); }

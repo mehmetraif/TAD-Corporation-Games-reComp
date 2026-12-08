@@ -71,7 +71,7 @@ games' own graphics. `scripts/editor-screenshots.sh` takes them again.
 | Tiles | Every tile of a bank (text, background, foreground, sprites; each board has its own), in the colour you choose. Click a tile to open it. *W* and *H* open a block of several tiles as one picture. *Down columns* numbers the block's tiles down each column, as Blood Bros.' sprites do. *Sheet PNG out* and *in* take the whole bank as one picture. |
 | Editor | The open tiles as one picture. Pencil, fill and picker tools: the left button uses one pen and the right button the other; X swaps them. It also has flip, copy/paste and clear, and PNG out and in. With the game paused, an edit shows on it at once: the frame on screen runs again with the new tiles, no step needed. |
 | Palette | The palette as the game has it at this moment. Click a colour of the bank you're on to draw in it. *Save* and *Load* write it out and read it back into the ROMs (see Colours). |
-| Tilemaps | A tilemap in video RAM, drawn whole. *Pick* opens a cell's tile; *Paint* puts the open tile into cells. On Blood Bros., paint goes into the scene's map in the program ROM too (see below). |
+| Tilemaps | A tilemap in video RAM, drawn whole. *Pick* opens a cell's tile; *Paint* puts the open tile into cells. On Blood Bros., paint goes into the scene's map in the program ROM too (see below). *Trace sources* finds where each cell's word came from in the program ROM, on Cabal, Toki and Blood Bros., and paint can go there (see below). |
 | Sprites | The sprites on screen, as the board's sprite list has them. Ctrl+click groups several (a character), *Add touching* groups those around them, and *PNG out* and *in* take the group as one picture. On Blood Bros., *Enemy* is the type of the enemy a sprite is part of (hover it for its slot and the script step that sent it in). |
 | Timeline | The game since reset, frame by frame, with a lane for each control. See below. |
 | Lists | In the Scenes, Enemies, Objects and Sprites lists, Up and Down pick the row before or after (Shift+Up and Shift+Down grow a run picked, where Shift+click does), Home and End the first and last, while the list's window has the keyboard. A scene picked this way shows on the game where the timeline plays it (or a new game is all the timeline holds), else only in the tabs. |
@@ -382,6 +382,34 @@ too, and the timeline runs again from where it first shows the map. This
 is **PCB-compatible**: the map's words change in place, so the patch and
 *Export ROM files* carry the edit in the program ROM files, ready for
 EPROMs. A stroke is one undo step.
+
+### Where a cell came from
+
+On the 68000 games (Cabal, Toki, Blood Bros.) the Tilemaps window can say
+where each cell's word came from. *Trace sources* runs the seconds before
+the frame on screen again (*s back*, 20 by default), interpreted, on a copy
+of the game on another thread, and keeps each cell's last write and where
+in the program ROM its value was read just before: the newest read of the
+same value among the last few bus accesses, a word or byte the instruction
+read, or its immediate operand. Pause the game first, so the frame traced
+is the one on screen.
+
+A mark in each cell's corner says what was found: green, a word read from
+the ROM (a map, or a table of blocks); blue, an instruction's operand; red,
+worked out (the value isn't one the ROM had just given); none, the cell
+wasn't written in those frames. Hovering a cell names the frame and the
+ROM address, and outlines the other cells that took the same word: one
+cell alone is a map; many, a block in a table that each of them uses.
+
+With *Paint into the ROM a cell came from* ticked, painting a cell whose
+word was read from the ROM writes the new word there (if the ROM still
+holds the traced word), and the timeline runs again from the first frame
+that wrote it: every cell that took that word changes with it. This is
+**PCB-compatible**: the word changes in place, so the patch and *Export
+ROM files* carry it. On Blood Bros. the trace of a scene finds its map
+(2-3's background: its 256 cells from 049a00-049bfe, the map the Scenes
+list gives); on the other games it is how their stage data is found, on
+your own dumps.
 
 ## The database
 
@@ -827,10 +855,10 @@ EPROMs for the board (Blood Bros.' map painting is the first), and
 only these programs can run them (not yet).
 
 - **Stages (maps).** Blood Bros.' scene maps can be painted (above). On
-  the other games, painting changes video RAM only, and the game redraws
-  over it: saving their stage edits needs each game's level format. A
-  tracer that records which ROM bytes end up in which tilemap cells is
-  the step for them.
+  Cabal and Toki, a cell whose word the game read from the ROM can be
+  painted there (*Where a cell came from*, above); a cell it worked out
+  (from blocks, a decompressor) can't yet: that needs each game's level
+  format, which the traces point to. Exzisus (Z80s) isn't traced yet.
 - **Enemies and objects.** Blood Bros.' can be edited in place (above):
   steps and objects can't be added yet. That needs room past the ROMs: the
   native mode. An enemy's moves are a script each kind of enemy reads in

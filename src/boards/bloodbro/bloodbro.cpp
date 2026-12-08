@@ -36,10 +36,7 @@ constexpr u32 kCrtcScroll = 0x20 / 2;
 
 u16 Board::MainBus::read16(u32 a) {
     const u16 w = word(a);
-    if (b.trace_) {
-        if ((a & 0xfffffe) < 0x80000) b.trace_->read(a & 0xfffffe, w, 2);
-        else ++b.trace_->count;
-    }
+    if (b.trace_) b.trace_->read(a & 0xfffffe, w, 2);
     return w;
 }
 
@@ -65,44 +62,8 @@ u16 Board::MainBus::word(u32 a) {
 u8 Board::MainBus::read8(u32 a) {
     const u16 w = word(a);
     const u8 v = static_cast<u8>((a & 1) ? w : w >> 8);
-    if (b.trace_) {
-        if ((a & 0xffffff) < 0x80000) b.trace_->read(a & 0xffffff, v, 1);
-        else ++b.trace_->count;
-    }
+    if (b.trace_) b.trace_->read(a & 0xffffff, v, 1);
     return v;
-}
-
-// A value written is taken to come from the newest ROM read of the same
-// value among the last few bus accesses: a byte or word the instruction
-// read, or its immediate operand (a byte's is the low half of its word).
-void Board::Trace::write(u32 address, int size, u32 value) {
-    if (address >= from && address < to) {
-        TracedWrite t;
-        t.address = address;
-        t.size = size;
-        t.value = value;
-        for (unsigned i = 1; i <= reads.size() && i <= next; ++i) {
-            const Read &r = reads[(next - i) & 7];
-            if (r.at + 6 < count) break;
-            if (r.size == size && r.value == value) {
-                t.rom = r.address;
-                t.found = true;
-                break;
-            }
-            if (r.size == 0 && size == 2 && r.value == value) {
-                t.rom = r.address;
-                t.found = t.immediate = true;
-                break;
-            }
-            if (r.size == 0 && size == 1 && r.value == value) {  // high byte 0
-                t.rom = r.address + 1;
-                t.found = t.immediate = true;
-                break;
-            }
-        }
-        fn(t);
-    }
-    ++count;
 }
 
 void Board::trace_writes(u32 from, u32 to, WriteTrace fn) {
@@ -111,7 +72,8 @@ void Board::trace_writes(u32 from, u32 to, WriteTrace fn) {
         main_.attach(m68k::find_program(main_rom_));
         return;
     }
-    trace_ = std::make_unique<Trace>();
+    trace_ = std::make_unique<WriteTracer>();
+    trace_->rom_end = 0x80000;
     trace_->from = from;
     trace_->to = to;
     trace_->fn = std::move(fn);
@@ -465,6 +427,11 @@ Cell Board::cell(int layer, int col, int row) const {
 void Board::set_cell(int layer, int col, int row, const Cell &c) {
     const int at = layer_word(layer, col, row);
     if (at >= 0) ram_[static_cast<size_t>(at)] = map_word(layer, c);
+}
+
+u32 Board::cell_address(int layer, int col, int row) const {
+    const int at = layer_word(layer, col, row);
+    return at < 0 ? 0 : 0x80000 + static_cast<u32>(at) * 2;
 }
 
 RamView Board::work_ram() const { return {0x80000, std::span<const u16>(ram_.data(), kSpriteRam)}; }

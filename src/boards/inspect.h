@@ -776,6 +776,14 @@ public:
         (void)to;
         (void)fn;
     }
+    // Where a cell's word is on the main CPU's bus (0: not known), so a
+    // write traced there (trace_writes) is the cell's.
+    virtual u32 cell_address(int layer, int col, int row) const {
+        (void)layer;
+        (void)col;
+        (void)row;
+        return 0;
+    }
     // A cell as a scene map holds it (the word video RAM has for it).
     virtual u16 map_word(int layer, const Cell &cell) const {
         (void)layer;

@@ -80,7 +80,7 @@ target_link_libraries(tadfrontend PUBLIC tadcore)
 target_compile_definitions(tadfrontend PUBLIC TADRECOMP_VERSION="${PROJECT_VERSION}")
 
 # --- editor model (no UI): tile edits, undo, patches ------------------------
-add_library(tadeditcore STATIC src/editor/catalog.cpp src/editor/document.cpp src/editor/picture.cpp src/editor/scene_trace.cpp
+add_library(tadeditcore STATIC src/editor/catalog.cpp src/editor/document.cpp src/editor/picture.cpp src/editor/scene_trace.cpp src/editor/tile_trace.cpp
   src/editor/sounds.cpp src/editor/timeline.cpp)
 find_package(Threads REQUIRED)  # the database plays its scenes on a thread
 target_link_libraries(tadeditcore PUBLIC tadfrontend Threads::Threads)
@@ -303,12 +303,13 @@ if(TADRECOMP_TESTS)
   set_tests_properties(editor_demo_headless PROPERTIES FIXTURES_REQUIRED demo_set
                        PASS_REGULAR_EXPRESSION "last frame crc32 [0-9a-f]+")
 
-  # Save states on every board: saved, loaded into the same and a new game.
+  # The write tracer on the 68000 boards, and the tilemaps' sources.
   add_executable(trace_test tests/trace_test.cpp)
-  target_link_libraries(trace_test PRIVATE tadfrontend)
+  target_link_libraries(trace_test PRIVATE tadeditcore)
   add_test(NAME write_trace COMMAND trace_test ${CMAKE_CURRENT_BINARY_DIR}/synthetic)
-  set_tests_properties(write_trace PROPERTIES FIXTURES_REQUIRED bloodbro_set)
+  set_tests_properties(write_trace PROPERTIES FIXTURES_REQUIRED "bloodbro_set;cabal_set;toki_set")
 
+  # Save states on every board: saved, loaded into the same and a new game.
   add_executable(state_test tests/state_test.cpp)
   target_link_libraries(state_test PRIVATE tadfrontend)
   add_test(NAME save_states COMMAND state_test ${CMAKE_CURRENT_BINARY_DIR}/synthetic)
