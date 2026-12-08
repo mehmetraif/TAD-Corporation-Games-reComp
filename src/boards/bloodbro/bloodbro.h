@@ -206,6 +206,21 @@ public:
     static constexpr int kLinesPerFrame = 256;
     static constexpr int kVblankLine = 240;
 
+    // Native mode's six players: three pairs share the RAM the program keeps
+    // its two players in (kPairRam in bloodbro.cpp). A word written to 0e0010
+    // picks the pair the RAM holds (0-2), the others kept aside; reading it
+    // gives the pair. The sticks and Starts read are the pair's players'.
+    static constexpr int kPairs = 3;
+    static constexpr u32 kPairPort = 0xe0010;
+    // Read: bit 8 + pair, that pair has something going (a player or a shot,
+    // or a name to enter), and bit 15 if pair 1 or 2 has; bit 2 x pair + n,
+    // its player n+1 is in (080058).
+    static constexpr u32 kPairsInPort = 0xe0012;
+    static constexpr size_t kPairWords = 0x6d6;
+    // Each pair's 080000-081fff also shows at 0b0000 + pair x 2000, picked
+    // or not: where the program can point at a player of another pair.
+    static constexpr u32 kPairWindow = 0xb0000, kPairWindowSize = 0x2000;
+
 
 protected:
     bool has_state() const override { return true; }
@@ -229,6 +244,14 @@ private:
 
     u16 input_word(u32 a) const;
     void sync_sound() { sound_.sync(main_cycles(), kMainClock); }
+    bool native() const { return main_rom_.size() > kNativeProgram; }
+
+    void select_pair(int pair);
+    u16 &pair_word(u32 window);  // a word of a pair's window
+    u16 pairs_in() const;
+    void swap_pair(std::array<u16, kPairWords> &aside, bool out);
+    s32 pair_ = 0;
+    std::array<std::array<u16, kPairWords>, kPairs> pair_ram_{};
 
     // The program ROM as the 68000 reads it: the set's, or while a demo is
     // recorded (record_demo()), a copy of it with record_patches().

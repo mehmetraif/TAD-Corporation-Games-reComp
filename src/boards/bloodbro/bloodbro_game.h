@@ -200,6 +200,11 @@ std::vector<AnimationList> animations(std::span<const u8> program);
 bool edit_animation(std::span<const u8> program, int index, const std::vector<u32> &frames, int loop, ScriptWrites &out,
                     std::string &error);
 
+// Native mode's six players (bloodbro_six.cpp): whether `program` has them,
+// and the writes that put them in or take them out.
+bool six_players(std::span<const u8> program);
+bool set_six_players(std::span<const u8> program, bool on, u32 free_from, ScriptWrites &out, std::string &error);
+
 // Inspect::hud() and move_hud() (bloodbro_hud.cpp).
 Hud hud(std::span<const u8> program);
 bool move_hud(std::span<const u8> program, int part, int row, int column, ScriptWrites &out, std::string &error);

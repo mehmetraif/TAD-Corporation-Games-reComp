@@ -21,6 +21,8 @@ namespace tad::bloodbro {
 //   0a0000-0a000d  Seibu sound link (low byte)
 //   0c0000-0c004f  Seibu CRTC: 0c001c layer disable, 0c0020-0c0026 scroll
 //   0e0000 DIP switches, 0e0002 joysticks and buttons, 0e0004 start / service
+//   0e0010  in native mode only: the pair of players the RAM holds (select_pair()),
+//   0e0012  which pairs' players are in, 0b0000-0b5fff each pair's RAM (pair_word())
 // ---------------------------------------------------------------------------
 
 namespace {
@@ -32,6 +34,23 @@ constexpr u32 kTextVram = (0x8d800 - 0x80000) / 2;
 constexpr u32 kPalette = (0x8e800 - 0x80000) / 2;
 constexpr u32 kCrtcLayerDisable = 0x1c / 2;
 constexpr u32 kCrtcScroll = 0x20 / 2;
+
+// What the program keeps for its two players, in a pair's bank: the Starts
+// (new, held: 7da), the sticks and buttons (held, new: a80), the players
+// with their shots (080820 and 080ee0, 0x6c0 bytes each), the scores their
+// game ended with and their names as they're entered (085be4, 085bf6), and
+// bits 0-1 of 080058 (player 1 in, player 2 in).
+struct PairRange {
+    u32 from, to;
+};
+constexpr PairRange kPairRam[] = {{0x80000, 0x80002}, {0x80016, 0x8001a}, {0x80820, 0x815a0}, {0x85be4, 0x85c08}};
+constexpr u32 kPairFlags = 0x80058;  // its high byte
+constexpr size_t pair_words() {
+    size_t n = 1;  // the flags
+    for (const PairRange &r : kPairRam) n += (r.to - r.from) >> 1;
+    return n;
+}
+static_assert(pair_words() == Board::kPairWords);
 
 }  // namespace
 
@@ -57,6 +76,9 @@ u16 Board::MainBus::word(u32 a) {
     }
     if (a >= 0xc0000 && a < 0xc0050) return b.crtc_[(a - 0xc0000) >> 1];
     if (a >= 0xe0000 && a < 0xe0006) return b.input_word(a);
+    if (a == kPairPort && b.native()) return static_cast<u16>(b.pair_);
+    if (a == kPairsInPort && b.native()) return b.pairs_in();
+    if (a >= kPairWindow && a < kPairWindow + kPairs * kPairWindowSize && b.native()) return b.pair_word(a);
     if (a >= kNativeProgram && a + 1 < b.main_rom_.size()) return static_cast<u16>((b.main_rom_[a] << 8) | b.main_rom_[a + 1]);
     return 0;
 }
@@ -98,6 +120,10 @@ void Board::MainBus::write16(u32 a, u16 v) {
         b.sound_.main_write((a - 0xa0000) >> 1, static_cast<u8>(v));
     } else if (a >= 0xc0000 && a < 0xc0050) {
         b.crtc_[(a - 0xc0000) >> 1] = v;
+    } else if (a == kPairPort && b.native()) {
+        b.select_pair(v);
+    } else if (a >= kPairWindow && a < kPairWindow + kPairs * kPairWindowSize && b.native()) {
+        b.pair_word(a) = v;
     }
 }
 
@@ -116,7 +142,66 @@ void Board::MainBus::write8(u32 a, u8 v) {
         }
     } else if (even >= 0xc0000 && even < 0xc0050) {
         merge(b.crtc_[(even - 0xc0000) >> 1]);
+    } else if (even == kPairPort && low && b.native()) {
+        b.select_pair(v);
+    } else if (even >= kPairWindow && even < kPairWindow + kPairs * kPairWindowSize && b.native()) {
+        merge(b.pair_word(even));
     }
+}
+
+u16 &Board::pair_word(u32 window) {
+    const int pair = static_cast<int>((window - kPairWindow) / kPairWindowSize);
+    const u32 a = 0x80000 + (window - kPairWindow) % kPairWindowSize;
+    if (pair != pair_) {
+        size_t at = 0;
+        for (const PairRange &r : kPairRam) {
+            if (a >= r.from && a < r.to) return pair_ram_[static_cast<size_t>(pair)][at + ((a - r.from) >> 1)];
+            at += (r.to - r.from) >> 1;
+        }
+    }
+    return ram_[(a - 0x80000) >> 1];  // (080058's bits 0-1 are the picked pair's)
+}
+
+void Board::swap_pair(std::array<u16, kPairWords> &aside, bool out) {
+    size_t at = 0;
+    for (const PairRange &r : kPairRam) {
+        u16 *ram = &ram_[(r.from - 0x80000) >> 1];
+        const size_t n = (r.to - r.from) >> 1;
+        if (out)
+            std::copy(ram, ram + n, aside.begin() + static_cast<std::ptrdiff_t>(at));
+        else
+            std::copy(aside.begin() + static_cast<std::ptrdiff_t>(at), aside.begin() + static_cast<std::ptrdiff_t>(at + n), ram);
+        at += n;
+    }
+    u16 &flags = ram_[(kPairFlags - 0x80000) >> 1];
+    if (out)
+        aside[at] = flags & 0x0300;
+    else
+        flags = static_cast<u16>((flags & ~0x0300) | (aside[at] & 0x0300));
+}
+
+u16 Board::pairs_in() const {
+    u16 in = 0;
+    constexpr size_t kPlayers = 3;  // in a bank: the players after 080000 and 080016's words
+    constexpr size_t kSlots = (0x815a0 - 0x80820) / 0x60, kSlotWords = 0x30;
+    for (int k = 0; k < kPairs; ++k) {
+        const bool now = k == pair_;
+        const auto &aside = pair_ram_[static_cast<size_t>(k)];
+        const u16 flags = now ? ram_[(kPairFlags - 0x80000) >> 1] : aside[kPairWords - 1];
+        const u16 *players = now ? &ram_[(0x80820 - 0x80000) >> 1] : &aside[kPlayers];
+        bool live = flags & 0x0300 || (players[0] | players[kSlots / 2 * kSlotWords]) & 0x0020;  // a name to enter
+        for (size_t i = 0; i < kSlots && !live; ++i) live = players[i * kSlotWords] & 0xff00;
+        in |= static_cast<u16>(((flags >> 8) & 3) << (2 * k) | (live ? 0x100 << k : 0));
+    }
+    if (in & 0x0600) in |= 0x8000;
+    return in;
+}
+
+void Board::select_pair(int pair) {
+    if (pair < 0 || pair >= kPairs || pair == pair_) return;
+    swap_pair(pair_ram_[static_cast<size_t>(pair_)], true);
+    swap_pair(pair_ram_[static_cast<size_t>(pair)], false);
+    pair_ = pair;
 }
 
 int Board::MainBus::irq_acknowledge(int level) {
@@ -126,7 +211,7 @@ int Board::MainBus::irq_acknowledge(int level) {
 }
 
 u16 Board::input_word(u32 a) const {
-    const u32 p1 = in_.player[0], p2 = in_.player[1];
+    const u32 p1 = in_.player[pair_ * 2], p2 = in_.player[pair_ * 2 + 1];
     switch (a) {
     case 0xe0000: return static_cast<u16>(dips_);
     case 0xe0002: {
@@ -170,7 +255,11 @@ void Board::run_frame(const Inputs &in) {
         if ((w >> 8) == 0xff) w = static_cast<u16>(((start_scene_ - 1) << 8) | (w & 0xff));
     }
     sound_.clear_audio();
-    sound_.set_coins(((in.player[0] & kCoin) ? 1u : 0u) | ((in.player[1] & kCoin) ? 2u : 0u));
+    // Players 3 and 5 put coins in the first slot, 4 and 6 in the second.
+    u32 coins = 0;
+    for (int p = 0; p < (native() ? kMostPlayers : 2); ++p)
+        if (in.player[p] & kCoin) coins |= 1u << (p & 1);
+    sound_.set_coins(coins);
 
     // 59.39 Hz x 256 lines: 10 MHz / 15203.8 Hz = 657.7 cycles a line.
     constexpr s64 kLineNum = static_cast<s64>(kMainClock) * 100;
@@ -221,6 +310,8 @@ Board::~Board() = default;
 
 void Board::reset() {
     ram_.fill(0);
+    for (auto &aside : pair_ram_) aside.fill(0);
+    pair_ = 0;
     crtc_.fill(0);
     sound_.reset();
     main_.reset();
@@ -674,6 +765,10 @@ void Board::state(State &s) {
     s(main_base_);
     s(lines_);
     in_.state(s);
+    if (native()) {
+        s(pair_);
+        s(pair_ram_);
+    }
 }
 
 }  // namespace tad::bloodbro
