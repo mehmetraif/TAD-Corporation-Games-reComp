@@ -140,6 +140,9 @@ std::vector<int> scene_palette(std::span<const u8> program, int scene);
 // What the fields of an enemy slot hold, where the code says (no name: not
 // known).
 SlotField enemy_field(int offset);
+// The same of the other slot tables (Board::slot_tables(): 1 what is fired
+// and thrown, 2 what falls).
+SlotField thing_field(int table, int offset);
 
 // Where the program asks the sound board for a sound: the routine that
 // queues a sound code for it (found by its code; 0: not found), and each

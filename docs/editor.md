@@ -371,6 +371,20 @@ trace runs on a thread of its own, on a copy of the game (its ROMs as
 edited, the timeline's frames from the snapshot before the scene), so the
 editor goes on while it does; the window says *Tracing...* until then.
 
+Its tabs: *Its numbers* is the table above; *What it fires and leaves*
+lists what it put in the other slots over the frames traced (on Blood
+Bros., the fired and thrown things and what falls): when, how many frames
+after it came in (and the frames between them, for its rate of fire), what
+(its table and type), the command of its moves it was running then (the
+command byte and where it is in the ROM) and how long the thing lasted.
+Double-click a row to go to its frame. The row picked shows the thing's
+look and its own numbers with their sources, as for the enemy: its type
+(a bullet's 04 is the operand at 018889 on bloodbroja, so every enemy
+that fires through that code changes with it; only the types the game has
+are offered), its animation, speeds, points. What an enemy fires is told
+by the order of the writes: the routine that fires works on the enemy's
+slot just before the new thing's.
+
 All of these are **PCB-compatible**: the numbers change in place in the
 program ROM, so the patch and *Export ROM files* carry them, and the
 timeline runs again from where the scene first comes.

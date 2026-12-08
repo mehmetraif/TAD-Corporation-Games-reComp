@@ -168,8 +168,10 @@ are at 040800 + 0x600 × its place (005554, 00572e): 0x200 bytes to 085c3e, then
 | 0184ee | runs each slot's handler (types 01-4f) |
 | 0181c2-0182e6 | handler table: a long for each type 00-48, read at 018504 |
 | 01aa9e | the moves runner of types 11 and 12 (most spawns) |
-| 01a9fe | its command table; the body table (box, points, hits) at 01ab42 |
-| 01a2c4 | fires an enemy's bullet list (pointer at +50 of the slot) |
+| 01a9fe | its command table (commands 01-27); the body table (box, points, hits) at 01ab42 |
+| 018880 | fires an enemy's bullet: type 04 in the fired slots (operand 018889); called by moves commands 14, 20, 21 and 25 (01ae42, 01b28e, 01b38a, 01b78a) and by types 18 (01c5e4) and 1a/1b (01cbd4) |
+| 018984 | throws type 08 in an arc (operand 01898d), by moves command 22 (01b428) |
+| 01a2c4 | fires an enemy's bullet list (pointer at +50 of the slot; frames to the next entry at +33) |
 | 01a0fc | an explosion in the fired-things slots (0800a0) |
 
 Other moves runners: 01541c, 01bb6a, 01c6ee, 01cefa, 01e24a, 01f17a, 020e4a. A bullet

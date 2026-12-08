@@ -4,12 +4,14 @@
 // must not change the game (it runs interpreted: the same frames and state
 // as native code), and each value it says came from the ROM must be there.
 // Then the tilemaps' sources (trace_tiles()): the cells the synthetic
-// programs write, from their instructions' operands.
+// programs write, from their instructions' operands; and on Blood Bros.,
+// what fired what (trace_slots()).
 #include <cstdio>
 #include <string>
 #include <vector>
 
 #include "boards/inspect.h"
+#include "editor/scene_trace.h"
 #include "editor/tile_trace.h"
 #include "frontend/options.h"
 #include "romset/crc32.h"
@@ -150,6 +152,24 @@ bool trace(const std::string &roms, bool synthetic) {
             std::printf("  layer %d cell %d,%d: not from the operand at %05x\n", e.layer, e.col, e.row, e.rom);
             ok = false;
         }
+    }
+
+    // What fired what (trace_slots()): the synthetic Blood Bros. program
+    // writes an enemy's slot, then a fired thing's type from an operand.
+    if (synthetic && board == "bloodbro") {
+        const std::vector<editor::SlotLife> lives = editor::trace_slots(g2, t, 0, kFrames);
+        int enemy = -1;
+        for (size_t i = 0; i < lives.size(); ++i)
+            if (lives[i].table == 0 && lives[i].type == 0x11 && lives[i].slot == 0) enemy = static_cast<int>(i);
+        bool fired = false;
+        for (const editor::SlotLife &l : lives) {
+            const editor::TracedField *type = l.field(0);
+            if (l.table == 1 && l.type == 4 && l.slot == 0 && enemy >= 0 && l.parent == enemy && type && type->found &&
+                type->immediate && type->rom < rom.size() && rom[type->rom] == 4)
+                fired = true;
+        }
+        std::printf("  %zu slot lives; the fired thing %s\n", lives.size(), fired ? "is the enemy's" : "isn't the enemy's");
+        if (!fired || t.current() != kFrames) ok = false;
     }
     return ok;
 }

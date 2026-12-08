@@ -477,7 +477,15 @@ std::vector<SpriteInfo> Board::sprites() const {
 std::vector<SlotTable> Board::slot_tables() const {
     // +30: the move, the first read from its moves.
     // An enemy's type is 01-4f (the loop at 184ee).
-    return {{"Enemies", ram::kEnemySlots, ram::kSlotSize, ram::kEnemyCount, 0x30, 0x50}};
+    SlotTable enemies{"Enemies", ram::kEnemySlots, ram::kSlotSize, ram::kEnemyCount, 0x30, 0x50};
+    // What enemies fire and throw, and what's left as they go (a blast):
+    // types 04-40, run by the handler table at 18814 (a long each).
+    SlotTable fired{"Fired and thrown", 0x800a0, ram::kSlotSize, 20};
+    fired.types = 0x44;
+    fired.type_step = 4;
+    // What drops and falls (run at 15022, whatever its type).
+    SlotTable falling{"Falling", 0x815a0, ram::kSlotSize, 8};
+    return {enemies, fired, falling};
 }
 
 // The tables of things that move, all of 0x60-byte slots laid out alike
@@ -543,7 +551,7 @@ PlayAids Board::play_aids() const {
     return a;
 }
 
-SlotField Board::slot_field(int table, int offset) const { return table == 0 ? enemy_field(offset) : SlotField{}; }
+SlotField Board::slot_field(int table, int offset) const { return table == 0 ? enemy_field(offset) : thing_field(table, offset); }
 
 std::vector<SpriteInfo> Board::frame_sprites(u32 frame, u32 attr) const {
     return bloodbro::frame_sprites(main_rom_, {frames_, frames_alt_}, frame, attr);

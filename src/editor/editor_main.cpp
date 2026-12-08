@@ -405,6 +405,7 @@ private:
     void take_trace();
     void stop_traces();
     const SlotLife *traced_life(const SpawnStep &st) const;
+    void fired_tab(const SlotLife &life, const std::vector<int> &fired, const std::vector<SlotTable> &tables);
     std::vector<SpriteInfo> screen_sprites_of(const LivePicture &e) const;
     void open_spawn_sprites(int scene, const SpawnStep &st);
     u32 open_after_trace_ = 0;  // a step whose enemy opens once the trace is in
@@ -781,6 +782,8 @@ private:
     std::unique_ptr<TraceJob> trace_job_;
     std::vector<std::unique_ptr<TraceJob>> old_traces_;  // stopped, ending
     bool rom_fields_only_ = true;
+    int fired_pick_ = -1;  // in traced_.lives: what the Enemy window shows of what its enemy fired
+    Texture fired_tex_;
     Texture preview_tex_;
     std::vector<u32> preview_px_;
 
@@ -6442,9 +6445,21 @@ void App::enemy_window() {
         f.found = hi->found && lo->found && hi->rom + 2 == lo->rom;
         return f;
     };
-    const ImGuiTableFlags flags = ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_ScrollY |
-                                  ImGuiTableFlags_SizingFixedFit;
-    if (ImGui::BeginTable("fields", 5, flags)) {
+    const std::vector<SlotTable> tables = ins.slot_tables();
+    auto table_of = [&](const SlotLife &l) -> const SlotTable * {
+        return l.table >= 0 && l.table < static_cast<int>(tables.size()) ? &tables[static_cast<size_t>(l.table)] : nullptr;
+    };
+    // The spawn a life is of: its moves (an enemy's), or the moves of what
+    // fired it.
+    auto spawn_of_life = [&](const SlotLife &l) {
+        if (l.table == 0 || l.parent < 0 || l.parent >= static_cast<int>(traced_.lives.size())) return l.origin;
+        return traced_.lives[static_cast<size_t>(l.parent)].origin;
+    };
+    // A life's fields as a table.
+    auto fields_table = [&](const char *id, const SlotLife &shown, float height) {
+        const ImGuiTableFlags flags = ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_ScrollY |
+                                      ImGuiTableFlags_SizingFixedFit;
+        if (!ImGui::BeginTable(id, 5, flags, ImVec2(0, height))) return;
         ImGui::TableSetupScrollFreeze(0, 1);
         ImGui::TableSetupColumn("Field");
         ImGui::TableSetupColumn("What", ImGuiTableColumnFlags_WidthStretch);
@@ -6452,12 +6467,13 @@ void App::enemy_window() {
         ImGui::TableSetupColumn("From");
         ImGui::TableSetupColumn("Shared");
         ImGui::TableHeadersRow();
-        for (const TracedField &half : life->fields) {
+        const SlotTable *table = table_of(shown);
+        for (const TracedField &half : shown.fields) {
             // The low half of a long has its row with the high one.
             if (half.offset >= 2)
-                if (const std::optional<TracedField> hi = row_of(*life, half.offset - 2); hi && hi->size == 4) continue;
-            const SlotField what = ins.slot_field(life->table, half.offset);
-            const TracedField f = *row_of(*life, half.offset);
+                if (const std::optional<TracedField> hi = row_of(shown, half.offset - 2); hi && hi->size == 4) continue;
+            const SlotField what = ins.slot_field(shown.table, half.offset);
+            const TracedField f = *row_of(shown, half.offset);
             if (rom_fields_only_ && !f.found) continue;
             ImGui::TableNextRow();
             ImGui::PushID(f.offset);
@@ -6475,7 +6491,22 @@ void App::enemy_window() {
                 ImGui::SetItemTooltip("What the game keeps here isn't worked out yet.");
             }
             ImGui::TableNextColumn();
-            if (f.found) {
+            if (f.found && f.offset == 0 && f.size == 1 && table && table->type_step > 1) {
+                // A type that indexes a table: only its types, or the game
+                // reads a handler that isn't there.
+                const RomValue v{f.rom, 1, rom_value(f.rom, 1)};
+                char now[8];
+                std::snprintf(now, sizeof now, "%02X", v.value);
+                ImGui::SetNextItemWidth(-FLT_MIN);
+                if (ImGui::BeginCombo("##type", now)) {
+                    for (int ty = table->type_step; ty < table->types; ty += table->type_step) {
+                        char item[8];
+                        std::snprintf(item, sizeof item, "%02X", ty);
+                        if (ImGui::Selectable(item, ty == v.value) && ty != v.value) set_rom(v, ty, scene);
+                    }
+                    ImGui::EndCombo();
+                }
+            } else if (f.found) {
                 const RomValue v{f.rom, f.size, rom_value(f.rom, f.size)};
                 int n = 0;
                 if (field_input("##v", v, what.shown, &n)) set_rom(v, n, scene);
@@ -6487,8 +6518,8 @@ void App::enemy_window() {
             ImGui::AlignTextToFramePadding();
             if (f.found) {
                 ImGui::Text(f.immediate ? "code %05x" : "ROM %05x", f.rom);
-                ImGui::SetItemTooltip(f.immediate ? "An instruction's operand: every enemy that runs it gets this value."
-                                                  : "A table or the enemy's moves in the program ROM.");
+                ImGui::SetItemTooltip(f.immediate ? "An instruction's operand: everything that runs it gets this value."
+                                                  : "A table, a list or the enemy's moves in the program ROM.");
             } else {
                 ImGui::TextDisabled("worked out");
                 ImGui::SetItemTooltip("The game worked it out (or copied it from RAM): no one place in the ROM holds it.");
@@ -6508,10 +6539,11 @@ void App::enemy_window() {
                 // Spawns of the scene (by their moves) whose same field came from the same place.
                 std::vector<u32> owners;
                 for (const SlotLife &l : traced_.lives) {
-                    if (l.table != life->table) continue;
+                    if (l.table != shown.table) continue;
                     const std::optional<TracedField> o = row_of(l, f.offset);
-                    if (o && o->found && o->rom == f.rom && std::find(owners.begin(), owners.end(), l.origin) == owners.end())
-                        owners.push_back(l.origin);
+                    const u32 owner = spawn_of_life(l);
+                    if (o && o->found && o->rom == f.rom && std::find(owners.begin(), owners.end(), owner) == owners.end())
+                        owners.push_back(owner);
                 }
                 if (owners.size() > 1) {
                     ImGui::Text("x%zu", owners.size());
@@ -6522,8 +6554,118 @@ void App::enemy_window() {
             ImGui::PopID();
         }
         ImGui::EndTable();
+    };
+
+    // What it fired and left: the lives of other tables it put in their slots.
+    const int me = static_cast<int>(life - traced_.lives.data());
+    std::vector<int> fired;
+    for (size_t i = 0; i < traced_.lives.size(); ++i)
+        if (traced_.lives[i].parent == me && traced_.lives[i].table != 0) fired.push_back(static_cast<int>(i));
+    if (std::find(fired.begin(), fired.end(), fired_pick_) == fired.end()) fired_pick_ = fired.empty() ? -1 : fired.front();
+    if (ImGui::BeginTabBar("enemy")) {
+        if (ImGui::BeginTabItem("Its numbers")) {
+            fields_table("fields", *life, 0);
+            ImGui::EndTabItem();
+        }
+        char label[64];
+        std::snprintf(label, sizeof label, "What it fires and leaves (%zu)###fired", fired.size());
+        if (ImGui::BeginTabItem(label)) {
+            fired_tab(*life, fired, tables);
+            if (fired_pick_ >= 0) {
+                const SlotLife &c = traced_.lives[static_cast<size_t>(fired_pick_)];
+                const TracedField *cf = c.field(0x08), *ca = c.field(0x06), *cc = c.field(0x07);
+                u32 cattr = 0;
+                if (ca) cattr = ca->size == 2 ? ca->value : ca->value << 8;
+                if (cc && (!ca || ca->size == 1)) cattr |= cc->value;
+                if (cf) sprites_preview(ins.frame_sprites(cf->value, cattr), 2.0f, &fired_tex_);
+                fields_table("fired fields", c, 0);
+            }
+            ImGui::EndTabItem();
+        }
+        ImGui::EndTabBar();
     }
     ImGui::End();
+}
+
+// The things an enemy fired and left (lives whose parent it is), the
+// times it did, and the move it ran each time; a row picks one
+// (fired_pick_) for its fields under it.
+void App::fired_tab(const SlotLife &life, const std::vector<int> &fired, const std::vector<SlotTable> &tables) {
+    if (fired.empty()) {
+        ImGui::TextWrapped("It fired and left nothing over the frames traced.");
+        return;
+    }
+    const std::span<const u8> rom = doc_.region("maincpu");
+    auto name_of = [&](const SlotLife &l) {
+        return l.table >= 0 && l.table < static_cast<int>(tables.size()) ? tables[static_cast<size_t>(l.table)].name
+                                                                          : std::string("?");
+    };
+    // By what (table and type): how many, and the frames between them.
+    std::map<std::pair<int, int>, std::vector<int>> kinds;
+    for (int i : fired) {
+        const SlotLife &l = traced_.lives[static_cast<size_t>(i)];
+        kinds[{l.table, l.type}].push_back(l.first - life.first);
+    }
+    for (const auto &[kind, when] : kinds) {
+        const SlotLife *one = nullptr;
+        for (int i : fired)
+            if (traced_.lives[static_cast<size_t>(i)].table == kind.first && traced_.lives[static_cast<size_t>(i)].type == kind.second)
+                one = &traced_.lives[static_cast<size_t>(i)];
+        std::string line = std::to_string(when.size()) + " x " + name_of(*one);
+        char buf[96];
+        std::snprintf(buf, sizeof buf, " %02x: first %d frames in", kind.second, when.front());
+        line += buf;
+        if (when.size() > 1) {
+            int lo = INT32_MAX, hi = 0;
+            for (size_t k = 1; k < when.size(); ++k) {
+                lo = std::min(lo, when[k] - when[k - 1]);
+                hi = std::max(hi, when[k] - when[k - 1]);
+            }
+            std::snprintf(buf, sizeof buf, lo == hi ? ", then every %d" : ", then every %d to %d", lo, hi);
+            line += buf;
+        }
+        ImGui::TextUnformatted(line.c_str());
+    }
+    ImGui::SetItemTooltip("When it fires is up to its moves (the move on each row) and, for a bullet list, the waits "
+                          "in it (+33 in Its numbers).");
+    const ImGuiTableFlags flags = ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_ScrollY |
+                                  ImGuiTableFlags_SizingFixedFit;
+    const float rows = std::min<float>(static_cast<float>(fired.size()), 5.0f) + 1.2f;
+    if (!ImGui::BeginTable("fired", 4, flags, ImVec2(0, rows * ImGui::GetFrameHeightWithSpacing()))) return;
+    ImGui::TableSetupScrollFreeze(0, 1);
+    ImGui::TableSetupColumn("In");
+    ImGui::TableSetupColumn("What", ImGuiTableColumnFlags_WidthStretch);
+    ImGui::TableSetupColumn("Its move then");
+    ImGui::TableSetupColumn("Gone");
+    ImGui::TableHeadersRow();
+    for (int i : fired) {
+        const SlotLife &l = traced_.lives[static_cast<size_t>(i)];
+        ImGui::TableNextRow();
+        ImGui::PushID(i);
+        ImGui::TableNextColumn();
+        char in[24];
+        std::snprintf(in, sizeof in, "+%d", l.first - life.first);
+        if (ImGui::Selectable(in, fired_pick_ == i, ImGuiSelectableFlags_SpanAllColumns)) fired_pick_ = i;
+        if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+            go_to(l.first + 1);
+            tl_show_now_ = true;
+        }
+        ImGui::SetItemTooltip("Frame %d: %d frames after it came in. Double-click: go there.", l.first, l.first - life.first);
+        ImGui::TableNextColumn();
+        ImGui::Text("%s %02x (slot %d)", name_of(l).c_str(), l.type, l.slot);
+        ImGui::TableNextColumn();
+        if (l.parent_move && l.parent_move < rom.size()) {
+            ImGui::Text("%02x at %05x", rom[l.parent_move], l.parent_move);
+            ImGui::SetItemTooltip("The command of its moves it was running (as the ROM has it now).");
+        } else {
+            ImGui::TextDisabled("-");
+        }
+        ImGui::TableNextColumn();
+        if (l.last >= 0) ImGui::Text("%d frames later", l.last - l.first);
+        else ImGui::TextDisabled("still on");
+        ImGui::PopID();
+    }
+    ImGui::EndTable();
 }
 
 // ---------------------------------------------------------------------------

@@ -32,14 +32,25 @@ std::vector<SlotLife> trace_slots(Game &game, Timeline &timeline, int from, int 
 
     std::map<std::pair<int, int>, size_t> open;  // (table, slot) -> its life
     int frame = from;
+    std::vector<u32> move_now;  // by life: where its origin field last took a value from
+    long last = -1;             // the life written last
+    int last_frame = -1;
     auto begin = [&](int t, int slot, int type) {
         SlotLife l;
         l.table = t;
         l.slot = slot;
         l.type = type;
         l.first = frame;
+        if (last >= 0 && last_frame == frame) {
+            const SlotLife &p = lives[static_cast<size_t>(last)];
+            if (p.table != t || p.slot != slot) {
+                l.parent = static_cast<int>(last);
+                l.parent_move = move_now[static_cast<size_t>(last)];
+            }
+        }
         open[{t, slot}] = lives.size();
         lives.push_back(std::move(l));
+        move_now.push_back(0);
     };
     auto end = [&](int t, int slot) {
         auto it = open.find({t, slot});
@@ -67,6 +78,9 @@ std::vector<SlotLife> trace_slots(Game &game, Timeline &timeline, int from, int 
             auto it = open.find({tn, slot});
             if (it == open.end()) return;
             SlotLife &l = lives[it->second];
+            last = static_cast<long>(it->second);
+            last_frame = frame;
+            if (off == t.origin && w.found) move_now[it->second] = w.rom;
             auto f = std::find_if(l.fields.begin(), l.fields.end(), [&](const TracedField &x) { return x.offset == off; });
             if (f == l.fields.end()) {
                 TracedField n;

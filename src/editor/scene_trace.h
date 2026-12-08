@@ -35,10 +35,20 @@ struct SlotLife {
     int first = 0;       // timeline frame it began
     int last = -1;       // and ended (-1: still on at the end of the run)
     u32 origin = 0;      // the ROM the first move came from (an enemy's moves: SpawnStep::moves)
+    // What put it in its slot, if another slot's thing (it fired or left
+    // this): that life's index in the trace's lives, and where in the ROM
+    // its SlotTable::origin field last took a value from (the move it was
+    // running; 0: none).
+    int parent = -1;
+    u32 parent_move = 0;
     std::vector<TracedField> fields;  // by offset
     const TracedField *field(int offset) const;
 };
 
+// A life's parent is the thing whose slot the game wrote last before this
+// one's type, in the same frame: a routine that fires or drops something
+// works on its own slot first (an enemy's bullet: 18880 sets a flag of the
+// enemy's, then the bullet's type).
 // Runs the game over timeline frames [from, to) as the timeline plays them
 // (Timeline::step(): with the shield, the writes to RAM), interpreted,
 // tracing the slot tables, then puts it back where the timeline has it.

@@ -54,6 +54,10 @@ std::vector<u8> main_program() {
         0x65f6,                                  // bcs.s wait
         0x33fc, 0x0fff, 0x0008, 0xf000,          // palette[1024] = white
         0x33fc, 0x0010, 0x000c, 0x0020,          // CRTC: background X scroll 16
+        // An enemy fires (for trace_test): its slot, then a fired thing's.
+        0x13fc, 0x0011, 0x0008, 0x18a0,          // move.b #$11,($818a0).l: enemy slot 0, type 11
+        0x13fc, 0x0001, 0x0008, 0x18d1,          // move.b #1,($818d1).l: its +31
+        0x13fc, 0x0004, 0x0008, 0x00a0,          // move.b #4,($800a0).l: fired slot 0, type 04
         0x60fe,                                  // bra.s *
     });
     put16(rom, 0x600, {

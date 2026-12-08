@@ -4758,6 +4758,10 @@ SlotField enemy_field(int offset) {
     case 0x30: return {"move", 0, S::Hex, "The command of its moves it's running (10 and up last; below 10 they're done at once)."};
     case 0x31: return {"move flags", 0, S::Hex, "Bit 7: the move just began. 6: the move is done."};
     case 0x32: return {"more flags", 0, S::Hex};
+    case 0x33:
+        return {"frames to its next bullet", 0, S::Number,
+                "Of an enemy that fires a bullet list (01a2c4, the list at +50): at 0 the list's next entry is fired, "
+                "and its wait put here."};
     case 0x34: return {"moves (where in the ROM)", 4, S::Hex};
     case 0x38: return {"where the move ends", 4, S::Fixed, "The move ends as it passes this x (this y, for a jump)."};
     case 0x3c: return {"where it falls to", 0, S::Number, "The depth it falls to if what it stands on breaks."};
@@ -4774,10 +4778,39 @@ SlotField enemy_field(int offset) {
     case 0x4e: return {"colour as it flashes"};
     case 0x4f: return {"facing", 0, S::Number, "3: right, 7: left."};
     case 0x50:
-        return {"what it stands on (in work RAM)", 4, S::Hex,
-                "A flags byte of another thing: when its bit 2 is set (it broke), this one falls."};
+        return {"what it stands on (in work RAM), or its bullet list", 4, S::Hex,
+                "A flags byte of another thing: when its bit 2 is set (it broke), this one falls. An enemy that "
+                "fires a bullet list (01a2c4) has the list here: 10 bytes an entry (type, wait, dx, dy, x speed, "
+                "y speed); type 0 ends it, 80 and up goes on at the list whose long is 2 bytes on."};
     default: return {};
     }
+}
+
+// The fired and falling things' slots are laid out as the enemies' are
+// (the draw routine reads them all alike); what moves them is their own.
+SlotField thing_field(int table, int offset) {
+    using S = SlotField::Shown;
+    switch (offset) {
+    case 0x00:
+        if (table == 1)
+            return {"type", 0, S::Hex,
+                    "04 to 40, a multiple of 4: a long of the handler table at 18814 (04: an enemy's bullet, from "
+                    "18880)."};
+        return {"type", 0, S::Hex};
+    case 0x01: return {"flags", 0, S::Hex};
+    case 0x06: case 0x07: case 0x08: case 0x10: case 0x11: case 0x12: case 0x13: case 0x14: case 0x18: case 0x1c:
+    case 0x24: case 0x28:
+        return enemy_field(offset);
+    // What falls, and what's thrown in an arc (08, 18a78), move alike.
+    case 0x20: return {"fall speed", 4, S::Fixed, "Added to y each frame, with y speed (and +2c)."};
+    case 0x2c: return {"more y speed", 4, S::Fixed, "Added to y each frame, with y speed and fall speed."};
+    case 0x3c: return {"weight", 4, S::Fixed, "Added to its fall speed each frame."};
+    case 0x38: if (table == 2) return {"where it lands", 0, S::Number, "It falls until its y passes this."}; break;
+    case 0x46: case 0x48: case 0x4a: if (table == 1) return enemy_field(offset); break;
+    case 0x40: if (table == 1) return {"points", 4, S::Bcd, "Added to the score of the player who shoots it."}; break;
+    default: break;
+    }
+    return {};
 }
 
 // The routine that queues a sound code (d0) for the sound board, when the

@@ -282,6 +282,8 @@ struct SlotTable {
     // The table's own things have types 1 to types - 1; above, what they
     // turn into (a blast, say).
     int types = 256;
+    // Its types are multiples of this (a type indexes a table of longs, say).
+    int type_step = 1;
 };
 
 // A slot table for the editor's database of the game's things: what its
