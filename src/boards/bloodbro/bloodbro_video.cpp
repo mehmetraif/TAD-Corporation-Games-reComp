@@ -7,7 +7,8 @@
 //            1792-2047: text (16 colours of 16 each); xBGR 4:4:4
 //   sprites  word 0: DYXP--WW WHHHCCCC  (disable, flip Y/X, priority,
 //                                        width-1, height-1, colour)
-//            word 1: ---TTTTT TTTTTTTT
+//            word 1: ---TTTTT TTTTTTTT  (native mode: BBTTTTTT TTTTTTTT, B a
+//                                        palette bank, sprite_bank())
 //            word 2: -------X XXXXXXXX
 //            word 3: -------Y YYYYYYYY
 #include "boards/bloodbro/bloodbro.h"
@@ -98,8 +99,8 @@ void Video::render(const State &s, u32 *out) const {
                 const bool flipy = w[0] & 0x4000, flipx = w[0] & 0x2000;
                 const u32 pmask = ((w[0] & 0x0800) ? 0x02u : 0u) | 0x80000000u;
                 const int sizex = ((w[0] >> 7) & 7) + 1, sizey = ((w[0] >> 4) & 7) + 1;
-                const u32 color = w[0] & 15;
-                const u32 code = sprite_code(w[1], sprite_count_);
+                const u32 color = sprite_bank(w[1], sprite_count_) * 16 + (w[0] & 15);
+                const u32 code = sprite_tile(w[1], sprite_count_);
                 int sx = w[2] & 0x1ff, sy = w[3] & 0x1ff;
                 if (sx >= 0x180) sx -= 0x200;
                 if (sy >= 0x180) sy -= 0x200;

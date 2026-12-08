@@ -555,24 +555,107 @@ std::vector<u8> build(std::span<const u8> p, const Places &s, int pairs, u32 ori
         a.rts();
         patch(s.loop + 92 + offset * 16, be({0x4eb9, hook >> 16, hook & 0xffff, 0x4e71, 0x4e71, 0x4e71}));
     }
-    // The sprites: the other pairs' players and shots, after pair 0's.
+    // The sprites: the other pairs' players and shots, after pair 0's, each
+    // player in colours of its own. A pair's cowboy's sprites in palettes 0
+    // and 1 and its Indian's in 0 and 2 take them from the pair's palette
+    // bank (sprite_bank(): the tile word's top bits), the Indian's 0 as 11
+    // there. The banks, made from the program's palettes as they are (so
+    // they fade with them) whenever palettes 0-2 aren't as they were (a copy
+    // of them at kSeen, in bank 3's pens, which nothing shows): 0 with the
+    // cowboy's crosshair's pens (0-2), 1 with his clothes' (10-14), 2 with
+    // the Indian's clothes' (0-5), 11 as 0 with the Indian's crosshair's
+    // (5-7), each pen's red, green and blue taken from the pen's own as the
+    // player's colour has it.
     {
+        // Which of a pen's red, green, blue (0-2) each of the new one's is.
+        using Map = std::array<int, 3>;
+        constexpr std::array<Map, 3> kCowboy = {Map{0, 1, 2}, Map{0, 2, 0}, Map{2, 0, 2}};  // blue, green, magenta
+        constexpr std::array<Map, 3> kIndian = {Map{0, 1, 2}, Map{0, 0, 2}, Map{2, 0, 0}};  // red, yellow, cyan
+        constexpr u32 kPalette = 0x8e800, kBank = 0x200, kColours = 32;  // a bank's 256 pens; 16 to a palette
+        constexpr u32 kSeen = kPalette + 3 * kBank;
+        const auto pen = [&](u32 from, u32 to, const Map &m) {
+            a.w(0x3039), a.l(from);  // move.w from, d0
+            a.w(0x7200);             // moveq #0, d1
+            for (int o = 0; o < 3; ++o) {
+                a.w(0x3400);  // move.w d0, d2
+                if (m[static_cast<size_t>(o)]) a.w(0xe04a | (static_cast<u32>(4 * m[static_cast<size_t>(o)]) & 7) << 9);  // lsr.w #n, d2
+                a.w(0x0242), a.w(0xf);                                                                                // andi.w #$f, d2
+                if (o) a.w(0xe14a | (static_cast<u32>(4 * o) & 7) << 9);                                              // lsl.w #n, d2
+                a.w(0x8242);  // or.w d2, d1
+            }
+            a.w(0x33c1), a.l(to);  // move.w d1, to
+        };
+        const auto copy = [&](u32 from, u32 to, int longs) {
+            const int loop = a.label();
+            a.w(0x41f9), a.l(from), a.w(0x43f9), a.l(to);              // lea from, a0; lea to, a1
+            a.w(0x7000 | static_cast<u32>(longs - 1));                 // moveq #longs-1, d0
+            a.bind(loop);
+            a.w(0x22d8);              // move.l (a0)+, (a1)+
+            a.branch(0x51c8, loop);   // dbra d0
+        };
+        // Tags the sprites from a2 to a6: palettes `which` (a bit each) to
+        // bank `bank`, palette 0 to 11 if `zero_to_11`.
+        const auto tag = [&](u32 bank, u32 which, bool zero_to_11) {
+            const int loop = a.label(), done = a.label(), next = a.label(), set = a.label();
+            a.bind(loop);
+            a.w(0xb5ce), a.branch(0x6400, done);                 // cmpa.l a6, a2; bcc done
+            a.w(0x3012), a.w(0x0240), a.w(0xf);                  // move.w (a2), d0; andi.w #$f, d0
+            a.w(0x0c40), a.w(3), a.branch(0x6400, next);         // cmpi.w #3, d0; bcc next (palettes 0-2 only)
+            a.w(0x7200 | which), a.w(0x0101), a.branch(0x6700, next);  // moveq #which, d1; btst d0, d1; beq next
+            a.w(0x322a), a.w(2), a.w(0x0241), a.w(0xc000), a.branch(0x6600, next);  // move.w 2(a2), d1; andi.w #$c000, d1; bne next
+            if (zero_to_11) {
+                a.w(0x4a40), a.branch(0x6600, set);  // tst.w d0; bne set
+                a.w(0x0052), a.w(11);                // ori.w #11, (a2)
+                a.bind(set);
+            }
+            a.w(0x006a), a.w(bank << 14), a.w(2);  // ori.w #bank, 2(a2)
+            a.bind(next);
+            a.w(0x508a);  // addq.l #8, a2
+            a.branch(0x6000, loop);
+            a.bind(done);
+        };
         const u32 hook = a.here();
         const int alone = a.label();
         a.if_others(alone);
         a.push_pair();
+        {
+            const int same = a.label(), cmp = a.label();
+            a.w(0x41f9), a.l(kPalette), a.w(0x43f9), a.l(kSeen);  // lea palettes, a0; lea seen, a1
+            a.w(0x7000 | (3 * kColours / 4 - 1));                 // moveq #23, d0
+            a.bind(cmp);
+            a.w(0xb388);              // cmpm.l (a0)+, (a1)+
+            a.branch(0x56c8, cmp);    // dbne d0
+            a.branch(0x6700, same);   // beq: as they were
+            copy(kPalette, kSeen, 3 * kColours / 4);
+            for (int k = 1; k < pairs; ++k) {
+                const u32 bank = kPalette + static_cast<u32>(k) * kBank;
+                const Map &cowboy = kCowboy[static_cast<size_t>(k)], &indian = kIndian[static_cast<size_t>(k)];
+                copy(kPalette, bank, 3 * kColours / 4);              // palettes 0-2
+                copy(kPalette, bank + 11 * kColours, kColours / 4);  // 0 as 11
+                for (const u32 n : {0u, 1u, 2u}) pen(kPalette + 2 * n, bank + 2 * n, cowboy);
+                for (u32 n = 10; n <= 14; ++n) pen(kPalette + kColours + 2 * n, bank + kColours + 2 * n, cowboy);
+                for (u32 n = 0; n <= 5; ++n) pen(kPalette + 2 * kColours + 2 * n, bank + 2 * kColours + 2 * n, indian);
+                for (const u32 n : {5u, 6u, 7u}) pen(kPalette + 2 * n, bank + 11 * kColours + 2 * n, indian);
+            }
+            a.bind(same);
+        }
         for (int k = 1; k < pairs; ++k) {
-            const int loop = a.label(), empty = a.label(), skip = a.label();
+            const int skip = a.label();
             a.if_live(k, skip);
             a.pick(k);
-            a.w(0x41f9), a.l(kPlayer1);  // lea $80820, a0
-            a.w(0x7e00 | ((kPlayersEnd - kPlayer1) / 0x60 - 1));  // moveq #35, d7
-            a.bind(loop);
-            a.w(0x4a10), a.branch(0x6700, empty);  // tst.b (a0)
-            a.jsr(s.draw_one);
-            a.bind(empty);
-            a.w(0x41e8), a.w(0x60);  // lea $60(a0), a0
-            a.branch(0x51cf, loop);  // dbra d7
+            for (int j = 0; j < 2; ++j) {
+                const int loop = a.label(), empty = a.label();
+                a.w(0x244e);  // movea.l a6, a2: its first sprite
+                a.w(0x41f9), a.l(j ? kPlayer2 : kPlayer1);              // lea player, a0
+                a.w(0x7e00 | ((kPlayer2 - kPlayer1) / 0x60 - 1));      // moveq #17, d7
+                a.bind(loop);
+                a.w(0x4a10), a.branch(0x6700, empty);  // tst.b (a0)
+                a.jsr(s.draw_one);
+                a.bind(empty);
+                a.w(0x41e8), a.w(0x60);  // lea $60(a0), a0
+                a.branch(0x51cf, loop);  // dbra d7
+                tag(static_cast<u32>(k), j ? 0b101u : 0b011u, j == 1);
+            }
             a.bind(skip);
         }
         a.pop_pair();
@@ -665,13 +748,13 @@ std::vector<u8> build(std::span<const u8> p, const Places &s, int pairs, u32 ori
         a.rts();
         for (const u32 w : s.waiting) call(w, hook);
     }
-    // The HUD: a block the size of 1UP's (its two letters and eight digits)
-    // for each player, all on top. With six, 1UP, 2UP and 3P on the text
-    // layer's top line (2UP where the hi score was, 3P where 2UP was), 4P,
-    // 5P and 6P on the line under it; with four, 1UP and 2UP where they
-    // were, 3P and 4P under them. The program's own TOP, 1UP and 2UP don't
+    // The HUD: a block the size of 1UP's (two letters and eight digits) for
+    // each player, all on top, 1P to 6P. With six, 1P, 2P and 3P on the
+    // text layer's top line (2P where the hi score was, 3P where 2UP was),
+    // 4P, 5P and 6P on the line under it; with four, 1P and 2P where 1UP
+    // and 2UP were, 3P and 4P under them. The program's own TOP, 1UP and 2UP don't
     // draw (each returns at once): the blocks have every player's letters
-    // and score.
+    // and score, in the player's colour.
     // In a continue, CONT and its count; waiting, START (a credit or free
     // play) or COIN, and the credits, by turns. Players 3 to 6 have their
     // lives and dynamite as well, on the line under the blocks, each as its
@@ -688,24 +771,24 @@ std::vector<u8> build(std::span<const u8> p, const Places &s, int pairs, u32 ori
             for (; *t; ++t) a.w(0x32fc), a.w(*t == ' ' ? 0u : static_cast<u32>(*t));  // move.w #c, (a1)+
         };
         constexpr u32 kStocks = kHudTop + 2 * 0x40;
+        // Each player's number in its colour, of the text layer's palettes:
+        // 1 blue (1UP's), 5 red, 4 green, 2 yellow (2UP's), 3 magenta, 6 cyan
+        // (the ball and the stick in their side's, 1 or 2, and 1UP's and
+        // 2UP's own letters not used: they have pens the others don't).
+        constexpr std::array<u32, 6> kTextColour = {0x1000, 0x5000, 0x4000, 0x2000, 0x3000, 0x6000};
         const int across = pairs == 3 ? 3 : 2;           // blocks on a line
         const u32 apart = pairs == 3 ? 22 : 44;           // 11 or 22 letters
         const u32 stocks_apart = pairs == 3 ? 16 : 44;    // 8 or 22 letters
         for (int n = 0; n < 2 * pairs; ++n) {
             const int k = n / 2, j = n % 2;
             const u32 obj = (j ? kPlayer2 : kPlayer1) + kWindowOffset + static_cast<u32>(k) * kPairWindowSize;
-            const u32 colour = j ? 0x2000 : 0x1000;
+            const u32 colour = kTextColour[static_cast<size_t>(n)], side = j ? 0x2000 : 0x1000;
             const u32 at = kHudTop + static_cast<u32>(n / across) * 0x40 + static_cast<u32>(n % across) * apart;
             const int out = a.label(), play = a.label(), start = a.label(), credits = a.label(), blank = a.label(),
                       next = a.label();
             a.w(0x43f9), a.l(at);  // lea block, a1
-            if (n < 2) {
-                a.w(0x32fc), a.w(colour | (n ? 4u : 2u));  // 1UP's (2UP's) letters
-                a.w(0x32fc), a.w(colour | (n ? 5u : 3u));
-            } else {
-                a.w(0x32fc), a.w(colour | static_cast<u32>('1' + n));
-                a.w(0x32fc), a.w(colour | 'P');
-            }
+            a.w(0x32fc), a.w(colour | static_cast<u32>('1' + n));  // 1P to 6P
+            a.w(0x32fc), a.w(colour | 'P');
             a.w(0x4a39), a.l(obj), a.branch(0x6700, out);                     // tst.b in
             a.w(0x0c39), a.w(0x28), a.l(obj + 0x30), a.branch(0x6600, play);  // cmpi.b #$28, move
             text(" CONT ");
@@ -741,13 +824,13 @@ std::vector<u8> build(std::span<const u8> p, const Places &s, int pairs, u32 ori
                 a.w(0x4a39), a.l(obj), a.branch(0x6700, none);                     // tst.b in
                 a.w(0x0c39), a.w(0x28), a.l(obj + 0x30), a.branch(0x6700, none);  // cmpi.b #$28, move
                 a.w(0x32fc), a.w(colour | static_cast<u32>('1' + n));            // its number
-                a.w(0x32fc), a.w(colour | 0x364);                                 // the ball
+                a.w(0x32fc), a.w(side | 0x364);                                   // the ball
                 a.w(0x7000), a.w(0x1039), a.l(obj + 0x4c);  // moveq #0, d0; move.b lives, d0
                 a.w(0x5300), a.w(0x6a02), a.w(0x7000);      // subq.b #1, d0; bpl.s; moveq #0, d0
                 a.w(0x0c00), a.w(9), a.w(0x6302), a.w(0x7009);  // cmpi.b #9, d0; bls.s; moveq #9, d0
                 a.w(0x0640), a.w(0x30), a.w(0x32c0);            // addi.w #'0', d0; move.w d0, (a1)+
                 text(" ");
-                a.w(0x32fc), a.w(colour | 0x361);              // the stick
+                a.w(0x32fc), a.w(side | 0x361);                // the stick
                 a.w(0x7000), a.w(0x1039), a.l(obj + 0x4d);     // moveq #0, d0; move.b dynamite, d0
                 a.w(0x0c40), a.w(99), a.w(0x6302), a.w(0x7063);  // cmpi.w #99, d0; bls.s; moveq #99, d0
                 a.w(0x80fc), a.w(10);                            // divu.w #10, d0

@@ -568,7 +568,7 @@ std::vector<SpriteInfo> Board::sprites() const {
         if (s.x >= 0x180) s.x -= 0x200;
         if (s.y >= 0x180) s.y -= 0x200;
         s.y -= Video::kFirstLine;
-        const u32 code = sprite_code(w[1], video_.sprite_tiles());
+        const u32 code = sprite_tile(w[1], video_.sprite_tiles());
         // Tiles run down each column, then across.
         for (int r = 0; r < s.h; ++r)
             for (int c = 0; c < s.w; ++c) s.tiles.push_back(code + static_cast<u32>(c * s.h + r));

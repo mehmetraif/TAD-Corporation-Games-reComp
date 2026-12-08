@@ -1886,6 +1886,11 @@ int main() {
         check(bloodbro::sprite_code(0x2100, 0x4000) == 0x2100 && bloodbro::sprite_code(0xc100, 0x4000) == 0x100 &&
                   bloodbro::sprite_code(0x2100, 0x2000) == 0x100,
               "a sprite's code: the word below the tiles, else its low 13 bits");
+        check(bloodbro::sprite_bank(0x6100, 0x4000) == 1 && bloodbro::sprite_tile(0x6100, 0x4000) == 0x2100 &&
+                  bloodbro::sprite_bank(0x8100, 0x4000) == 2 && bloodbro::sprite_tile(0x8100, 0x4000) == 0x100 &&
+                  bloodbro::sprite_bank(0xc100, 0x4000) == 0 && bloodbro::sprite_tile(0xc100, 0x4000) == 0x100 &&
+                  bloodbro::sprite_bank(0x6100, 0x2000) == 0 && bloodbro::sprite_tile(0x6100, 0x2000) == 0x100,
+              "native mode's palette banks: top bits 01 and 10, not 11, and none on the PCB");
     }
 
     std::printf("bloodbro: free space in native mode\n");

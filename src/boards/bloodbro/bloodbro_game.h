@@ -23,6 +23,16 @@ namespace tad::bloodbro {
 // the few of the program's frames with the top bits set).
 constexpr u32 kPcbSpriteTiles = 0x2000;
 inline u32 sprite_code(u16 word, u32 tiles) { return word < tiles ? word : word & 0x1fffu; }
+// In native mode a sprite list's tile word with its top two bits 01 or 10
+// takes its colours from sprite palette bank 1 or 2 (palette 256-767, which
+// the PCB doesn't show and the program doesn't write): the colours of
+// players 3 to 6 (bloodbro_six.cpp). 11 is the program's own (a few frames
+// have it), as on the PCB.
+inline u32 sprite_bank(u16 word, u32 tiles) {
+    const u32 top = word >> 14u;
+    return tiles > kPcbSpriteTiles && (top == 1 || top == 2) ? top : 0;
+}
+inline u32 sprite_tile(u16 word, u32 tiles) { return sprite_bank(word, tiles) ? word & 0x3fffu : sprite_code(word, tiles); }
 // The program's room in native mode: the PCB's ROM up to 80000, then from
 // 100000 (80000-fffff is the work RAM and the chips).
 constexpr u32 kPcbProgramEnd = 0x80000, kNativeProgram = 0x100000, kNativeProgramEnd = 0x200000;
