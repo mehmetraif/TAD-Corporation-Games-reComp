@@ -494,7 +494,7 @@ it: *Sequence* lists the steps, *Demos* the attract mode's demos.
   2. *Fades in*: the scene's picture, as its sound plays.
   3. *Play*: until the enemy gauge is empty.
   4. *Boss*, in a stage's last scene: the boss comes with its music and a
-     gauge of its own (one for each stage, another on *Very hard*).
+     gauge of its own (one for each stage, another at the top difficulty level).
   5. *Cheer*: what's left of the enemies goes, two sounds, and the players
      cheer (7 pictures, 24 frames each; 48 in 5-4). A boss beaten (but
      5-4's) has a sound of its own and a cheer of 32 frames a picture,
@@ -538,7 +538,10 @@ say (they are back when it ends). The game's four play 1-1, 2-3, 3-2 and
 2-4, one per round of the attract mode, at *Very hard*: the difficulty
 byte the game keeps (`8000c`) is 00 Easy, 14 Normal, 28 Hard and 3c Very
 hard, the offset of a row of the rank table (which the DIP switches set
-through the table at `4c92`).
+through the table at `4c92`). That byte is where a game begins: it goes
+up a step each time a timer runs out (to Hard's anywhere, to Very hard's
+from 2-2 on) and down a step at each death, so a long game gets to the
+top level on any setting.
 
 The list shows each demo's scene, difficulty, length and data. *Up* and
 *Down* change the order, *Delete* takes one out (the game's data stays in

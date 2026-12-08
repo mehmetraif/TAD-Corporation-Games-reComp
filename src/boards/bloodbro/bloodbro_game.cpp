@@ -1596,7 +1596,7 @@ constexpr std::array<u8, 6> kDemoMagic = {'T', 'A', 'D', 'D', 'M', 'O'};
 // recorded in the editor.
 constexpr u32 kPickCode = 0, kForceCode = 70, kDemoHead = 116;
 constexpr int kMaxDemos = 127;  // the pick counts them in $85aea's bits 0-6
-constexpr u8 kLevelStep = 0x14;  // $8000c: 0, 14, 28, 3c (Easy to Very hard)
+constexpr u8 kLevelStep = 0x14;  // $8000c: 0, 14, 28, 3c (where Easy to Very hard begin)
 
 struct FlowCode {
     u32 entry = 0, out = 0;           // the loop's first screen and the way out to the game
@@ -2131,7 +2131,7 @@ bool edit_attract(std::span<const u8> p, const Attract &flow, u32 free_from, Scr
 // in 5-4), then walk off along a path (17312) and set bit 6 as they're out
 // (173d4). A stage's last scene (x-4) brings its boss as the gauge empties
 // (15f62: its music by the stage, 173de: a gauge of its own, from a table
-// by the stage, another on Very hard); once that empties too, sound 18 and
+// by the stage, another at the top level); once that empties too, sound 18 and
 // the players cheer (state 38: 16eca, $20 frames a picture) and the scene
 // ends with no walk off (16fcc). Then it fades out (14686), and 5-4 goes
 // on to the ending (147b8). With no players left (147cc): sound 16, the
@@ -2368,8 +2368,9 @@ GameFlow game_flow(std::span<const u8> p, const std::vector<SceneInfo> &scenes) 
                        0, 0, {}, -1};
             s.values.push_back(flow_value("its gauge", {at(boss_gauge, static_cast<size_t>(stage))},
                                           "The boss gauge of stage " + std::to_string(stage + 1) + " (and of every scene that has its place)."));
-            s.values.push_back(flow_value("on Very hard", {at(boss_gauge_hard, static_cast<size_t>(stage))},
-                                          "... when the difficulty is Very hard."));
+            s.values.push_back(flow_value("at the top level", {at(boss_gauge_hard, static_cast<size_t>(stage))},
+                                          "... when the difficulty level is at its top (3c, where Very hard begins: a long "
+                                          "game gets there on any setting)."));
             s.values.push_back(sound_value("music", boss_music[m],
                                            m == 0   ? "Stages 1, 2 and 5's bosses (stages up to 2, and past 4)."
                                            : m == 1 ? "Stage 3's boss."
