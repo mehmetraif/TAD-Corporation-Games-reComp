@@ -2942,6 +2942,296 @@ bool set_debug_tools(std::span<const u8> p, const std::vector<bool> &want, u32 f
     return true;
 }
 
+// ---------------------------------------------------------------------------
+// The bonus can (type 38): after a scene's setup, 158ae puts one in, from a
+// record of the game's table (8 bytes a scene: type, attribute, colour, x,
+// y, depth, the first reward, the later one). Gunshots kick it up; every
+// seventh, 159ee gives a reward from the table at 15a1c, by the record's
+// first reward the first time and its later one after. The editor puts a
+// scene's other cans in a block of its own, which the call goes through.
+// ---------------------------------------------------------------------------
+namespace {
+
+// The placer: jsr slot (a free enemy slot in a1); bne.w out; the scene's
+// place (move.b $85c28, d0, or the scene block's jsr look); andi.w #$ff, d0;
+// lsl.w #3, d0; lea records, a0; lea (a0,d0.w), a0; then its body, from a0:
+// move.b (a0)+, 0(a1); move.b (a0)+, 6(a1)
+constexpr std::array<int, 40> kCanPlacer = {0x4e, 0xb9, -1,   -1,   -1,   -1,   0x66, 0x00, -1,   -1,
+                                            -1,   -1,   -1,   -1,   -1,   -1,   0x02, 0x40, 0x00, 0xff,
+                                            0xe7, 0x48, 0x41, 0xf9, -1,   -1,   -1,   -1,   0x41, 0xf0,
+                                            0x00, 0x00, 0x13, 0x58, 0x00, 0x00, 0x13, 0x58, 0x00, 0x06};
+constexpr u32 kCanRecords = 24, kCanBody = 32;
+// The reward's call (159ee): ... move.b 1(a1), d3 (the later one); lsl.w #2, d3;
+// lea table, a3; movea.l (a3,d3.w), a3; jsr (a3)
+constexpr std::array<int, 18> kCanRewards = {0x16, 0x29, 0x00, 0x01, 0xe5, 0x4b, 0x47, 0xf9, -1,
+                                             -1,   -1,   -1,   0x26, 0x73, 0x30, 0x00, 0x4e, 0x93};
+constexpr std::array<u8, 6> kCanMagic = {'T', 'A', 'D', 'C', 'A', 'N'};
+// The block: the magic, the count of lists (a word), its length (a long),
+// the code, a long a list (0: none), the lists: 8 bytes a can, 00 00 last.
+constexpr u32 kCanHead = 12, kCanCode = 68;
+constexpr int kMostCans = 8;
+
+struct CanPlaces {
+    u32 placer = 0, records = 0, body = 0, slot = 0;
+    u32 call = 0;        // the jsr to the placer (or to the block)
+    u32 rewards = 0;
+    u32 block = 0, block_end = 0;
+    int lists = 0;
+};
+
+CanPlaces can_places(std::span<const u8> p) {
+    CanPlaces c;
+    const auto m = find(p, kCanPlacer);
+    if (!m) return c;
+    c.placer = static_cast<u32>(*m);
+    c.slot = long_at(p, c.placer + 2);
+    c.records = long_at(p, c.placer + kCanRecords);
+    c.body = c.placer + kCanBody;
+    if (const auto r = find(p, kCanRewards)) c.rewards = long_at(p, *r + 8);
+    const auto b = std::search(p.begin(), p.end(), kCanMagic.begin(), kCanMagic.end());
+    if (b != p.end() && !((b - p.begin()) & 1)) {
+        const u32 at = static_cast<u32>(b - p.begin()), end = at + long_at(p, at + 8);
+        const int lists = word_at(p, at + 6);
+        if (end <= p.size() && at + kCanHead + kCanCode + 4u * static_cast<u32>(lists) <= end &&
+            long_at(p, at + kCanHead + 2) == c.placer) {
+            c.block = at;
+            c.block_end = end;
+            c.lists = lists;
+        }
+    }
+    const u32 to = c.block ? c.block + kCanHead : c.placer;
+    for (u32 a = 0; a + 6 <= p.size(); a += 2)
+        if (word_at(p, a) == 0x4eb9 && long_at(p, a + 2) == to && !(c.block && a >= c.block && a < c.block_end)) {
+            c.call = a;
+            break;
+        }
+    return c;
+}
+
+// A reward's routine: move.b #item, d0; moveq #0, d1 (or move.l #points,
+// d1); move.l #animation, d2; bra
+std::optional<BonusReward> can_reward(std::span<const u8> p, u32 at) {
+    if (word_at(p, at) != 0x103c) return std::nullopt;
+    BonusReward r;
+    r.item = p[at + 3];
+    u32 a = at + 4, points = 0;
+    if (word_at(p, a) == 0x7200) {
+        a += 2;
+    } else if (word_at(p, a) == 0x223c) {
+        points = long_at(p, a + 2);
+        a += 6;
+    } else {
+        return std::nullopt;
+    }
+    if (word_at(p, a) != 0x243c) return std::nullopt;
+    // The points as the score has them: a digit a nibble.
+    for (int s = 28; s >= 0; s -= 4) r.points = r.points * 10 + static_cast<int>((points >> s) & 15);
+    const u32 list = long_at(p, a + 2);
+    for (u32 l = list; l + 2 <= p.size() && r.frames.size() < 16; l += 2) {
+        const u16 w = word_at(p, l);
+        if (w == 0 || (w & 0x8000)) break;
+        r.frames.push_back(w);
+    }
+    return r;
+}
+
+// The program without the editor's block (the call back to the placer).
+std::vector<u8> without_cans(std::span<const u8> p, const CanPlaces &c) {
+    std::vector<u8> rom(p.begin(), p.end());
+    if (!c.block) return rom;
+    std::fill(rom.begin() + c.block, rom.begin() + c.block_end, u8{0xff});
+    if (c.call)
+        for (int i = 0; i < 4; ++i) rom[c.call + 2 + static_cast<u32>(i)] = static_cast<u8>(c.placer >> (24 - 8 * i));
+    return rom;
+}
+
+}  // namespace
+
+BonusCans bonus_cans(std::span<const u8> p) {
+    BonusCans out;
+    const CanPlaces c = can_places(p);
+    const std::optional<SceneTables> t = scene_tables(p);
+    if (!c.placer || !c.call || !c.rewards || !t) return out;
+    out.most = kMostCans;
+    for (u32 a = c.rewards; a + 4 <= p.size() && out.rewards.size() < 64; a += 4) {
+        const std::optional<BonusReward> r = can_reward(p, long_at(p, a));
+        if (!r) break;
+        out.rewards.push_back(*r);
+    }
+    // The can's animation: move.l #list, $14(a1) in the body.
+    for (u32 a = c.body; a + 8 <= p.size() && a < c.body + 0x80; a += 2)
+        if (word_at(p, a) == 0x237c && word_at(p, a + 6) == 0x0014) {
+            for (u32 l = long_at(p, a + 2); l + 2 <= p.size() && out.frames.size() < 16; l += 2) {
+                const u16 w = word_at(p, l);
+                if (w == 0 || (w & 0x8000)) break;
+                out.frames.push_back(w);
+            }
+            break;
+        }
+    // Each scene's: its record (by the scene its tables have it as), then
+    // the block's list.
+    int lists = 0;
+    for (const u8 l : t->look) lists = std::max(lists, l + 1);
+    out.own.assign(t->count, false);
+    std::vector<int> scene_of(static_cast<size_t>(lists), -1);
+    for (size_t i = 0; i < t->count; ++i)
+        if (scene_of[t->look[i]] < 0) {
+            scene_of[t->look[i]] = static_cast<int>(i);
+            out.own[i] = true;
+        }
+    const auto can = [&](int scene, u32 r) {
+        BonusCan k;
+        k.scene = scene;
+        k.attr = (p[r + 1] << 8) | p[r + 2];
+        k.x = p[r + 3];
+        k.y = p[r + 4];
+        k.depth = p[r + 5];
+        k.first = p[r + 6];
+        k.later = p[r + 7];
+        out.cans.push_back(k);
+    };
+    for (int l = 0; l < lists; ++l) {
+        const int scene = scene_of[static_cast<size_t>(l)];
+        if (scene < 0) continue;
+        const u32 r = c.records + 8 * static_cast<u32>(l);
+        if (r + 8 > p.size()) break;
+        if (p[r]) {
+            if (!out.type) out.type = p[r];
+            can(scene, r);
+        }
+        if (l < c.lists)
+            if (u32 a = long_at(p, c.block + kCanHead + kCanCode + 4 * static_cast<u32>(l)); a)
+                for (; a + 8 <= c.block_end && p[a]; a += 8) can(scene, a);
+    }
+    if (!out.type) out.type = 0x38;
+    out.found = !out.rewards.empty();
+    return out;
+}
+
+bool set_bonus_cans(std::span<const u8> p, const std::vector<BonusCan> &cans, u32 free_from, ScriptWrites &out,
+                    std::string &error) {
+    out = {};
+    const BonusCans now = bonus_cans(p);
+    const CanPlaces c = can_places(p);
+    const std::optional<SceneTables> t = scene_tables(p);
+    if (!now.found || !t) {
+        error = "The game's bonus cans weren't found.";
+        return false;
+    }
+    int lists = 0;
+    for (const u8 l : t->look) lists = std::max(lists, l + 1);
+    std::vector<std::vector<const BonusCan *>> by(static_cast<size_t>(lists));
+    for (const BonusCan &k : cans) {
+        if (k.scene < 0 || k.scene >= static_cast<int>(t->count)) {
+            error = "A can is in no scene.";
+            return false;
+        }
+        if (k.first < 0 || k.later < 0 || k.first >= static_cast<int>(now.rewards.size()) ||
+            k.later >= static_cast<int>(now.rewards.size())) {
+            error = "A can's reward isn't one of the game's.";
+            return false;
+        }
+        std::vector<const BonusCan *> &l = by[t->look[static_cast<size_t>(k.scene)]];
+        if (static_cast<int>(l.size()) >= kMostCans) {
+            error = "A scene can have " + std::to_string(kMostCans) + " cans at most.";
+            return false;
+        }
+        l.push_back(&k);
+    }
+    std::vector<u8> rom = without_cans(p, c);
+    const auto record = [&](std::vector<u8> &v, size_t at, const BonusCan &k) {
+        const u8 r[8] = {static_cast<u8>(now.type), static_cast<u8>(k.attr >> 8), static_cast<u8>(k.attr),
+                         static_cast<u8>(std::clamp(k.x, 0, 255)), static_cast<u8>(std::clamp(k.y, 0, 255)),
+                         static_cast<u8>(std::clamp(k.depth, 0, 255)), static_cast<u8>(k.first), static_cast<u8>(k.later)};
+        std::copy(r, r + 8, v.begin() + static_cast<std::ptrdiff_t>(at));
+    };
+    // A scene's first can goes in its record of the game's table if that
+    // has a can (or had this one: its type alone was taken out), the rest
+    // in the block. None: the record's type alone goes, the rest stays.
+    bool extra = false;
+    std::vector<size_t> skip(static_cast<size_t>(lists), 0);  // the cans of each list the record has
+    for (int l = 0; l < lists; ++l) {
+        const size_t r = c.records + 8 * static_cast<size_t>(l);
+        const std::vector<const BonusCan *> &list = by[static_cast<size_t>(l)];
+        if (list.empty()) {
+            rom[r] = 0;
+            continue;
+        }
+        std::vector<u8> mine(8);
+        record(mine, 0, *list.front());
+        if (rom[r] || std::equal(mine.begin() + 1, mine.end(), rom.begin() + static_cast<std::ptrdiff_t>(r) + 1)) {
+            std::copy(mine.begin(), mine.end(), rom.begin() + static_cast<std::ptrdiff_t>(r));
+            skip[static_cast<size_t>(l)] = 1;
+        }
+        extra |= list.size() > skip[static_cast<size_t>(l)];
+    }
+    if (extra) {
+        // The block's code (from kCanHead):
+        //   jsr placer; move.l a2, -(a7); move.b $85c28, d0 (or jsr look);
+        //   andi.w #$ff, d0; lsl.w #2, d0; cmpi.w #lists*4, d0; bcc.b done;
+        //   lea lists(pc), a2; movea.l (a2,d0.w), a2; move.l a2, d0; beq.b done
+        //   loop: tst.b (a2); beq.b done; jsr slot; bne.b done; movea.l a2, a0;
+        //   jsr body; lea 8(a2), a2; bra.b loop
+        //   done: movea.l (a7)+, a2; rts
+        std::vector<u8> b(kCanMagic.begin(), kCanMagic.end());
+        const auto w16 = [&](u32 v) {
+            b.push_back(static_cast<u8>(v >> 8));
+            b.push_back(static_cast<u8>(v));
+        };
+        const auto w32 = [&](u32 v) {
+            w16(v >> 16);
+            w16(v & 0xffff);
+        };
+        w16(static_cast<u32>(lists));
+        w32(0);  // the length, below
+        w16(0x4eb9), w32(c.placer);
+        w16(0x2f0a);
+        if (t->block) w16(0x4eb9), w32(t->block);  // the scene block's look
+        else w16(0x1039), w32(ram::kScene);
+        w16(0x0240), w16(0x00ff), w16(0xe548);
+        w16(0x0c40), w16(static_cast<u32>(lists) * 4), w16(0x6426);
+        w16(0x45fa), w16(kCanCode - 28);
+        w16(0x2472), w16(0x0000), w16(0x200a), w16(0x671a);
+        w16(0x4a12), w16(0x6716);
+        w16(0x4eb9), w32(c.slot), w16(0x660e);
+        w16(0x204a), w16(0x4eb9), w32(c.body);
+        w16(0x45ea), w16(0x0008), w16(0x60e6);
+        w16(0x245f), w16(0x4e75);
+        if (b.size() != kCanHead + kCanCode) {
+            error = "The bonus can block's code is the wrong size.";
+            return false;
+        }
+        const size_t table = b.size();
+        b.resize(b.size() + 4 * static_cast<size_t>(lists), 0);
+        std::vector<size_t> starts(static_cast<size_t>(lists), 0);
+        for (int l = 0; l < lists; ++l) {
+            const std::vector<const BonusCan *> &list = by[static_cast<size_t>(l)];
+            if (list.size() <= skip[static_cast<size_t>(l)]) continue;
+            starts[static_cast<size_t>(l)] = b.size();
+            for (size_t i = skip[static_cast<size_t>(l)]; i < list.size(); ++i) {
+                b.resize(b.size() + 8);
+                record(b, b.size() - 8, *list[i]);
+            }
+            w16(0);
+        }
+        const std::optional<u32> at = free_from ? free_place(rom, free_from, b.size()) : std::nullopt;
+        if (!at) {
+            error = "The program ROM has no room left for the cans.";
+            return false;
+        }
+        const auto put = [&](size_t o, u32 v) {
+            for (int i = 0; i < 4; ++i) b[o + static_cast<size_t>(i)] = static_cast<u8>(v >> (24 - 8 * i));
+        };
+        put(8, static_cast<u32>(b.size()));
+        for (int l = 0; l < lists; ++l)
+            if (const size_t s = starts[static_cast<size_t>(l)]) put(table + 4 * static_cast<size_t>(l), *at + static_cast<u32>(s));
+        std::copy(b.begin(), b.end(), rom.begin() + *at);
+        for (int i = 0; i < 4; ++i) rom[c.call + 2 + static_cast<u32>(i)] = static_cast<u8>((*at + kCanHead) >> (24 - 8 * i));
+    }
+    changes(p, rom, out);
+    return true;
+}
+
 bool add_scene(std::span<const u8> p, int scene, bool empty, u32 free_from, ScriptWrites &out, std::string &error) {
     out = {};
     const std::vector<SceneInfo> scenes = find_scenes(p);

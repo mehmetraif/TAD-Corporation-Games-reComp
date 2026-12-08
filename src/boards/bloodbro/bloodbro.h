@@ -138,6 +138,11 @@ public:
     bool set_debug_tools(const std::vector<bool> &on, u32 free_from, ScriptWrites &out, std::string &error) const override {
         return bloodbro::set_debug_tools(rom(), on, free_from, out, error);
     }
+    BonusCans bonus_cans() const override { return bloodbro::bonus_cans(rom()); }
+    bool set_bonus_cans(const std::vector<BonusCan> &cans, u32 free_from, ScriptWrites &out,
+                        std::string &error) const override {
+        return bloodbro::set_bonus_cans(rom(), cans, free_from, out, error);
+    }
     Fades fades() const override { return bloodbro::fades(rom()); }
     bool edit_fades(const Fades &fades, u32 free_from, ScriptWrites &out, std::string &error) const override {
         return bloodbro::edit_fades(rom(), fades, free_from, out, error);

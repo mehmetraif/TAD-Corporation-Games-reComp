@@ -1034,6 +1034,143 @@ int main() {
         }
     }
 
+    // The bonus cans: the placer the scene's setup calls (a free slot, the
+    // scene's record from its place), the rewards' table; more cans a scene
+    // through a block of the editor's, which calls the placer, then the
+    // body for each of the scene's others.
+    {
+        constexpr u32 kFree = 0x4000, kCall = 0x3400, kSlot = 0x3480, kPlacer = 0x3500, kGive = 0x3600,
+                      kTable = 0x3640, kGifts = 0x3680, kCans = 0x3700, kCanLook = 0x3740, kGiftLooks = 0x3750;
+        std::vector<u8> rom = program().bytes;
+        rom.resize(0x6000, 0xff);
+        const auto put = [&](u32 at, std::initializer_list<u16> ws) { put16(rom, at, ws); };
+        const auto word = [&](u32 a) { return static_cast<u16>(rom[a] << 8 | rom[a + 1]); };
+        const auto long_at = [&](u32 a) { return static_cast<u32>(word(a) << 16 | word(a + 2)); };
+        put(kCall, {0x4eb9, 0, kPlacer, 0x4e75});
+        // A slot: 32 bytes on from the last, in a1 (Z set).
+        put(kSlot, {0x4bed, 0x0020, 0x224d, 0x7c00, 0x4e75});
+        // jsr slot; bne.w out; the scene's place; its record; the body: the
+        // type, the attribute's two bytes, x, y, depth into the slot, the
+        // rewards' place after them, its animation; out: rts.
+        put(kPlacer, {0x4eb9, 0, kSlot, 0x6600, 0x003c, 0x1039, 0x0008, 0x5c28, 0x0240, 0x00ff, 0xe748, 0x41f9, 0, kCans,
+                      0x41f0, 0x0000, 0x1358, 0x0000, 0x1358, 0x0006, 0x1358, 0x0007, 0x1358, 0x0008, 0x1358, 0x0009,
+                      0x1358, 0x000a, 0x2348, 0x000c, 0x237c, 0, kCanLook, 0x0014, 0x4e75});
+        // The reward: move.b 1(a1), d3; lsl.w #2, d3; lea table, a3;
+        // movea.l (a3,d3.w), a3; jsr (a3). An item; 10000 points; 5000.
+        put(kGive, {0x1629, 0x0001, 0xe54b, 0x47f9, 0, kTable, 0x2673, 0x3000, 0x4e93, 0x4e75});
+        put(kGifts, {0x103c, 0x0001, 0x7200, 0x243c, 0, kGiftLooks, 0x4e75});
+        put(kGifts + 16, {0x103c, 0x0006, 0x223c, 0x0001, 0x0000, 0x243c, 0, kGiftLooks + 4, 0x4e75});
+        put(kGifts + 32, {0x103c, 0x0006, 0x223c, 0x0000, 0x5000, 0x243c, 0, kGiftLooks + 4, 0x4e75});
+        for (u32 k = 0; k < 3; ++k) put(kTable + 4 * k, {0, static_cast<u16>(kGifts + 16 * k)});
+        put(kTable + 12, {0, 0});
+        put(kCanLook, {0x0123, 0x0000});
+        put(kGiftLooks, {0x0100, 0x0000, 0x0101, 0x0102, 0x0000});
+        // 1-1's can and 2-1's; none in 1-2.
+        put8(rom, kCans, {0x38, 0x01, 0x02, 0x50, 0xa0, 0xa8, 0x01, 0x02});
+        put8(rom, kCans + 8, {0, 0, 0, 0, 0, 0, 0, 0});
+        put8(rom, kCans + 16, {0x38, 0x00, 0x05, 0x80, 0x90, 0x98, 0x00, 0x00});
+        const std::vector<u8> before = rom;
+        const auto apply = [&](const ScriptWrites &out) {
+            for (const ScriptWrites::Write &w : out.writes) std::copy(w.bytes.begin(), w.bytes.end(), rom.begin() + w.address);
+            return bloodbro::bonus_cans(rom);
+        };
+        BonusCans c = bloodbro::bonus_cans(rom);
+        check(c.found && c.type == 0x38 && c.most == 8 && c.frames == std::vector<u32>{0x123} && c.rewards.size() == 3 &&
+                  c.rewards[0].item == 1 && c.rewards[0].points == 0 && c.rewards[0].frames == std::vector<u32>{0x100} &&
+                  c.rewards[1].item == 6 && c.rewards[1].points == 10000 &&
+                  c.rewards[1].frames == std::vector<u32>{0x101, 0x102} && c.rewards[2].points == 5000,
+              "bonus cans: their type, look and the rewards (item or points, a digit a nibble)");
+        check(c.cans.size() == 2 && c.cans[0].scene == 0 && c.cans[0].attr == 0x0102 && c.cans[0].x == 0x50 &&
+                  c.cans[0].y == 0xa0 && c.cans[0].depth == 0xa8 && c.cans[0].first == 1 && c.cans[0].later == 2 &&
+                  c.cans[1].scene == 2 && c.cans[1].x == 0x80 && c.own == std::vector<bool>{true, true, true},
+              "1-1's can and 2-1's, from their records");
+        ScriptWrites out;
+        std::string error;
+        check(bloodbro::set_bonus_cans(rom, c.cans, kFree, out, error) && out.writes.empty(), "as they are: nothing written");
+        // Two more in 1-1, one in 1-2 (whose record has none: in the block).
+        std::vector<BonusCan> want = c.cans;
+        BonusCan k = c.cans[0];
+        k.x = 0x30;
+        k.first = 2;
+        want.insert(want.begin() + 1, k);
+        k.x = 0x70;
+        want.insert(want.begin() + 2, k);
+        k.scene = 1;
+        k.x = 0x40;
+        want.insert(want.begin() + 3, k);
+        check(bloodbro::set_bonus_cans(rom, want, kFree, out, error), "cans added");
+        c = apply(out);
+        const u32 block = long_at(kCall + 2) - 12;
+        check(c.cans.size() == 5 && c.cans[0].x == 0x50 && c.cans[1].x == 0x30 && c.cans[1].first == 2 && c.cans[2].x == 0x70 &&
+                  c.cans[3].scene == 1 && c.cans[3].x == 0x40 && c.cans[4].scene == 2,
+              "read back: each scene's, in order");
+        check(block >= kFree && std::equal(rom.begin() + block, rom.begin() + block + 6, "TADCAN") && word(block + 6) == 3 &&
+                  long_at(block + 14) == kPlacer && word(block + 20) == 0x1039 && rom[kCans + 8] == 0 &&
+                  rom[kCans] == 0x38 && long_at(block + 80) != 0 && long_at(block + 88) == 0,
+              "the call through a block in the free space: the placer first; 1-2's record still empty; 2-1 none of its own");
+        // The block, run: each scene's cans into slots, the record's first.
+        {
+            Memory mem;
+            std::copy(rom.begin(), rom.end(), mem.m.begin());
+            mem.words(0, {0x0000, 0xf000, 0x0000, 0x0100});
+            mem.words(0x100, {0x4bf9, 0x0000, 0x7fe0, 0x4eb9, 0, kCall, 0x4e72, 0x2700});
+            const auto run = [&](u8 scene) {
+                std::fill(mem.m.begin() + 0x8000, mem.m.begin() + 0x8100, u8{0});
+                mem.write8(0x5c28, scene);
+                m68k::Cpu cpu(mem);
+                cpu.reset();
+                for (int i = 0; i < 400 && !cpu.regs().stopped; ++i) cpu.step();
+                return cpu.regs().stopped;
+            };
+            const auto l = [&](u32 a) { return static_cast<u32>(mem.read16(a) << 16 | mem.read16(a + 2)); };
+            check(run(0) && mem.m[0x8000] == 0x38 && mem.m[0x8008] == 0x50 && l(0x800c) == kCans + 6 &&
+                      l(0x8014) == kCanLook && mem.m[0x8020] == 0x38 && mem.m[0x8028] == 0x30 && mem.m[0x8040] == 0x38 &&
+                      mem.m[0x8048] == 0x70 && mem.m[0x8007] == 0x02 && mem.m[0x8060] == 0,
+                  "1-1: its record's can, then the block's two, each with its rewards");
+            check(run(1) && mem.m[0x8000] == 0 && mem.m[0x8020] == 0x38 && mem.m[0x8028] == 0x40 && mem.m[0x8040] == 0,
+                  "1-2: its empty record's slot, then its can");
+            check(run(2) && mem.m[0x8000] == 0x38 && mem.m[0x8008] == 0x80 && mem.m[0x8020] == 0, "2-1: its own alone");
+        }
+        {
+            std::vector<BonusCan> many(9, want[0]);
+            check(!bloodbro::set_bonus_cans(rom, many, kFree, out, error), "9 in a scene: refused");
+            many = want;
+            many[0].later = 3;
+            check(!bloodbro::set_bonus_cans(rom, many, kFree, out, error), "a reward not the game's: refused");
+            many = want;
+            many[0].scene = 3;
+            check(!bloodbro::set_bonus_cans(rom, many, kFree, out, error), "no such scene: refused");
+        }
+        // A scene added after 1-1: its copy has 1-1's cans (it reads the
+        // place through the scene block); written again, the block's code
+        // does too.
+        check(bloodbro::add_scene(rom, 0, false, kFree, out, error), "a scene added");
+        c = apply(out);
+        check(c.cans.size() == 5 && c.own == std::vector<bool>{true, false, true, true} && c.cans[3].scene == 2 &&
+                  c.cans[4].scene == 3,
+              "the copy shares 1-1's: the others' scenes on by one");
+        check(bloodbro::set_bonus_cans(rom, c.cans, kFree, out, error), "written again");
+        c = apply(out);
+        const u32 again = long_at(kCall + 2) - 12;
+        check(c.cans.size() == 5 && word(again + 20) == 0x4eb9 && word(kPlacer + 10) == 0x4eb9 &&
+                  long_at(again + 22) == long_at(kPlacer + 12),
+              "the block's code reads the place as the placer does, through the scene block");
+        // Taken out again: the program as it was, but for the new scene.
+        rom = before;
+        check(bloodbro::set_bonus_cans(rom, want, kFree, out, error), "cans added again");
+        apply(out);
+        want = bloodbro::bonus_cans(before).cans;
+        check(bloodbro::set_bonus_cans(rom, want, kFree, out, error), "the game's alone");
+        apply(out);
+        check(rom == before, "the program as it was");
+        want.erase(want.begin());
+        check(bloodbro::set_bonus_cans(rom, want, kFree, out, error), "1-1's taken out");
+        c = apply(out);
+        check(c.cans.size() == 1 && c.cans[0].scene == 2 && rom[kCans] == 0 && rom[kCans + 3] == 0x50 &&
+                  long_at(kCall + 2) == kPlacer,
+              "its record's type alone 0: none");
+    }
+
     // The attract mode: its loop of screens, the demo's pick, setup,
     // playback and the recorder left in the program, put together here.
     {

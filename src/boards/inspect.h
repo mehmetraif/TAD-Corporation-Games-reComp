@@ -565,6 +565,32 @@ struct DebugTool {
     bool on = false;     // the patch is in
 };
 
+// What a scene puts in as it begins to be shot about for rewards
+// (Inspect::bonus_cans(); Blood Bros.: the can, type 38). A gunshot kicks
+// it up; every few of them it gives a reward: its `first` the first time,
+// its `later` from then on.
+struct BonusReward {
+    int item = 0;              // the falling thing's type it gives
+    int points = 0;            // what that is worth (0: an item to pick up)
+    std::vector<u32> frames;   // its animation's pictures
+};
+struct BonusCan {
+    int scene = 0;          // in scenes()
+    int x = 0, y = 0;       // where it is put (the slot's x and y, 0-255)
+    int depth = 0;          // its draw order: the higher, the nearer
+    int attr = 0;           // the sprite attribute word (frame_sprites())
+    int first = 0, later = 0;  // in BonusCans::rewards
+};
+struct BonusCans {
+    bool found = false;
+    int type = 0;                 // its slot's type
+    int most = 0;                 // cans a scene can have
+    std::vector<u32> frames;      // its animation's pictures
+    std::vector<BonusReward> rewards;
+    std::vector<BonusCan> cans;   // by scene
+    std::vector<bool> own;        // by scene in scenes(): it has cans of its own (an added scene has its source's)
+};
+
 // The sound board on its own, from its reset: it plays what it is asked for
 // as the game asks for it.
 class SoundTest {
@@ -804,6 +830,16 @@ public:
     virtual bool set_debug_tools(const std::vector<bool> &on, u32 free_from, ScriptWrites &out, std::string &error) const {
         (void)on, (void)free_from, (void)out;
         error = "This game's debug tools aren't known.";
+        return false;
+    }
+    // The scenes' bonus cans; and the writes that give them `cans` (the
+    // first of a scene in the game's own table, the others in a block in
+    // free space, from `free_from`).
+    virtual BonusCans bonus_cans() const { return {}; }
+    virtual bool set_bonus_cans(const std::vector<BonusCan> &cans, u32 free_from, ScriptWrites &out,
+                                std::string &error) const {
+        (void)cans, (void)free_from, (void)out;
+        error = "This game's bonus cans aren't known.";
         return false;
     }
 };

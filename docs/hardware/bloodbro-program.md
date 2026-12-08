@@ -240,6 +240,13 @@ reward after that:
 
 The records use only 0, 1, 3, 8 and 9. Types 24-29 also throw cans (019914).
 
+0158ae is called from one place, 005920, right after the scene's setup. It
+takes a free enemy slot (01a0cc, from 081fc0 down), then the record by the
+scene's place (085c28); its body from 0158ce copies the record in and points
+the slot at its rewards. The editor's Database puts more cans in a scene
+through a block of its own that this call goes to (see
+[the editor's page](../editor.md#bonus-cans)).
+
 ### Bosses
 
 - Gauge: 0173de, from the table at 01743c by the stage (017442 at the top

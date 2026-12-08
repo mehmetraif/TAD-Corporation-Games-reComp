@@ -390,6 +390,8 @@ private:
     void database_table(CatalogEntry::Kind kind, const std::vector<const CatalogEntry *> &entries,
                         const std::function<bool(int)> &in_level);
     void database_objects(const std::vector<const CatalogObject *> &objects);
+    void database_cans(const std::function<bool(int)> &in_level);
+    void can_look(u32 frame, int attr, int scene, float box);
     void database_look(const CatalogEntry &e);
     bool scene_frames(int scene, int *from, int *to) const;
     // Traces a scene's frames on a thread of its own, on a copy of the game
@@ -784,6 +786,17 @@ private:
     std::vector<CatalogObject> db_objects_;  // every scene's, read from the program as edited
     u64 db_objects_revision_ = ~0ull;
     std::map<size_t, DbObjectLook> db_object_looks_;  // by db_objects_ index
+    // The scenes' bonus cans, read again after each edit, and their looks
+    // (the can's first picture, in its scene's colours).
+    BonusCans db_cans_;
+    u64 db_cans_revision_ = ~0ull;
+    struct DbCanLook {
+        u64 revision = ~0ull;
+        bool grey = false;
+        int w = 0, h = 0;
+        Texture tex;
+    };
+    std::map<std::tuple<u32, int, int>, DbCanLook> db_can_looks_;  // by (frame, attr, scene)
     Texture map_tex_;
     std::vector<u32> map_px_;
 
@@ -5434,6 +5447,7 @@ void App::database_window() {
         for (const CatalogObject &o : db_objects_)
             if (in_level(o.scene)) objects.push_back(&o);
         if (!objects.empty()) database_objects(objects);
+        database_cans(in_level);
         ImGui::PopID();
     }
     ImGui::EndChild();
@@ -5594,6 +5608,198 @@ void App::database_look(const CatalogEntry &e) {
     add_pixels(dl, l.tex.id(), o, end);
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("%zu frames of animation, %d frames round", e.animation.size(), total);
+}
+
+// A picture of the can: `frame` with `attr`, in `scene`'s colours.
+void App::can_look(u32 frame, int attr, int scene, float box) {
+    DbCanLook &l = db_can_looks_[{frame, attr, scene}];
+    if (l.revision != doc_.revision() || l.grey != grey_) {
+        l.revision = doc_.revision();
+        l.grey = grey_;
+        std::vector<u32> palette = doc_.inspect().scene_palette(scene);
+        if (palette.empty()) palette = doc_.inspect().palette();
+        const SpritesPicture p =
+            sprites_picture(doc_, doc_.inspect().frame_sprites(frame, static_cast<u32>(attr)), palette_pens(palette));
+        l.w = p.picture.w;
+        l.h = p.picture.h;
+        if (l.w > 0 && l.h > 0) l.tex.update(renderer_, l.w, l.h, p.picture.px.data());
+    }
+    box *= scale_;
+    if (l.w <= 0 || l.h <= 0) {
+        ImGui::Dummy(ImVec2(box, box));
+        return;
+    }
+    const float zoom = std::min({2.0f * scale_, box / static_cast<float>(l.w), box / static_cast<float>(l.h)});
+    const ImVec2 o = ImGui::GetCursorScreenPos();
+    const ImVec2 end(o.x + l.w * zoom, o.y + l.h * zoom);
+    ImGui::Dummy(ImVec2(std::max(l.w * zoom, box), l.h * zoom));
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(o, end, im_colour(kBackdrop));
+    add_pixels(dl, l.tex.id(), o, end);
+}
+
+// The level's bonus cans, to move, give other rewards, add and take out.
+void App::database_cans(const std::function<bool(int)> &in_level) {
+    Inspect &in = doc_.inspect();
+    if (db_cans_revision_ != doc_.revision()) {
+        db_cans_revision_ = doc_.revision();
+        db_cans_ = in.bonus_cans();
+    }
+    const BonusCans &c = db_cans_;
+    const std::vector<SceneInfo> &scenes = in.scenes();
+    if (!c.found || c.own.size() != scenes.size()) return;
+    std::vector<int> own;  // the level's scenes with cans of their own
+    for (int sc = 0; sc < static_cast<int>(scenes.size()); ++sc)
+        if (c.own[static_cast<size_t>(sc)] && in_level(sc)) own.push_back(sc);
+    if (own.empty()) return;
+    std::vector<size_t> mine;
+    for (size_t i = 0; i < c.cans.size(); ++i)
+        if (in_level(c.cans[i].scene)) mine.push_back(i);
+    const auto count = [&](const std::vector<BonusCan> &cans, int scene) {
+        return static_cast<int>(std::count_if(cans.begin(), cans.end(), [&](const BonusCan &k) { return k.scene == scene; }));
+    };
+    const std::string title = "Bonus cans (" + std::to_string(mine.size()) + ")";
+    ImGui::SeparatorText(title.c_str());
+    ImGui::SetItemTooltip("What each scene puts in as it begins for gunshots to kick about (type %02x). Every seventh "
+                          "kick gives its first reward, then its later one each time after. A scene can have %d: the "
+                          "first in the game's own table, the others in a block of the editor's in free space.",
+                          c.type, c.most);
+    const auto reward_name = [&](int r) -> std::string {
+        if (r < 0 || r >= static_cast<int>(c.rewards.size())) return "?";
+        const BonusReward &w = c.rewards[static_cast<size_t>(r)];
+        char b[48];
+        if (w.points) std::snprintf(b, sizeof b, "%d points", w.points);
+        else std::snprintf(b, sizeof b, "item %02x", w.item);
+        return b;
+    };
+    std::vector<BonusCan> want = c.cans;
+    std::string done;
+    const ImGuiTableFlags flags = ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingFixedFit;
+    if (!mine.empty() && ImGui::BeginTable("cans", 9, flags)) {
+        ImGui::TableSetupColumn("#");
+        ImGui::TableSetupColumn("Look");
+        ImGui::TableSetupColumn("Scene");
+        ImGui::TableSetupColumn("X");
+        ImGui::TableSetupColumn("Y");
+        ImGui::TableSetupColumn("Depth");
+        ImGui::TableSetupColumn("First reward");
+        ImGui::TableSetupColumn("Later reward");
+        ImGui::TableSetupColumn("");
+        ImGui::TableHeadersRow();
+        size_t gone = SIZE_MAX;
+        for (size_t row = 0; row < mine.size(); ++row) {
+            const size_t i = mine[row];
+            BonusCan &k = want[i];
+            ImGui::PushID(static_cast<int>(i));
+            ImGui::TableNextRow();
+            index_cell(row);
+            ImGui::TableNextColumn();
+            if (!c.frames.empty()) can_look(c.frames.front(), k.attr, k.scene, 40);
+            ImGui::TableNextColumn();
+            ImGui::SetNextItemWidth(60 * scale_);
+            if (ImGui::BeginCombo("##scene", scenes[static_cast<size_t>(k.scene)].name.c_str())) {
+                for (const int sc : own) {
+                    const bool full = sc != k.scene && count(want, sc) >= c.most;
+                    if (ImGui::Selectable(scenes[static_cast<size_t>(sc)].name.c_str(), sc == k.scene,
+                                          full ? ImGuiSelectableFlags_Disabled : 0) &&
+                        sc != k.scene) {
+                        k.scene = sc;
+                        done = "A can moved to scene " + scenes[static_cast<size_t>(sc)].name + ".";
+                    }
+                }
+                ImGui::EndCombo();
+            }
+            const auto number = [&](const char *id, int &v, const char *about, const char *what) {
+                ImGui::TableNextColumn();
+                ImGui::SetNextItemWidth(90 * scale_);
+                int n = v;
+                if (ImGui::InputInt(id, &n, 1, 16)) {
+                    n = std::clamp(n, 0, 255);
+                    if (n != v) {
+                        v = n;
+                        done = std::string("A can's ") + what + " changed.";
+                    }
+                }
+                ImGui::SetItemTooltip("%s", about);
+            };
+            number("##x", k.x, "Its x as it comes in: 0-255 across the screen.", "x");
+            number("##y", k.y, "Its y as it comes in, on the ground: the higher, the lower down the screen.", "y");
+            number("##depth", k.depth, "Its draw order among the sprites: the higher, the nearer. The game's own cans have "
+                                       "it about their y.", "depth");
+            for (int which = 0; which < 2; ++which) {
+                ImGui::TableNextColumn();
+                int &r = which ? k.later : k.first;
+                if (r >= 0 && r < static_cast<int>(c.rewards.size()) && !c.rewards[static_cast<size_t>(r)].frames.empty()) {
+                    can_look(c.rewards[static_cast<size_t>(r)].frames.front(), 0, k.scene, 28);
+                    ImGui::SameLine();
+                }
+                ImGui::SetNextItemWidth(110 * scale_);
+                if (ImGui::BeginCombo(which ? "##later" : "##first", reward_name(r).c_str())) {
+                    for (int o = 0; o < static_cast<int>(c.rewards.size()); ++o) {
+                        ImGui::PushID(o);
+                        if (!c.rewards[static_cast<size_t>(o)].frames.empty()) {
+                            can_look(c.rewards[static_cast<size_t>(o)].frames.front(), 0, k.scene, 28);
+                            ImGui::SameLine();
+                        }
+                        if (ImGui::Selectable(reward_name(o).c_str(), o == r) && o != r) {
+                            r = o;
+                            done = which ? "A can's later reward changed." : "A can's first reward changed.";
+                        }
+                        ImGui::PopID();
+                    }
+                    ImGui::EndCombo();
+                }
+                ImGui::SetItemTooltip(which ? "What it gives every seventh kick after the first reward."
+                                            : "What it gives the first time it has been kicked seven times.");
+            }
+            ImGui::TableNextColumn();
+            if (ImGui::SmallButton("Take out")) gone = i;
+            ImGui::PopID();
+        }
+        ImGui::EndTable();
+        if (gone != SIZE_MAX) {
+            want.erase(want.begin() + static_cast<std::ptrdiff_t>(gone));
+            done = "A can taken out.";
+        }
+    }
+    // A new can: like the level's last, in its scene if it has room, else in
+    // the first of the level's scenes that has.
+    int to = mine.empty() ? own.front() : c.cans[mine.back()].scene;
+    if (count(want, to) >= c.most)
+        for (const int sc : own)
+            if (count(want, sc) < c.most) {
+                to = sc;
+                break;
+            }
+    ImGui::BeginDisabled(count(want, to) >= c.most);
+    if (ImGui::Button("Add a can")) {
+        BonusCan k = mine.empty() ? (c.cans.empty() ? BonusCan{} : c.cans.front()) : c.cans[mine.back()];
+        k.scene = to;
+        k.x = k.x < 128 ? k.x + 32 : k.x - 32;
+        // After the scene's last can, so a scene's cans stay together.
+        size_t at = 0;
+        for (size_t i = 0; i < want.size(); ++i)
+            if (want[i].scene <= to) at = i + 1;
+        want.insert(want.begin() + static_cast<std::ptrdiff_t>(at), k);
+        done = "A can added to scene " + scenes[static_cast<size_t>(to)].name + ".";
+    }
+    ImGui::EndDisabled();
+    ImGui::SetItemTooltip("A can like the level's last one, a little aside, in scene %s; then pick its scene, place and "
+                          "rewards. A scene can have %d.",
+                          scenes[static_cast<size_t>(to)].name.c_str(), c.most);
+    if (!done.empty()) {
+        ScriptWrites out;
+        std::string error;
+        if (!in.set_bonus_cans(want, free_from(), out, error)) {
+            message(error);
+        } else {
+            doc_.begin_edit();
+            for (const ScriptWrites::Write &w : out.writes) doc_.write_bytes("maincpu", w.address, w.bytes);
+            doc_.end_edit();
+            if (doc_.take_bytes_changed()) rom_changed(0);
+            message(done);
+        }
+    }
 }
 
 // Each object of a scene as the game's code has it, whole, in its scene's

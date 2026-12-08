@@ -475,6 +475,37 @@ the game: a thing the scan never met isn't there, and a scan that played
 differently may count differently. A scene cleared quickly can leave out
 what comes late in it.
 
+### Bonus cans
+
+Last in each level, *Bonus cans* lists the cans its scenes put in as they
+begin (type 38), read from the program, and lets you edit them. Gunshots
+kick a can about (dynamite does nothing to it); every seventh kick it
+gives its *First reward*, the first time, and its *Later reward* each
+time after. A reward is an item that falls, or a points tag; each shows
+its picture, in the list too. The game's table has one can a scene (1-3
+and 2-3 have none); here a scene can have up to 8:
+
+| Column | |
+|--------|--|
+| *Look* | the can, in its scene's colours |
+| *Scene* | the scene it's in: any of the level's (a scene added as a copy has its source's cans, so only the source is listed) |
+| *X*, *Y* | where it comes in: x across the screen (0-255), y down it, on the ground |
+| *Depth* | its place among the sprites: the higher, the nearer. The game's own have it about their y |
+| *First reward*, *Later reward* | any of the game's 12: an item (1-5), or 1000 to 70000 points |
+| *Take out* | the can goes |
+
+*Add a can* puts one like the level's last a little to the side, in its
+scene, or in the next scene that has room. Each change is written at
+once, as one edit to undo.
+
+A scene's first can stays in the game's table (where its record has
+none, the record's type alone is set to 00 and the rest kept), the
+others go in a block of the editor's in the free space ("TADCAN"): the
+scene's setup calls it in place of the game's placer, it calls the
+placer, then puts in the scene's others, each in a free enemy slot, as
+the placer does. With the game's cans as they were, the block goes and
+the call is the game's again.
+
 ## The game's flow
 
 Blood Bros. shows its attract mode until a coin goes in: a loop of
