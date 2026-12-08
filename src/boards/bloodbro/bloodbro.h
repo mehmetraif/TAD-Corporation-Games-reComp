@@ -142,6 +142,11 @@ public:
         return bloodbro::set_debug_tools(rom(), on, free_from, out, error);
     }
     BonusCans bonus_cans() const override { return bloodbro::bonus_cans(rom()); }
+    PlayerLooks player_looks(std::span<const u8> dump) const override { return bloodbro::player_looks(rom(), dump); }
+    bool set_player_looks(std::span<const u8> dump, const std::vector<PlayerLook> &looks, ScriptWrites &out,
+                          std::string &error) const override {
+        return bloodbro::set_player_looks(rom(), dump, looks, out, error);
+    }
     bool set_bonus_cans(const std::vector<BonusCan> &cans, u32 free_from, ScriptWrites &out,
                         std::string &error) const override {
         return bloodbro::set_bonus_cans(rom(), cans, free_from, out, error);

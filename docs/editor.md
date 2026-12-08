@@ -79,6 +79,7 @@ games' own graphics. `scripts/editor-screenshots.sh` takes them again.
 | Database | Blood Bros. only: what each level brings, found by playing it, with each thing moving as it does in the game. See below. |
 | Flow | Blood Bros. only: what the game runs through, the attract mode, a game scene by scene and its end, with their fades and numbers; and the attract mode's demos, recording new ones (Windows menu). See below. |
 | High scores | Blood Bros. only: the high score table the game begins with (Windows menu). See below. |
+| Players | Blood Bros. only: which character each player plays, and in which colour (Windows menu). See below. |
 | Fades | Blood Bros. only: the game's fades of the palette, in and out (Windows menu). See below. |
 | Debug | Blood Bros. only: the debug tools the game's code keeps but never runs, patched in or out (Windows menu). See below. |
 | Sounds | Blood Bros. only: every sound the sound program has, which of them the game asks for, and the OKI's samples; each plays and goes out as a WAV. See below. |
@@ -687,6 +688,23 @@ it in their place until the power goes off. Change a name (A-Z, 0-9, `.`,
 also the HI score at the top before the first game, and it changes with
 it. The game needs them best first: *Sort* puts them in order. *As the
 game has it* puts the table back.
+
+## Players
+
+The **Players** window (Windows menu) has how each player of Blood Bros.
+looks. Each plays a character's animations (standing, walking, firing,
+dodging, falling, cheering, walking off), in a sprite colour; the game
+gives each its own, player 1 in colour 1 and player 2 in colour 2. Pick
+either character for either player (both can play the same one) and any
+of the 16 colours; the picture shows its first frame as it would look.
+*As the game has it* puts both back.
+
+This is **PCB-compatible**: each player's code is a copy of its own that
+names its own animation lists, and the two sets of lists hold the same
+animations in the same order, so a player plays the other's character
+with its pointers moved to the other's lists, in place; the colour is an
+operand of its setup. The patch and *Export ROM files* carry it. The
+crosshairs, the shots and the ending's pictures stay each player's own.
 
 ## Debug tools
 

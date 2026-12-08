@@ -271,7 +271,10 @@ through a block of its own that this call goes to (see
 | 016dea | state 34: the cheer at a scene's end |
 | 016eca, 016f2a | state 38: after an x-4 boss (player 1, player 2) |
 | 017312, 017370 | the walk off after a scene, along the paths at 017448 (player 1) and 017498 (player 2) |
-| 016052 | puts player 1 in |
+| 016052 | puts player 1 in: its colour 1 (operand at 016066), its first frame from 001d62 (operand at 016070) |
+| 0160cc | puts player 2 in: its colour 2 (operand at 0160e2), its first frame from 001ec6 (operand at 0160ea) |
+| 001c68-001dcf, 001dd0-001f31 | the animation lists of player 1's character and player 2's: the same animations in the same order (the n-th list of one is the n-th of the other, 0x168 on, 0x164 from the walk lists at 001d44 and 001ea8) |
+| 016052-017e20 | each player's code (a copy each) and the walk-off records name its own lists, 19 each; the scene setup copies the first frames too (operands at 0057f6 and 005896) |
 
 ## Rank and difficulty
 

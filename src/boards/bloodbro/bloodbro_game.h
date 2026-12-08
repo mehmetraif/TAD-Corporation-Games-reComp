@@ -91,6 +91,11 @@ std::vector<CatalogExtra> catalog_extras(std::span<const u8> program, const std:
 BonusCans bonus_cans(std::span<const u8> program);
 bool set_bonus_cans(std::span<const u8> program, const std::vector<BonusCan> &cans, u32 free_from, ScriptWrites &out,
                     std::string &error);
+// Inspect::player_looks() and set_player_looks() on `program` (the places
+// found in `dump`).
+PlayerLooks player_looks(std::span<const u8> program, std::span<const u8> dump);
+bool set_player_looks(std::span<const u8> program, std::span<const u8> dump, const std::vector<PlayerLook> &looks,
+                      ScriptWrites &out, std::string &error);
 // Inspect::fades() and edit_fades() on `program`.
 Fades fades(std::span<const u8> program);
 bool edit_fades(std::span<const u8> program, const Fades &fades, u32 free_from, ScriptWrites &out, std::string &error);

@@ -1200,6 +1200,49 @@ int main() {
         check(!named("Keg"), "no 5-4 boss: no keg");
     }
 
+    // The players' looks: each player's setup (its colour, its first frame
+    // from its walk lists), its code's pointers at its animation lists, and
+    // a copy of the first frame elsewhere. Player 1 plays player 2's
+    // character in colour 3, then the game's again.
+    {
+        std::vector<u8> rom = program().bytes;
+        rom.resize(0x40000, 0);
+        put16(rom, 0x30000, {0x41f9, 0x0008, 0x0820, 0x08e8, 0x0000, 0x0000, 0x317c, 0x0001, 0x0006,  // P1's setup
+                             0x6100, 0x0100, 0x3179, 0x0000, 0x1d62, 0x0008, 0x4e75});
+        put16(rom, 0x30040, {0x41f9, 0x0008, 0x0ee0, 0x08e8, 0x0001, 0x0000, 0x317c, 0x0002, 0x0006,  // P2's
+                             0x6100, 0x00c0, 0x3179, 0x0000, 0x1ec6, 0x0008, 0x4e75});
+        put16(rom, 0x30100, {0x217c, 0x0000, 0x1cf0, 0x0014, 0x47f9, 0x0000, 0x1d44, 0x4e75});  // P1's code
+        put16(rom, 0x30200, {0x217c, 0x0000, 0x1e58, 0x0014, 0x47f9, 0x0000, 0x1ea8, 0x4e75});  // P2's
+        put16(rom, 0x2f000, {0x33f9, 0x0000, 0x1d62, 0x0008, 0x2000});                          // a copy
+        put16(rom, 0x1d62, {0x0004});
+        put16(rom, 0x1ec6, {0x0040});
+        const std::vector<u8> dump = rom;
+        const auto long_at = [&](const std::vector<u8> &r, u32 a) {
+            return static_cast<u32>(r[a] << 24 | r[a + 1] << 16 | r[a + 2] << 8 | r[a + 3]);
+        };
+        const PlayerLooks l = bloodbro::player_looks(rom, {});
+        check(l.found && l.players.size() == 2 && l.players[0].character == 0 && l.players[0].colour == 1 &&
+                  l.players[1].character == 1 && l.players[1].colour == 2 && l.frames == std::vector<u32>{4, 0x40},
+              "the players' looks: their own characters, colours 1 and 2");
+        ScriptWrites out;
+        std::string error;
+        check(bloodbro::set_player_looks(rom, dump, {{1, 3}, {1, 2}}, out, error), "player 1 as player 2's character");
+        for (const ScriptWrites::Write &w : out.writes) std::copy(w.bytes.begin(), w.bytes.end(), rom.begin() + w.address);
+        check(long_at(rom, 0x30018) == 0x1ec6 && long_at(rom, 0x30102) == 0x1e58 && long_at(rom, 0x3010a) == 0x1ea8 &&
+                  long_at(rom, 0x2f002) == 0x1ec6 && rom[0x3000f] == 3 && long_at(rom, 0x30202) == 0x1e58 &&
+                  rom[0x3004f] == 2,
+              "player 1's pointers at player 2's lists, its colour 3; player 2's as they were");
+        const PlayerLooks m = bloodbro::player_looks(rom, dump);
+        check(m.found && m.players[0].character == 1 && m.players[0].colour == 3 && m.players[1].character == 1 &&
+                  m.game[0].character == 0 && m.game[0].colour == 1,
+              "read again: player 1 plays player 2's character; the game's looks kept");
+        check(bloodbro::set_player_looks(rom, dump, m.game, out, error), "the game's looks again");
+        for (const ScriptWrites::Write &w : out.writes) std::copy(w.bytes.begin(), w.bytes.end(), rom.begin() + w.address);
+        check(rom == dump, "the program as dumped again");
+        put16(rom, 0x30102, {0x0000, 0x1e58});
+        check(bloodbro::player_looks(rom, dump).players[0].character == -1, "one pointer moved by hand: mixed");
+    }
+
     // The attract mode: its loop of screens, the demo's pick, setup,
     // playback and the recorder left in the program, put together here.
     {

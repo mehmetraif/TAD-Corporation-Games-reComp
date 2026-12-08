@@ -366,6 +366,7 @@ private:
     const std::vector<SoundInfo> &sound_list();
     // The High scores window: the table the game begins with.
     void high_scores_window();
+    void players_window();
     // The Debug window: the game's dead debug tools, patched in or out.
     void debug_window();
     // Holds the timeline's lanes `names` from this frame on, `frames` long,
@@ -410,7 +411,8 @@ private:
     u32 look_step_ = 0;         // the step whose enemy open_spawn_sprites() opened: look_ its sprites
     std::vector<SpriteInfo> look_;
     void frame_preview(u32 frame, u32 attr, float zoom);
-    void sprites_preview(const std::vector<SpriteInfo> &parts, float zoom);
+    // Drawn with `tex` (one a picture, for several in a frame), or preview_tex_.
+    void sprites_preview(const std::vector<SpriteInfo> &parts, float zoom, Texture *tex = nullptr);
     // PNG out and in of sprites put together: `sprites` are kept for the
     // path asked for; `name` suggests the file.
     // `palette`: the colours to write and read the picture in (none: as
@@ -533,6 +535,11 @@ private:
     bool show_high_scores_ = false;
     u64 high_scores_revision_ = ~0ull;
     HighScores high_scores_;
+    bool show_players_ = false;
+    u64 players_revision_ = ~0ull;
+    PlayerLooks players_;
+    std::vector<PlayerLook> players_want_;  // as a colour slider has them while it's dragged
+    Texture player_tex_[2];
     bool show_debug_ = false;
     u64 debug_revision_ = ~0ull;
     std::vector<DebugTool> debug_tools_;
@@ -1777,6 +1784,7 @@ void App::draw_ui() {
     if (show_attract_) attract_window();
     if (show_fades_) fades_window();
     if (show_high_scores_) high_scores_window();
+    if (show_players_) players_window();
     if (show_debug_) debug_window();
     if (show_memory_) memory_window();
     if (show_library_) library_window();
@@ -1833,7 +1841,7 @@ void App::dock_space() {
         ImGui::DockBuilderSplitNode(mid, ImGuiDir_Up, 0.55f, &tiles, &maps);
         ImGui::DockBuilderSplitNode(bottom, ImGuiDir_Left, 0.615f, &timeline, &side);
         const std::pair<const char *, ImGuiID> places[] = {
-            {"Game", game},         {"Tiles", tiles},  {"Tilemaps", maps},   {"Editor", right},  {"Scenes", right}, {"Database", right}, {"Sounds", right}, {"Flow", right}, {"Fades", right}, {"High scores", right}, {"Debug", right},
+            {"Game", game},         {"Tiles", tiles},  {"Tilemaps", maps},   {"Editor", right},  {"Scenes", right}, {"Database", right}, {"Sounds", right}, {"Flow", right}, {"Fades", right}, {"High scores", right}, {"Players", right}, {"Debug", right},
             {"Timeline", timeline}, {"Enemy", side},   {"Sprites", side},    {"Palette", side},  {"Step library", side},
         };
         for (const auto &[name, node] : places) ImGui::DockBuilderDockWindow(name, node);
@@ -1954,6 +1962,7 @@ void App::menu_bar() {
         ImGui::MenuItem("Sounds", nullptr, &show_sounds_);
         ImGui::MenuItem("Flow", nullptr, &show_attract_, !doc_.inspect().scenes().empty());
         ImGui::MenuItem("High scores", nullptr, &show_high_scores_, !doc_.inspect().scenes().empty());
+        ImGui::MenuItem("Players", nullptr, &show_players_, !doc_.inspect().scenes().empty());
         ImGui::MenuItem("Fades", nullptr, &show_fades_, !doc_.inspect().scenes().empty());
         ImGui::MenuItem("Debug", nullptr, &show_debug_, !doc_.inspect().scenes().empty());
         ImGui::MenuItem("Memory", nullptr, &show_memory_);
@@ -5515,7 +5524,7 @@ void App::stop_traces() {
 // A frame of the game's animations, as it draws it, `zoom` times.
 void App::frame_preview(u32 frame, u32 attr, float zoom) { sprites_preview(doc_.inspect().frame_sprites(frame, attr), zoom); }
 
-void App::sprites_preview(const std::vector<SpriteInfo> &parts, float zoom) {
+void App::sprites_preview(const std::vector<SpriteInfo> &parts, float zoom, Texture *tex) {
     const std::vector<GfxBank> &banks = doc_.banks();
     int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
     bool any = false;
@@ -5553,13 +5562,14 @@ void App::sprites_preview(const std::vector<SpriteInfo> &parts, float zoom) {
                     }
             }
     }
-    preview_tex_.update(renderer_, pw, ph, preview_px_.data());
+    Texture &t = tex ? *tex : preview_tex_;
+    t.update(renderer_, pw, ph, preview_px_.data());
     const ImVec2 o = ImGui::GetCursorScreenPos();
     const ImVec2 e(o.x + pw * zoom, o.y + ph * zoom);
     ImGui::Dummy(ImVec2(pw * zoom, ph * zoom));
     ImDrawList *dl = ImGui::GetWindowDrawList();
     dl->AddRectFilled(o, e, im_colour(kBackdrop));
-    add_pixels(dl, preview_tex_.id(), o, e);
+    add_pixels(dl, t.id(), o, e);
 }
 
 // The database: what the game's scenes bring, found by playing each from its
@@ -7322,6 +7332,97 @@ void App::flow_details(const FlowStep &st, FlowPick key) {
         ImGui::PopID();
     }
     if (st.values.empty()) ImGui::TextDisabled("Nothing to change here but its fades.");
+}
+
+// How each player looks: whose character's animations it plays, in which
+// colour (Inspect::player_looks()).
+void App::players_window() {
+    ImGui::SetNextWindowSize(ImVec2(420 * scale_, 360 * scale_), ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin("Players", &show_players_)) {
+        ImGui::End();
+        return;
+    }
+    Inspect &in = doc_.inspect();
+    const std::span<const u8> dump = doc_.dumped_region("maincpu");
+    if (players_revision_ != doc_.revision()) {
+        players_revision_ = doc_.revision();
+        players_ = in.player_looks(dump);
+        players_want_ = players_.players;
+    }
+    if (!players_.found || players_.players.size() != 2) {
+        ImGui::TextWrapped("The players' looks are known for Blood Bros. for now.");
+        ImGui::End();
+        return;
+    }
+    ImGui::TextWrapped("Each player plays a character's animations (standing, walking, firing, dodging, falling, "
+                       "cheering, walking off) in a colour. The game has each its own character, player 1 in colour 1 "
+                       "and player 2 in colour 2. The edit fits the PCB's EPROMs: the players' code points at the "
+                       "other's animations, and the colour is an operand.");
+    std::vector<PlayerLook> &want = players_want_;
+    std::string done;
+    if (ImGui::BeginTable("players", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_SizingFixedFit)) {
+        ImGui::TableSetupColumn("Player");
+        ImGui::TableSetupColumn("Looks");
+        ImGui::TableSetupColumn("Character and colour", ImGuiTableColumnFlags_WidthStretch);
+        ImGui::TableHeadersRow();
+        for (int n = 0; n < 2; ++n) {
+            PlayerLook &l = want[static_cast<size_t>(n)];
+            ImGui::PushID(n);
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            ImGui::Text("Player %d", n + 1);
+            ImGui::TableNextColumn();
+            const int who = l.character < 0 ? n : l.character;
+            sprites_preview(in.frame_sprites(players_.frames[static_cast<size_t>(who)], static_cast<u32>(l.colour)), 2.0f,
+                            &player_tex_[n]);
+            ImGui::TableNextColumn();
+            static const char *const names[] = {"Player 1's", "Player 2's"};
+            ImGui::SetNextItemWidth(140 * scale_);
+            if (ImGui::BeginCombo("Character", l.character < 0 ? "edited otherwise" : names[l.character])) {
+                for (int c = 0; c < 2; ++c)
+                    if (ImGui::Selectable(names[c], c == l.character) && c != l.character) {
+                        l.character = c;
+                        done = "Player " + std::to_string(n + 1) + " plays " + names[c] + " character.";
+                    }
+                ImGui::EndCombo();
+            }
+            ImGui::SetItemTooltip("Whose animations this player plays. Both can play the same.");
+            ImGui::SetNextItemWidth(140 * scale_);
+            // The picture follows the slider; the ROM takes it once it's let go.
+            ImGui::SliderInt("Colour", &l.colour, 0, 15);
+            if (ImGui::IsItemDeactivatedAfterEdit()) done = "Player " + std::to_string(n + 1) + "'s colour changed.";
+            ImGui::SetItemTooltip("The sprite colour (palette) its sprites take: the game's is %d.",
+                                  players_.game[static_cast<size_t>(n)].colour);
+            ImGui::PopID();
+        }
+        ImGui::EndTable();
+    }
+    bool own = true;
+    for (size_t n = 0; n < 2; ++n)
+        own &= players_.players[n].character == players_.game[n].character && players_.players[n].colour == players_.game[n].colour;
+    ImGui::BeginDisabled(own);
+    if (ImGui::Button("As the game has it")) {
+        want = players_.game;
+        done = "The players look as the game has them.";
+    }
+    ImGui::EndDisabled();
+    if (!done.empty()) {
+        for (PlayerLook &l : want)
+            if (l.character < 0) l.character = static_cast<int>(&l - want.data());
+        ScriptWrites out;
+        std::string error;
+        if (!in.set_player_looks(dump, want, out, error)) {
+            message(error);
+            want = players_.players;
+        } else {
+            doc_.begin_edit();
+            for (const ScriptWrites::Write &w : out.writes) doc_.write_bytes("maincpu", w.address, w.bytes);
+            doc_.end_edit();
+            if (doc_.take_bytes_changed()) rom_changed(0);
+            message(done);
+        }
+    }
+    ImGui::End();
 }
 
 void App::high_scores_window() {

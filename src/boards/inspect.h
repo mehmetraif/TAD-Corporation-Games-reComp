@@ -618,6 +618,20 @@ struct BonusCans {
     std::vector<bool> own;        // by scene in scenes(): it has cans of its own (an added scene has its source's)
 };
 
+// How each player looks (Inspect::player_looks()): whose animations it
+// plays, the character's (Blood Bros.: each player has a character of its
+// own, drawn in its own colour), and the colour its sprites take.
+struct PlayerLook {
+    int character = 0;  // whose animations: 0 player 1's, 1 player 2's; -1 mixed (the ROM edited otherwise)
+    int colour = 0;     // its sprites' colour, 0-15
+};
+struct PlayerLooks {
+    bool found = false;
+    std::vector<PlayerLook> players;  // as the ROM has them now
+    std::vector<PlayerLook> game;     // as the dump has them
+    std::vector<u32> frames;          // each character's first frame (frame_sprites()), standing
+};
+
 // The sound board on its own, from its reset: it plays what it is asked for
 // as the game asks for it.
 class SoundTest {
@@ -867,6 +881,19 @@ public:
     virtual bool set_debug_tools(const std::vector<bool> &on, u32 free_from, ScriptWrites &out, std::string &error) const {
         (void)on, (void)free_from, (void)out;
         error = "This game's debug tools aren't known.";
+        return false;
+    }
+    // How the players look; and the writes that make them look as `looks`
+    // say. The places are found in `dump`, the program as dumped (empty:
+    // the program as it is now), which edits don't move.
+    virtual PlayerLooks player_looks(std::span<const u8> dump) const {
+        (void)dump;
+        return {};
+    }
+    virtual bool set_player_looks(std::span<const u8> dump, const std::vector<PlayerLook> &looks, ScriptWrites &out,
+                                  std::string &error) const {
+        (void)dump, (void)looks, (void)out;
+        error = "This game's players aren't known.";
         return false;
     }
     // The scenes' bonus cans; and the writes that give them `cans` (the

@@ -3245,6 +3245,134 @@ bool set_bonus_cans(std::span<const u8> p, const std::vector<BonusCan> &cans, u3
 }
 
 // ---------------------------------------------------------------------------
+// The players' looks. Each player's object is set up by a routine of its
+// own (16052 and 160cc in bloodbroja): lea $80820,a0 (player 2: $80ee0);
+// bset #n,0(a0); move.w #colour,6(a0) (1 and 2); bsr ...; move.w (first).l,
+// 8(a0), its first frame from its walk lists (1d62 and 1ec6). Each player's
+// code after them, a copy each, names its own animation lists (player 1's
+// at 1c68-1dcf, player 2's at 1dd0-1f31: standing, walking, firing,
+// dodging, falling, cheering, walking off), as do the walk-off records
+// (17448) and the scene setup's copies of the first frames (565a). The two
+// sets of lists hold the same animations in the same order, so the n-th
+// list of one is the n-th of the other: a player plays the other's
+// character with its pointers moved to the other's lists.
+// ---------------------------------------------------------------------------
+namespace {
+
+struct PlayerPlaces {
+    bool found = false;
+    u32 colour[2] = {};               // each player's colour operand
+    u32 first[2] = {};                // each player's first frame, in its walk lists
+    std::vector<u32> sites[2];        // the longs that point at each player's lists
+    std::map<u32, u32> other[2];      // one of player n's lists -> the other's same list
+};
+
+PlayerPlaces player_places(std::span<const u8> p) {
+    PlayerPlaces pp;
+    constexpr u32 kObject[2] = {0x80820, 0x80ee0};
+    u32 setup[2] = {};
+    for (int n = 0; n < 2; ++n)
+        for (size_t a = 0; a + 32 <= p.size() && !setup[n]; a += 2) {
+            if (word_at(p, a) != 0x41f9 || long_at(p, a + 2) != kObject[n] || word_at(p, a + 6) != 0x08e8 ||
+                word_at(p, a + 8) != static_cast<u32>(n) || word_at(p, a + 10) != 0 || word_at(p, a + 12) != 0x317c ||
+                word_at(p, a + 16) != 6)
+                continue;
+            for (size_t b = a + 18; b <= a + 22; b += 2)
+                if (word_at(p, b) == 0x3179 && word_at(p, b + 6) == 8) {
+                    setup[n] = static_cast<u32>(a);
+                    pp.colour[n] = static_cast<u32>(a + 14);
+                    pp.first[n] = long_at(p, b + 2);
+                }
+        }
+    if (!setup[0] || !setup[1]) return pp;
+    // Longs that point near the lists: in the players' code (the 8 KiB
+    // from their setups), and the copies of the first frames anywhere
+    // (move.w (first).l,...).
+    const u32 lo = std::min(pp.first[0], pp.first[1]) - 0x100, hi = std::max(pp.first[0], pp.first[1]) + 0x100;
+    std::vector<std::pair<u32, u32>> refs;
+    const u32 from = std::min(setup[0], setup[1]);
+    for (u32 a = from; a + 4 <= p.size() && a < from + 0x2000; a += 2)
+        if (const u32 v = long_at(p, a); v >= lo && v < hi) refs.push_back({a, v});
+    for (u32 a = 0; a + 6 <= p.size(); a += 2)
+        if (word_at(p, a) == 0x33f9 && (long_at(p, a + 2) == pp.first[0] || long_at(p, a + 2) == pp.first[1]) &&
+            (a + 2 < from || a + 2 >= from + 0x2000))
+            refs.push_back({a + 2, long_at(p, a + 2)});
+    std::set<u32> values;
+    for (const auto &r : refs) values.insert(r.second);
+    if (values.empty() || values.size() % 2) return pp;
+    const std::vector<u32> vs(values.begin(), values.end());
+    const size_t half = vs.size() / 2;
+    const int low = pp.first[0] < pp.first[1] ? 0 : 1;  // whose lists come first
+    if (pp.first[low] >= vs[half] || pp.first[1 - low] < vs[half]) return pp;
+    for (size_t i = 0; i < half; ++i) {
+        const u32 a = vs[i], b = vs[i + half];
+        if (b - a < 0x100 || b - a >= 0x200) return pp;
+        pp.other[low][a] = b;
+        pp.other[1 - low][b] = a;
+    }
+    for (const auto &[site, v] : refs) pp.sites[v < vs[half] ? low : 1 - low].push_back(site);
+    pp.found = true;
+    return pp;
+}
+
+}  // namespace
+
+PlayerLooks player_looks(std::span<const u8> p, std::span<const u8> dump) {
+    PlayerLooks out;
+    if (dump.size() != p.size()) dump = p;
+    const PlayerPlaces pp = player_places(dump);
+    if (!pp.found) return out;
+    for (int n = 0; n < 2; ++n) {
+        PlayerLook now, game;
+        game.character = n;
+        game.colour = word_at(dump, pp.colour[n]) & 15;
+        now.colour = word_at(p, pp.colour[n]) & 15;
+        int own = 0, others = 0;
+        for (const u32 site : pp.sites[n]) {
+            const u32 was = long_at(dump, site), v = long_at(p, site);
+            if (v == was) ++own;
+            else if (v == pp.other[n].at(was)) ++others;
+        }
+        const int all = static_cast<int>(pp.sites[n].size());
+        now.character = own == all ? n : others == all ? 1 - n : -1;
+        out.players.push_back(now);
+        out.game.push_back(game);
+        out.frames.push_back(word_at(dump, pp.first[n]));
+    }
+    out.found = true;
+    return out;
+}
+
+bool set_player_looks(std::span<const u8> p, std::span<const u8> dump, const std::vector<PlayerLook> &looks,
+                      ScriptWrites &out, std::string &error) {
+    out = {};
+    if (dump.size() != p.size()) dump = p;
+    const PlayerPlaces pp = player_places(dump);
+    if (!pp.found || looks.size() != 2) {
+        error = "The players' looks weren't found.";
+        return false;
+    }
+    std::vector<u8> rom(p.begin(), p.end());
+    for (int n = 0; n < 2; ++n) {
+        const PlayerLook &l = looks[static_cast<size_t>(n)];
+        if (l.character != 0 && l.character != 1) {
+            error = "A player's character is 1 or 2.";
+            return false;
+        }
+        for (const u32 site : pp.sites[n]) {
+            const u32 was = long_at(dump, site), v = l.character == n ? was : pp.other[n].at(was);
+            for (int i = 0; i < 4; ++i) rom[site + static_cast<u32>(i)] = static_cast<u8>(v >> (24 - 8 * i));
+        }
+        const u32 c = pp.colour[n];
+        const u16 w = static_cast<u16>((word_at(p, c) & ~15u) | (static_cast<u32>(l.colour) & 15));
+        rom[c] = static_cast<u8>(w >> 8);
+        rom[c + 1] = static_cast<u8>(w);
+    }
+    changes(p, rom, out);
+    return true;
+}
+
+// ---------------------------------------------------------------------------
 // What a database scan doesn't meet: the bull (type 2f, 1c024 in
 // bloodbroja: it walks along the ground, with no hit test) no script
 // sends; the 5-4 boss's keg
