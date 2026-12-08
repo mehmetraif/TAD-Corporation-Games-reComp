@@ -37,6 +37,7 @@
 #include "editor/scene_trace.h"
 #include "editor/tile_trace.h"
 #include "editor/sounds.h"
+#include "editor/texts.h"
 #include "editor/timeline.h"
 #include "frontend/controls.h"
 #include "frontend/options.h"
@@ -365,6 +366,14 @@ private:
     void flow_details(const FlowStep &st, FlowPick key);
     int flow_frames(const FlowStep &st);  // with its fades; -1: as it's played
     const std::vector<SoundInfo> &sound_list();
+    // The Texts window: the strings the program prints (Inspect::texts()),
+    // typed over in place.
+    void texts_window();
+    const std::vector<TextString> &text_list();
+    void write_text(const TextString &t, const std::string &typed);
+    // The text as the program prints it, from (row, column), in the text
+    // bank's first font: into text_px_ (text_w_ x text_h_).
+    void draw_text(const std::vector<u8> &bytes, int column);
     // The High scores window: the table the game begins with.
     void high_scores_window();
     void players_window();
@@ -532,6 +541,15 @@ private:
     // and what plays on a sound board of its own, on a stream of its own
     // (the game's sound waits meanwhile).
     bool show_sounds_ = false;
+    bool show_texts_ = false;
+    u64 texts_revision_ = ~0ull;
+    std::vector<TextString> texts_;
+    u32 text_pick_ = 0;                        // the address picked
+    std::map<u32, std::string> text_typing_;   // what's typed over a text, not yet written
+    char text_find_[64] = "";
+    Texture text_tex_;
+    std::vector<u32> text_px_;
+    int text_w_ = 0, text_h_ = 0;
     bool show_memory_ = false;
     bool show_attract_ = false;
     u64 attract_revision_ = ~0ull;  // the document's revision the demos and screens were read at
@@ -634,6 +652,16 @@ private:
     int sheet_zoom_ = 2;
     int block_w_ = 1, block_h_ = 1;
     bool block_columns_ = false;
+    // What a sheet PNG holds: tiles from sheet_first_, sheet_count_ of them
+    // (0: to the bank's end), in cells of block_w_ x block_h_; the font
+    // picked for it (Inspect::fonts()), or -1.
+    u32 sheet_first_ = 0, sheet_count_ = 0;
+    int sheet_font_ = -1;
+    u32 sheet_from() const;
+    u32 sheet_tiles() const;
+    // The font picked, while the tiles are as it has them (its bank, W, H).
+    std::optional<TextFont> picked_font() const;
+    SheetCells sheet_cells() const;
     u32 goto_code_ = 0;
     std::optional<u32> scroll_to_;
     Texture sheet_tex_;
@@ -1225,8 +1253,32 @@ void App::select_tile(int bank, u32 code, u32 colour) {
     bank_ = bank;
     colour_ = colour;
     hot_sprite_ = -1;
-    open_block(Block::run(bank, code, block_w_, block_h_, block_columns_, colour));
+    // In a font picked: the whole letter.
+    const std::optional<TextFont> f = picked_font();
+    const u32 n = static_cast<u32>(block_w_ * block_h_);
+    if (f && code >= f->first && code < f->first + f->count) {
+        const u32 start = f->first + (code - f->first) / n * n;
+        Block b = Block::run(bank, start, block_w_, block_h_, block_columns_, colour);
+        for (size_t i = 0; i < f->order.size() && i < b.tiles.size(); ++i) b.tiles[i] = start + static_cast<u32>(f->order[i]);
+        open_block(b);
+    } else {
+        open_block(Block::run(bank, code, block_w_, block_h_, block_columns_, colour));
+    }
     scroll_to_ = code;
+}
+
+std::optional<TextFont> App::picked_font() const {
+    if (sheet_font_ < 0) return std::nullopt;
+    const std::vector<TextFont> fonts = doc_.inspect().fonts();
+    if (sheet_font_ >= static_cast<int>(fonts.size())) return std::nullopt;
+    const TextFont &f = fonts[static_cast<size_t>(sheet_font_)];
+    if (f.bank != bank_ || f.w != block_w_ || f.h != block_h_ || f.columns != block_columns_) return std::nullopt;
+    return f;
+}
+
+SheetCells App::sheet_cells() const {
+    const std::optional<TextFont> f = picked_font();
+    return {block_w_, block_h_, block_columns_, f ? f->order : std::vector<int>{}};
 }
 
 std::string App::block_name() const {
@@ -1235,6 +1287,16 @@ std::string App::block_name() const {
     std::snprintf(buf, sizeof buf, "%s-%s-%05x", session_.set.def->name,
                   doc_.banks()[static_cast<size_t>(block_.bank)].region.c_str(), block_.tiles.front());
     return buf;
+}
+
+u32 App::sheet_from() const {
+    const GfxBank &bank = doc_.banks()[static_cast<size_t>(bank_)];
+    return std::min(sheet_first_, bank.count ? bank.count - 1 : 0);
+}
+
+u32 App::sheet_tiles() const {
+    const u32 left = doc_.banks()[static_cast<size_t>(bank_)].count - sheet_from();
+    return sheet_count_ ? std::min(sheet_count_, left) : left;
 }
 
 PenColour App::pens() const {
@@ -1846,6 +1908,7 @@ void App::draw_ui() {
     if (show_enemy_) enemy_window();
     if (show_database_) database_window();
     if (show_sounds_) sounds_window();
+    if (show_texts_) texts_window();
     if (show_attract_) attract_window();
     if (show_fades_) fades_window();
     if (show_high_scores_) high_scores_window();
@@ -1906,7 +1969,7 @@ void App::dock_space() {
         ImGui::DockBuilderSplitNode(mid, ImGuiDir_Up, 0.55f, &tiles, &maps);
         ImGui::DockBuilderSplitNode(bottom, ImGuiDir_Left, 0.615f, &timeline, &side);
         const std::pair<const char *, ImGuiID> places[] = {
-            {"Game", game},         {"Tiles", tiles},  {"Tilemaps", maps},   {"Editor", right},  {"Scenes", right}, {"Database", right}, {"Sounds", right}, {"Flow", right}, {"Fades", right}, {"High scores", right}, {"Players", right}, {"Debug", right},
+            {"Game", game},         {"Tiles", tiles},  {"Tilemaps", maps},   {"Editor", right},  {"Scenes", right}, {"Database", right}, {"Sounds", right}, {"Texts", right}, {"Flow", right}, {"Fades", right}, {"High scores", right}, {"Players", right}, {"Debug", right},
             {"Timeline", timeline}, {"Enemy", side},   {"Sprites", side},    {"Palette", side},  {"Step library", side},
         };
         for (const auto &[name, node] : places) ImGui::DockBuilderDockWindow(name, node);
@@ -2025,6 +2088,7 @@ void App::menu_bar() {
         if (ImGui::MenuItem("Database", nullptr, &show_database_, !doc_.inspect().catalog_tables().empty()) && show_database_)
             focus_database_ = true;
         ImGui::MenuItem("Sounds", nullptr, &show_sounds_);
+        ImGui::MenuItem("Texts", nullptr, &show_texts_, !text_list().empty());
         ImGui::MenuItem("Flow", nullptr, &show_attract_, !doc_.inspect().scenes().empty());
         ImGui::MenuItem("High scores", nullptr, &show_high_scores_, !doc_.inspect().scenes().empty());
         ImGui::MenuItem("Players", nullptr, &show_players_, !doc_.inspect().scenes().empty());
@@ -2552,6 +2616,8 @@ void App::tiles_window() {
             if (ImGui::Selectable(label, static_cast<int>(i) == bank_)) {
                 bank_ = static_cast<int>(i);
                 colour_ = 0;
+                sheet_first_ = sheet_count_ = 0;
+                sheet_font_ = -1;
             }
         }
         ImGui::EndCombo();
@@ -2581,19 +2647,69 @@ void App::tiles_window() {
     if (ImGui::InputScalar("Go to", ImGuiDataType_U32, &goto_code_, nullptr, nullptr, "%05X",
                            ImGuiInputTextFlags_CharsHexadecimal | ImGuiInputTextFlags_EnterReturnsTrue))
         select_tile(bank_, std::min(goto_code_, bank.count ? bank.count - 1 : 0), colour_);
+    // A font, or a run of tiles, for the sheet PNG.
+    const std::vector<TextFont> fonts = doc_.inspect().fonts();
+    if (!fonts.empty()) {
+        ImGui::SetNextItemWidth(150 * scale_);
+        const bool font_ok = sheet_font_ >= 0 && sheet_font_ < static_cast<int>(fonts.size());
+        if (ImGui::BeginCombo("Font", font_ok ? fonts[static_cast<size_t>(sheet_font_)].name.c_str() : "none")) {
+            if (ImGui::Selectable("none", !font_ok)) {
+                sheet_font_ = -1;
+                sheet_first_ = sheet_count_ = 0;
+            }
+            for (size_t i = 0; i < fonts.size(); ++i) {
+                const TextFont &f = fonts[i];
+                if (ImGui::Selectable(f.name.c_str(), static_cast<int>(i) == sheet_font_)) {
+                    sheet_font_ = static_cast<int>(i);
+                    sheet_first_ = f.first;
+                    sheet_count_ = f.count;
+                    block_w_ = f.w;
+                    block_h_ = f.h;
+                    block_columns_ = f.columns;
+                    bank_ = f.bank;
+                    select_tile(f.bank, f.first, colour_);
+                }
+                ImGui::SetItemTooltip("Tiles %X-%X, %d x %d a letter%s: %s", f.first, f.first + f.count - 1, f.w, f.h,
+                                      f.columns ? " (down columns)" : "", f.letters.c_str());
+            }
+            ImGui::EndCombo();
+        }
+        ImGui::SetItemTooltip("Picks the text bank's font for the sheet PNG: its tiles (From, Count) in letters of "
+                              "W x H. The Texts window has the strings the game prints with it.");
+        ImGui::SameLine();
+    }
+    ImGui::SetNextItemWidth(90 * scale_);
+    if (ImGui::InputScalar("From", ImGuiDataType_U32, &sheet_first_, nullptr, nullptr, "%05X",
+                           ImGuiInputTextFlags_CharsHexadecimal))
+        sheet_font_ = -1;
+    ImGui::SetItemTooltip("The sheet PNG's first tile (hex)");
     ImGui::SameLine();
+    ImGui::SetNextItemWidth(90 * scale_);
+    if (ImGui::InputScalar("Count", ImGuiDataType_U32, &sheet_count_, nullptr, nullptr, "%X",
+                           ImGuiInputTextFlags_CharsHexadecimal))
+        sheet_font_ = -1;
+    ImGui::SetItemTooltip("How many tiles the sheet PNG has (hex; 0: to the bank's end)");
     {
-        char name[96];
-        std::snprintf(name, sizeof name, "%s-%s-sheet-c%u.png", session_.set.def->name, bank.region.c_str(), colour_);
-        if (ImGui::Button("Sheet PNG out..."))
-            ask_path(PathAction::ExportSheet, "Write every tile of " + bank.name + " as one PNG, in colour " +
-                     std::to_string(colour_) + ", " + std::to_string(columns_) + " a row", work_dir() / name);
-        ImGui::SetItemTooltip("The whole bank as one picture, as the sheet shows it (Colour, Per row)");
+        const u32 first = sheet_from(), count = sheet_tiles();
+        const bool whole = first == 0 && count == bank.count && block_w_ == 1 && block_h_ == 1;
+        char name[128];
+        if (whole)
+            std::snprintf(name, sizeof name, "%s-%s-sheet-c%u.png", session_.set.def->name, bank.region.c_str(), colour_);
+        else
+            std::snprintf(name, sizeof name, "%s-%s-%05x-%x-%dx%d%s-c%u.png", session_.set.def->name,
+                          bank.region.c_str(), first, count, block_w_, block_h_, block_columns_ ? "c" : "", colour_);
+        char what[160];
+        std::snprintf(what, sizeof what, "tiles %X-%X of %s as one PNG, in colour %u, %d x %d a cell%s, %d cells a row",
+                      first, first + count - 1, bank.name.c_str(), colour_, block_w_, block_h_,
+                      block_columns_ ? " (down columns)" : "", columns_);
+        if (ImGui::Button("Sheet PNG out...")) ask_path(PathAction::ExportSheet, std::string("Write ") + what, work_dir() / name);
+        ImGui::SetItemTooltip("Tiles From, Count of them, as one picture: in cells of W x H tiles (a font's letters; "
+                              "Down columns as the editor opens them), Per row cells a row, in the Colour");
         ImGui::SameLine();
         if (ImGui::Button("Sheet PNG in..."))
-            ask_path(PathAction::ImportSheet, "Read a sheet of " + bank.name + " back (the same Colour and Per row as written)",
-                     work_dir() / name);
-        ImGui::SetItemTooltip("Colours go to the nearest pen of the colour; only tiles that change are written");
+            ask_path(PathAction::ImportSheet, std::string("Read back ") + what + " (as written)", work_dir() / name);
+        ImGui::SetItemTooltip("The same From, Count, W, H and Per row as written. Colours go to the nearest pen of the "
+                              "colour; only tiles that change are written");
     }
 
     const int tw = bank.layout.width, th = bank.layout.height, z = sheet_zoom_;
@@ -8413,6 +8529,182 @@ const std::vector<SoundInfo> &App::sound_list() {
     return sounds_;
 }
 
+const std::vector<TextString> &App::text_list() {
+    if (texts_revision_ != doc_.revision()) {
+        texts_revision_ = doc_.revision();
+        texts_ = doc_.inspect().texts();
+    }
+    return texts_;
+}
+
+void App::draw_text(const std::vector<u8> &bytes, int column) {
+    constexpr int kColumns = 32;
+    const std::vector<TextFont> fonts = doc_.inspect().fonts();
+    const int bank = fonts.empty() ? 0 : fonts.front().bank;
+    const GfxBank &b = doc_.banks()[static_cast<size_t>(bank)];
+    const int tw = b.layout.width, th = b.layout.height;
+    int chars = std::max(column, 0);
+    for (u8 c : bytes) chars += c > 0x0f;
+    const int rows = std::max(1, (chars + kColumns - 1) / kColumns);
+    text_w_ = kColumns * tw;
+    text_h_ = rows * th;
+    text_px_.assign(static_cast<size_t>(text_w_) * text_h_, kBackdrop);
+    u32 colour = 0;
+    int at = std::max(column, 0);
+    for (u8 c : bytes) {
+        if (c <= 0x0f) {
+            colour = c;
+            continue;
+        }
+        const int x = (at % kColumns) * tw, y = (at / kColumns) * th;
+        if (c < b.count) tile_pixels(bank, c, std::min(colour, b.colours - 1), &text_px_[static_cast<size_t>(y) * text_w_ + x], text_w_, true);
+        ++at;
+    }
+}
+
+void App::write_text(const TextString &t, const std::string &typed) {
+    std::vector<u8> bytes;
+    std::string error;
+    if (!text_bytes(typed, bytes, error)) {
+        message(error);
+        return;
+    }
+    if (bytes == t.bytes) return;
+    ScriptWrites out;
+    if (!doc_.inspect().edit_text(t.address, bytes, free_from(), out, error)) {
+        message(error);
+        return;
+    }
+    doc_.begin_edit();
+    for (const ScriptWrites::Write &w : out.writes) doc_.write_bytes("maincpu", w.address, w.bytes);
+    doc_.end_edit();
+    if (doc_.take_bytes_changed()) rom_changed(0);
+    char done[96];
+    if (bytes.size() > static_cast<size_t>(t.room))
+        std::snprintf(done, sizeof done, "The text at %05x is longer than its room: it went into free space.", t.address);
+    else
+        std::snprintf(done, sizeof done, "The text at %05x written.", t.address);
+    message(done);
+}
+
+void App::texts_window() {
+    ImGui::SetNextWindowSize(ImVec2(640 * scale_, 520 * scale_), ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin("Texts", &show_texts_, ImGuiWindowFlags_NoFocusOnAppearing)) {
+        ImGui::End();
+        return;
+    }
+    const std::vector<TextString> list = text_list();  // a copy: a write reads them again
+    if (list.empty()) {
+        ImGui::TextWrapped("The text list knows Blood Bros.' text printer for now.");
+        ImGui::End();
+        return;
+    }
+    ImGui::TextDisabled("%zu texts the program prints", list.size());
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(200 * scale_);
+    ImGui::InputTextWithHint("##find", "find", text_find_, sizeof text_find_);
+    ImGui::TextWrapped("Type over a text and press Enter to write it (Esc leaves it as it was). {0} to {f} set the "
+                       "colour of what comes after; {a0} is a character by its code (a0-fe: the bold letters). "
+                       "Only ASCII letters: the fonts have no others. A text longer than its room moves into free "
+                       "space where the program's pointers at it can follow.");
+    std::string find = text_find_;
+    for (char &c : find) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    const ImGuiTableFlags flags = ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_ScrollY |
+                                  ImGuiTableFlags_SizingFixedFit;
+    const float list_h = std::max(160.0f * scale_, ImGui::GetContentRegionAvail().y * 0.62f);
+    if (ImGui::BeginTable("texts", 5, flags, ImVec2(0, list_h))) {
+        ImGui::TableSetupScrollFreeze(0, 1);
+        ImGui::TableSetupColumn("#");
+        ImGui::TableSetupColumn("Address");
+        ImGui::TableSetupColumn("On screen");
+        ImGui::TableSetupColumn("Text", ImGuiTableColumnFlags_WidthStretch);
+        ImGui::TableSetupColumn("Bytes");
+        ImGui::TableHeadersRow();
+        size_t row = 0;
+        static char buf[8192];
+        for (const TextString &t : list) {
+            const auto typing = text_typing_.find(t.address);
+            const std::string shown = typing != text_typing_.end() ? typing->second : text_typed(t.bytes);
+            if (!find.empty()) {
+                std::string low = shown;
+                for (char &c : low) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                if (low.find(find) == std::string::npos) continue;
+            }
+            ImGui::PushID(static_cast<int>(t.address));
+            ImGui::TableNextRow();
+            index_cell(row++);
+            ImGui::TableNextColumn();
+            char address[16];
+            std::snprintf(address, sizeof address, "%05x", t.address);
+            if (ImGui::Selectable(address, text_pick_ == t.address)) text_pick_ = t.address;
+            if (ImGui::BeginItemTooltip()) {
+                std::string at = "Pointed at from:";
+                for (u32 u : t.used_at) {
+                    char a[16];
+                    std::snprintf(a, sizeof a, " %05x", u);
+                    at += a;
+                }
+                ImGui::TextUnformatted(t.used_at.empty() ? "In a table: the program picks it by its place there." : at.c_str());
+                if (!t.what.empty()) ImGui::TextUnformatted(t.what.c_str());
+                ImGui::EndTooltip();
+            }
+            ImGui::TableNextColumn();
+            if (t.row >= 0) ImGui::Text("row %d, column %d", t.row, t.column);
+            else ImGui::TextDisabled("after the text before");
+            ImGui::TableNextColumn();
+            std::snprintf(buf, sizeof buf, "%s", shown.c_str());
+            ImGui::SetNextItemWidth(-FLT_MIN);
+            const bool typed = typing != text_typing_.end();
+            if (typed) ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.75f, 0.3f, 1.0f));
+            const bool enter = ImGui::InputText("##text", buf, sizeof buf, ImGuiInputTextFlags_EnterReturnsTrue);
+            if (typed) ImGui::PopStyleColor();
+            if (ImGui::IsItemActivated()) text_pick_ = t.address;
+            if (enter) {
+                text_typing_.erase(t.address);
+                write_text(t, buf);
+            } else if (ImGui::IsItemActive()) {
+                if (buf != text_typed(t.bytes)) text_typing_[t.address] = buf;
+                else text_typing_.erase(t.address);
+            } else if (ImGui::IsItemDeactivated()) {
+                text_typing_.erase(t.address);
+            }
+            ImGui::TableNextColumn();
+            const int n = static_cast<int>(t.bytes.size());
+            ImGui::Text("%d of %d", n, t.room);
+            if (t.movable) {
+                ImGui::SameLine();
+                ImGui::TextDisabled("+");
+            }
+            ImGui::SetItemTooltip(t.movable ? "Its bytes, of the room it has where it is. Longer, it moves into free space."
+                                            : "Its bytes, of the room it has: it can't move (the program points at it "
+                                              "in a way that can't follow, or picks it in a table).");
+            ImGui::PopID();
+        }
+        ImGui::EndTable();
+    }
+    // The text picked, as the game prints it (what's typed, if it reads).
+    const auto pick = std::find_if(list.begin(), list.end(), [&](const TextString &t) { return t.address == text_pick_; });
+    if (pick != list.end()) {
+        std::vector<u8> bytes = pick->bytes;
+        std::string error;
+        const auto typing = text_typing_.find(pick->address);
+        if (typing != text_typing_.end() && !text_bytes(typing->second, bytes, error)) bytes = pick->bytes;
+        draw_text(bytes, pick->column);
+        text_tex_.update(renderer_, text_w_, text_h_, text_px_.data());
+        if (!error.empty()) ImGui::TextColored(ImVec4(1.0f, 0.5f, 0.4f, 1.0f), "%s", error.c_str());
+        else ImGui::TextDisabled("%05x as the game prints it%s", pick->address,
+                                 typing != text_typing_.end() ? " (as typed, not yet written)" : "");
+        const float z = 2.0f * scale_;
+        const ImVec2 a = ImGui::GetCursorScreenPos();
+        ImGui::Dummy(ImVec2(static_cast<float>(text_w_) * z, static_cast<float>(text_h_) * z));
+        add_pixels(ImGui::GetWindowDrawList(), text_tex_.id(), a,
+                   ImVec2(a.x + static_cast<float>(text_w_) * z, a.y + static_cast<float>(text_h_) * z));
+    } else {
+        ImGui::TextDisabled("Pick a text to see it as the game prints it.");
+    }
+    ImGui::End();
+}
+
 void App::sounds_window() {
     ImGui::SetNextWindowSize(ImVec2(560 * scale_, 520 * scale_), ImGuiCond_FirstUseEver);
     if (!ImGui::Begin("Sounds", &show_sounds_, ImGuiWindowFlags_NoFocusOnAppearing)) {
@@ -8736,8 +9028,7 @@ void App::do_path(PathAction action, const fs::path &path) {
         break;
     }
     case PathAction::ExportSheet: {
-        const GfxBank &bank = doc_.banks()[static_cast<size_t>(bank_)];
-        write_picture(path, sheet_picture(doc_, bank_, 0, bank.count, columns_, colour_, pens()));
+        write_picture(path, sheet_picture(doc_, bank_, sheet_from(), sheet_tiles(), columns_, colour_, pens(), sheet_cells()));
         break;
     }
     case PathAction::ImportSheet: {
@@ -8745,8 +9036,12 @@ void App::do_path(PathAction action, const fs::path &path) {
         Picture picture;
         PutResult r;
         if (!read_picture(path, picture)) break;
-        if (put_sheet_picture(doc_, bank_, 0, bank.count, columns_, colour_, picture, pens(), r, error)) report_put(path, r);
-        else message("not read: " + error + " (" + bank.name + ", " + std::to_string(columns_) + " tiles a row)");
+        if (put_sheet_picture(doc_, bank_, sheet_from(), sheet_tiles(), columns_, colour_, picture, pens(), r, error,
+                              sheet_cells()))
+            report_put(path, r);
+        else
+            message("not read: " + error + " (" + bank.name + ", " + std::to_string(columns_) + " cells of " +
+                    std::to_string(block_w_) + " x " + std::to_string(block_h_) + " a row)");
         break;
     }
     case PathAction::ExportSprites: {

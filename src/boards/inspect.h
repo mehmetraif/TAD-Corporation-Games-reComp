@@ -664,6 +664,33 @@ struct PlayerLooks {
     std::vector<u32> frames;          // each character's first frame (frame_sprites()), standing
 };
 
+// A string the program prints with its text printer (Inspect::texts()). Its
+// bytes: 00-0f set the colour of the characters after them, any other is a
+// character (its tile in the text bank), up to an end mark (not in them).
+struct TextString {
+    u32 address = 0;              // its first byte, in the program ROM
+    std::vector<u8> bytes;        // as the ROM has it now
+    std::vector<u32> used_at;     // the instructions that point at it
+    // Where the text RAM has its first character, in characters (-1: where
+    // the last text printed ended).
+    int row = -1, column = -1;
+    int room = 0;                 // bytes it can have where it is
+    bool movable = false;         // a longer one can go into free space (each pointer at it changes)
+    std::string what;             // what it is (a table's entry...), or empty
+};
+
+// A font in a bank of tiles (Inspect::fonts()): `count` tiles from `first`,
+// in letters of w x h tiles each, numbered across rows or down columns.
+struct TextFont {
+    std::string name;
+    int bank = 0;        // into gfx_banks()
+    u32 first = 0, count = 0;
+    int w = 1, h = 1;
+    bool columns = false;
+    std::vector<int> order;  // if not empty: the tile at each place of a letter, row by row (from its first)
+    std::string letters;     // what its letters are, in order, as words
+};
+
 // The sound board on its own, from its reset: it plays what it is asked for
 // as the game asks for it.
 class SoundTest {
@@ -943,6 +970,20 @@ public:
                                 std::string &error) const {
         (void)cans, (void)free_from, (void)out;
         error = "This game's bonus cans aren't known.";
+        return false;
+    }
+    // The strings the program prints, by address, and the fonts the text
+    // bank has.
+    virtual std::vector<TextString> texts() const { return {}; }
+    virtual std::vector<TextFont> fonts() const { return {}; }
+    // The writes that make texts()'s string at `address` hold `bytes` (no
+    // end mark): where it is when they fit its room, else a copy in free
+    // space (from `free_from`), each pointer at it moved there. False, and
+    // why: it can't.
+    virtual bool edit_text(u32 address, const std::vector<u8> &bytes, u32 free_from, ScriptWrites &out,
+                           std::string &error) const {
+        (void)address, (void)bytes, (void)free_from, (void)out;
+        error = "This game's texts aren't known.";
         return false;
     }
 };

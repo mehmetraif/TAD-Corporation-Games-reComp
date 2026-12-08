@@ -7,7 +7,9 @@
 
 #include <array>
 #include <map>
+#include <optional>
 #include <span>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -154,5 +156,17 @@ struct SoundCalls {
     std::map<int, std::vector<u32>> calls;
 };
 SoundCalls find_sound_calls(std::span<const u8> program);
+
+// The first even place in the program from `free_from` with n bytes of
+// 0xff (and 16 more round them), and the writes that make `p` into `rom`.
+std::optional<u32> free_place(const std::vector<u8> &rom, u32 free_from, size_t n);
+void changes(std::span<const u8> p, const std::vector<u8> &rom, ScriptWrites &out);
+
+// Inspect::texts(), fonts() and edit_text() (bloodbro_text.cpp). The fonts
+// are in gfx_banks()'s `text_bank`.
+std::vector<TextString> texts(std::span<const u8> program);
+std::vector<TextFont> fonts(int text_bank);
+bool edit_text(std::span<const u8> program, u32 address, const std::vector<u8> &bytes, u32 free_from, ScriptWrites &out,
+               std::string &error);
 
 }  // namespace tad::bloodbro

@@ -18,6 +18,7 @@
 #include "editor/catalog.h"
 #include "editor/document.h"
 #include "editor/picture.h"
+#include "editor/texts.h"
 #include "editor/sounds.h"
 #include "frontend/agent.h"
 #include "frontend/png.h"
@@ -244,6 +245,22 @@ void bloodbro(const fs::path &roms, const fs::path &tmp) {
 
 // Program ROM bytes, as scene maps are written: one undo step a stroke,
 // in the patch and the ROM files.
+// A text as typed and back (the Texts window).
+void text_typing() {
+    std::printf("texts: typed\n");
+    const std::vector<u8> bytes = {0x00, 'A', '{', ' ', 0x0c, 0xa1, '}'};
+    const std::string typed = text_typed(bytes);
+    check(typed == "{0}A{7b} {c}{a1}{7d}", "colours as {0}-{f}, braces and others by their codes");
+    std::vector<u8> back;
+    std::string error;
+    check(text_bytes(typed, back, error) && back == bytes, "and back");
+    check(text_bytes("{A}{0F}x", back, error) && back == std::vector<u8>{0x0a, 0x0f, 'x'}, "capitals too");
+    check(!text_bytes("\xc5\x9f", back, error), "a letter not in ASCII: refused");
+    check(!text_bytes("{ff}", back, error) && !text_bytes("{g}", back, error) && !text_bytes("{123}", back, error) &&
+              !text_bytes("{1", back, error),
+          "the end mark, and braces round no code: refused");
+}
+
 void program_bytes(const fs::path &roms) {
     std::printf("bloodbro: program ROM bytes\n");
     frontend::Session s;
@@ -354,6 +371,38 @@ void pictures(const fs::path &sets) {
     doc.read_tile(3, 101, back.data());
     check(back[5 * 16 + 6] == 12, "the sheet's cell is its tile");
     doc.undo();
+    // In cells of 2 x 2 tiles down their columns: tile 97 is under 96, 98
+    // right of it; and with an order of their own. Each tile marked first.
+    doc.begin_edit();
+    for (u32 i = 0; i < 8; ++i) {
+        std::vector<u8> pens(16 * 16);
+        doc.read_tile(3, 96 + i, pens.data());
+        pens[i] = static_cast<u8>(i + 1);
+        pens[255 - i] = static_cast<u8>(8 - i);
+        doc.write_tile(3, 96 + i, pens.data());
+    }
+    doc.end_edit();
+    p = sheet_picture(doc, 3, 96, 8, 2, 0, pen, {2, 2, true, {}});
+    const Picture by_tile = sheet_picture(doc, 3, 96, 8, 8, 0, pen);
+    const auto same_tile = [&](const Picture &a, int ax, int ay, int tile) {
+        for (int y = 0; y < 16; ++y)
+            for (int x = 0; x < 16; ++x)
+                if (a.px[static_cast<size_t>(ay + y) * a.w + ax + x] != by_tile.px[static_cast<size_t>(y) * by_tile.w + tile * 16 + x])
+                    return false;
+        return true;
+    };
+    check(!same_tile(by_tile, 16, 0, 2) && !same_tile(by_tile, 0, 0, 3), "(those tiles aren't all alike)");
+    check(p.w == 64 && p.h == 32 && same_tile(p, 0, 16, 1) && same_tile(p, 16, 0, 2) && same_tile(p, 32, 0, 4),
+          "a sheet in cells of 2 x 2 down columns, two a row");
+    p = sheet_picture(doc, 3, 96, 8, 2, 0, pen, {2, 2, false, {3, 2, 1, 0}});
+    check(same_tile(p, 0, 0, 3) && same_tile(p, 16, 16, 0) && same_tile(p, 32, 0, 7), "... and in an order of their own");
+    p.px[(16 + 2) * 64 + 16 + 2] = opaque(12);  // cell 0, its bottom right: tile 96
+    check(put_sheet_picture(doc, 3, 96, 8, 2, 0, p, pen, r, error, {2, 2, false, {3, 2, 1, 0}}) && r.tiles == 1,
+          "back, into the tile at that place");
+    doc.read_tile(3, 96, back.data());
+    check(back[2 * 16 + 2] == 12, "that tile");
+    doc.undo();
+    doc.undo();  // the marks
 
     // Sprite 0 on top; sprite 1 flipped, half under it; sprite 2 tile 100 again.
     std::vector<SpriteInfo> sprites(3);
@@ -793,6 +842,7 @@ int main(int argc, char **argv) {
     for (const char *b : {"cabal", "toki", "bloodbro", "exzisus"}) generic(b, sets / b);
     bloodbro(sets / "bloodbro", tmp);
     program_bytes(sets / "bloodbro");
+    text_typing();
     exzisus(sets / "exzisus", tmp);
     png(tmp);
     gif(tmp);

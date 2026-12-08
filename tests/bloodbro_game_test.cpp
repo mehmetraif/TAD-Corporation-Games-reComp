@@ -1572,6 +1572,74 @@ int main() {
     check(bloodbro::game_state(r.view(), scenes).section == "ending", "the ending");
     check(bloodbro::game_state(r.view(), {}).section.empty(), "no scenes known: nothing told");
 
+    // The texts: a printer (as the game's), three calls to it and the
+    // strings they print, made here.
+    std::printf("bloodbro: texts\n");
+    {
+        constexpr u32 kPrint = 0x400, kFree = 0x6000;
+        std::vector<u8> rom(0x8000, 0);
+        std::fill(rom.begin() + kFree, rom.end(), 0xff);
+        put8(rom, kPrint, {0x10, 0x18, 0x0c, 0x00, 0x00, 0xff, 0x67, 0x10, 0x0c, 0x00, 0x00, 0x0f, 0x63,
+                           0x04, 0x32, 0xc0, 0x60, 0xee, 0xe9, 0x48, 0xe1, 0x48, 0x60, 0xe8, 0x4e, 0x75});
+        // lea $8d8d4,a1; lea $500,a0; jsr print; rts
+        put16(rom, 0x100, {0x43f9, 0x0008, 0xd8d4, 0x41f9, 0x0000, 0x0500, 0x4eb9, 0x0000, kPrint, 0x4e75});
+        // lea $520(pc),a0; bsr.w print; rts
+        put16(rom, 0x120, {0x41fa, 0x520 - 0x122, 0x6100, kPrint - 0x126, 0x4e75});
+        // lea $540,a0; lea (0,a0,d0.w),a0; jsr print; rts: a table
+        put16(rom, 0x140, {0x41f9, 0x0000, 0x0540, 0x41f0, 0x0000, 0x4eb9, 0x0000, kPrint, 0x4e75});
+        put8(rom, 0x500, {0x00, 'H', 'E', 'L', 'L', 'O', 0xff});
+        put8(rom, 0x520, {0x03, 'P', 'C', 0xff});
+        put8(rom, 0x540, {0x00, 'A', 'B', 0xff, 0xff, 0x00, 'C', 'D', 0xff, 0xff, 0x00, 'E', 'F', 0xff, 0xff});
+        const auto find = [](const std::vector<TextString> &t, u32 a) -> const TextString * {
+            for (const TextString &x : t)
+                if (x.address == a) return &x;
+            return nullptr;
+        };
+        std::vector<TextString> t = bloodbro::texts(rom);
+        check(t.size() == 5, "five: one by a long, one by the pc, a table of three");
+        const TextString *hello = find(t, 0x500), *pc = find(t, 0x520), *table = find(t, 0x545);
+        check(hello && hello->bytes == std::vector<u8>{0, 'H', 'E', 'L', 'L', 'O'} && hello->row == 3 &&
+                  hello->column == 10 && hello->room == 6 && hello->movable && hello->used_at == std::vector<u32>{0x106},
+              "a string, where on screen, pointed at by a long: it can move");
+        check(pc && pc->row < 0 && !pc->movable && pc->used_at == std::vector<u32>{0x120},
+              "pointed at from the pc: it can't move; where it goes on screen not known");
+        check(table && table->bytes == std::vector<u8>{0, 'C', 'D'} && !table->movable && !table->what.empty() &&
+                  find(t, 0x54a),
+              "a table's entries, one after another");
+        ScriptWrites out;
+        std::string error;
+        const auto apply = [&](std::vector<u8> &r) {
+            for (const ScriptWrites::Write &w : out.writes) std::copy(w.bytes.begin(), w.bytes.end(), r.begin() + w.address);
+            out = {};
+        };
+        std::vector<u8> edited = rom;
+        check(bloodbro::edit_text(edited, 0x500, {0, 'H', 'I'}, kFree, out, error), "shorter: written");
+        apply(edited);
+        t = bloodbro::texts(edited);
+        check(find(t, 0x500) && find(t, 0x500)->bytes == std::vector<u8>{0, 'H', 'I'}, "where it was, ended sooner");
+        const std::vector<u8> longer = {2, 'H', 'E', 'L', 'L', 'O', ' ', 'T', 'H', 'E', 'R', 'E'};
+        check(bloodbro::edit_text(edited, 0x500, longer, kFree, out, error), "longer: written");
+        apply(edited);
+        t = bloodbro::texts(edited);
+        const u32 moved = (static_cast<u32>(edited[0x108]) << 24) | (static_cast<u32>(edited[0x109]) << 16) |
+                          (static_cast<u32>(edited[0x10a]) << 8) | edited[0x10b];
+        check(moved >= kFree && find(t, moved) && find(t, moved)->bytes == longer && find(t, moved)->row == 3,
+              "into free space, the lea pointing there");
+        check(bloodbro::edit_text(edited, moved, {2, 'O', 'K'}, kFree, out, error), "the moved one, written again");
+        apply(edited);
+        check(bloodbro::texts(edited).size() == 5, "still five");
+        check(!bloodbro::edit_text(rom, 0x520, {3, 'L', 'O', 'N', 'G'}, kFree, out, error) && out.writes.empty(),
+              "longer, pointed at from the pc: refused");
+        check(!bloodbro::edit_text(rom, 0x545, {0, 'L', 'O', 'N', 'G'}, kFree, out, error), "longer, in a table: refused");
+        check(bloodbro::edit_text(rom, 0x545, {0, 'X'}, kFree, out, error) && !out.writes.empty(), "shorter, in a table: written");
+        out = {};
+        check(!bloodbro::edit_text(rom, 0x501, {0}, kFree, out, error), "no text there: refused");
+        check(!bloodbro::edit_text(rom, 0x500, {0, 0xff}, kFree, out, error), "an end mark in it: refused");
+        const std::vector<TextFont> fonts = bloodbro::fonts(0);
+        check(fonts.size() == 5 && fonts[3].w == 4 && fonts[3].order.size() == 16 && fonts[3].count == 28 * 16,
+              "the fonts: the big one 4 x 4 a letter, 28 of them");
+    }
+
     std::printf("%s\n", failures ? "FAILED" : "all passed");
     return failures ? 1 : 0;
 }

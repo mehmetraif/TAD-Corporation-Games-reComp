@@ -697,7 +697,7 @@ std::vector<SceneInfo> find_scenes(std::span<const u8> p) {
 
 // The first even place from free_from with n bytes of 0xff, and 16 more
 // round them.
-static std::optional<u32> free_place(const std::vector<u8> &rom, u32 free_from, size_t n) {
+std::optional<u32> free_place(const std::vector<u8> &rom, u32 free_from, size_t n) {
     constexpr size_t kMargin = 16;
     size_t run = 0;
     for (size_t a = free_from; a < rom.size(); ++a) {
@@ -711,7 +711,7 @@ static std::optional<u32> free_place(const std::vector<u8> &rom, u32 free_from, 
 }
 
 // The bytes of `rom` that aren't as `p` has them, a run at a time.
-static void changes(std::span<const u8> p, const std::vector<u8> &rom, ScriptWrites &out) {
+void changes(std::span<const u8> p, const std::vector<u8> &rom, ScriptWrites &out) {
     for (size_t a = 0; a < rom.size();) {
         if (rom[a] == p[a]) {
             ++a;

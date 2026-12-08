@@ -153,6 +153,17 @@ public:
                         std::string &error) const override {
         return bloodbro::set_bonus_cans(rom(), cans, free_from, out, error);
     }
+    std::vector<TextString> texts() const override { return bloodbro::texts(rom()); }
+    std::vector<TextFont> fonts() const override {
+        const std::vector<GfxBank> banks = gfx_banks();
+        for (size_t i = 0; i < banks.size(); ++i)
+            if (banks[i].region == "txtiles") return bloodbro::fonts(static_cast<int>(i));
+        return {};
+    }
+    bool edit_text(u32 address, const std::vector<u8> &bytes, u32 free_from, ScriptWrites &out,
+                   std::string &error) const override {
+        return bloodbro::edit_text(rom(), address, bytes, free_from, out, error);
+    }
     Fades fades() const override { return bloodbro::fades(rom()); }
     bool edit_fades(const Fades &fades, u32 free_from, ScriptWrites &out, std::string &error) const override {
         return bloodbro::edit_fades(rom(), fades, free_from, out, error);

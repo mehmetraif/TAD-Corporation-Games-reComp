@@ -101,7 +101,7 @@ In address order:
 | 001000-0010c4 | the palette's fade steps: copy 001000, black 001036, grey 001054, a step 0010c4 |
 | 001108 | copies the palette buffer (086c5c) to the palette RAM |
 | 001158, 0011c8 | the game's fade in and fade out; 01085e and 0108ee are the attract mode's |
-| 004e9c | text printer: bytes 00-0f set the colour, ff ends, anything else is a character |
+| 004e9c | text printer: a0 the string, a1 where in the text RAM (08d800, 0x40 bytes a row); bytes 00-0f set the colour, ff ends, anything else is a character. 46 calls (see Texts) |
 | 0016d0, 01a422, 01a460 | animate an object; step its animation list |
 | 019fb0 | clears every object (fired things to enemies) |
 | 01a0cc | a free enemy slot, searched down from 081fc0 (20 slots) |
@@ -430,7 +430,7 @@ button skips it.
 |---|---|
 | 001438-001b64 | the debug viewer and sandbox, their helpers |
 | 00143c | writes 0xffff to 0c00c0 and 0c0080: not on this board (on Cabal's, 0c0080 is the flip latch) |
-| 004ed6, 004efe | printers of the big fonts (2 x 2 and 4 x 4 characters from 100 and 180); 004efe draws garbage, as this ROM's 180 font is 2 x 4 |
+| 004ed6, 004efe | printers of the big fonts: 004ed6 a 16 x 16 letter, 2 x 2 characters from 100 + (letter - 0x41) × 4; 004efe a 32 x 32 one, 4 x 4 from 180 + (letter - 0x41) × 16. Both would draw this ROM's fonts right; nothing calls them |
 | 004faa, 004fba, 004fde | hex and decimal number printers for the debug code (004f9e is used by the HUD) |
 | 000a4e, 000fe8, 001018, 00108c, 01075c, 01a12c, 024c4a | a wait, palette copies, a fade, an attract wait, a slot search, a boss part setup: no callers |
 | 00c4dc-00c71c | scene 1-4's older routine of each frame: three objects break and drop pieces. Alone, the boss never comes |
@@ -542,8 +542,27 @@ Character n is 16 bytes at n × 0x10 in both chips (`bb_05` planes 0-1, `bb_06` 
 
 | Characters | Offsets | What |
 |---|---|---|
-| 000-0ff | 0000-0fff | 8 x 8 characters; the printer (004e9c) takes ASCII codes |
-| 100-17f | 1000-17ff | a 16 x 16 font, 2 x 2 characters each, column by column |
-| 180-33f | 1800-33ff | a 16 x 32 font, 2 x 4 characters each |
+| 000-0ff | 0000-0fff | 8 x 8 characters; the printer (004e9c) takes ASCII codes: 20-7e the letters, a0-fe the same bold (a few signs differ), 00-1f and 80-9f the HUD's pieces |
+| 100-17f | 1000-17ff | a 16 x 16 font, 2 x 2 characters each, column by column: A-Z ! ? & and the name entry's space, rub and end (32 letters) |
+| 180-33f | 1800-33ff | a 32 x 32 font, 4 x 4 characters each: A-Z ! ? (28 letters). A letter is four 16 x 16 quarters, each column by column, the quarters column by column too (004efe's order: top row +0 +2 +8 +a) |
 | 340-3ff | 3400-3fff | whole words as characters |
 | 400-fff | 4000-ffff | mostly filler |
+
+### Texts
+
+The strings 004e9c prints, found by its calls: each loads the string into a0
+just before (lea abs.l, or lea d16(pc) where noted), and mostly where it goes
+into a1. A string loaded by a long can move: the editor's Texts window puts a
+longer one into free space and changes the long.
+
+| Strings | Printed by | What |
+|---|---|---|
+| 0046c8-004d3a (27) | 0046c0-004d26 | the DIP switch screen's labels and settings |
+| 005504 (pc) | 005522; 00554e clears it with 004eb6 | the stage card's word before the number |
+| 010e6e (pc) | 010eae | the high score table's header |
+| 0114ac-01151e (9) | 0112d6-0114a4 | the coin count screen's labels and the hidden scene select's prompt |
+| 0129a2, 0129c0 (pc) | 012aa4, 012ab4 | the title's two company lines |
+| 013b82-014370 (6) | 013b7a-014368 | the ending's text pages (see The ending) |
+| 01497c-0149a3 | 01490c | the rank line's difficulty names: 4 of 10 bytes, picked by 08000c / 2 |
+| 03ffe0 | 0114a4 | one character of the ROM's last bytes (the coin count screen) |
+

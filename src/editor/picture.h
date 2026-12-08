@@ -39,12 +39,20 @@ Picture block_picture(const Document &doc, const Block &block, const PenColour &
 bool put_block_picture(Document &doc, const Block &block, const Picture &picture, const PenColour &pen,
                        PutResult &result, std::string &error);
 
-// Tiles [first, first + count) of a bank in one colour, `per_row` to a row
-// (the last row's cells past the end are transparent and read nothing).
+// How a sheet groups its tiles: cells of w x h tiles (a font's letters),
+// numbered across rows, or down columns. 1 x 1: a tile a cell.
+struct SheetCells {
+    int w = 1, h = 1;
+    bool columns = false;
+    std::vector<int> order;  // if not empty: each place's tile in the cell, row by row (TextFont::order)
+};
+// Tiles [first, first + count) of a bank in one colour, `per_row` cells to
+// a row (the cells past the end are transparent and read nothing).
 Picture sheet_picture(const Document &doc, int bank, u32 first, u32 count, int per_row, u32 colour,
-                      const PenColour &pen);
+                      const PenColour &pen, const SheetCells &cells = {});
 bool put_sheet_picture(Document &doc, int bank, u32 first, u32 count, int per_row, u32 colour,
-                       const Picture &picture, const PenColour &pen, PutResult &result, std::string &error);
+                       const Picture &picture, const PenColour &pen, PutResult &result, std::string &error,
+                       const SheetCells &cells = {});
 
 // Sprites as the game puts them together, the first on top: a frame of a
 // character's animation (Inspect::frame_sprites), or sprites on screen. The

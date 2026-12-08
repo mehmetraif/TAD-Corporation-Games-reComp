@@ -64,6 +64,7 @@ add_library(tadcore STATIC
   src/boards/toki/toki_sets.cpp
   src/boards/bloodbro/bloodbro.cpp
   src/boards/bloodbro/bloodbro_game.cpp
+  src/boards/bloodbro/bloodbro_text.cpp
   src/boards/bloodbro/bloodbro_video.cpp
   src/boards/bloodbro/bloodbro_sets.cpp
   src/boards/exzisus/exzisus.cpp
@@ -81,7 +82,7 @@ target_compile_definitions(tadfrontend PUBLIC TADRECOMP_VERSION="${PROJECT_VERSI
 
 # --- editor model (no UI): tile edits, undo, patches ------------------------
 add_library(tadeditcore STATIC src/editor/catalog.cpp src/editor/document.cpp src/editor/picture.cpp src/editor/scene_trace.cpp src/editor/tile_trace.cpp
-  src/editor/sounds.cpp src/editor/timeline.cpp)
+  src/editor/sounds.cpp src/editor/texts.cpp src/editor/timeline.cpp)
 find_package(Threads REQUIRED)  # the database plays its scenes on a thread
 target_link_libraries(tadeditcore PUBLIC tadfrontend Threads::Threads)
 

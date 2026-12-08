@@ -68,7 +68,7 @@ games' own graphics. `scripts/editor-screenshots.sh` takes them again.
 | Window | |
 |--------|--|
 | Game | The game, running, in a white frame with a dark margin around it (20% of the picture's width at the sides, 10% of its height above and below), where marks and boxes off the picture show. Click it to give it the keyboard (the same keys as `tadrecomp`). Gamepads play it too, with `tadrecomp`'s buttons (the D-pad or left stick, A, B and X, Back for a coin, Start); the status line counts them, and its tooltip names them. With `--settings FILE` it reads that `settings.ini`'s `[gamepad1]`, `[gamepad2]` and `[controllers]`. On trackball sets (Cabal), the right stick rolls the trackball, and *Mouse as trackball* gives it the mouse: the mouse rolls it, the left and right buttons are fire 1 and 2, and Esc (or leaving the window) lets the mouse go. With *Sprite boxes*, each sprite on screen is outlined. Click a sprite to open its tiles in the editor; Ctrl+click adds it to the sprite group (see PNG in and out). On Blood Bros., a click on an enemy or an object goes to it in the Scenes window instead (its step in the Enemies tab, its record in the Objects tab); its sprite is in the right-click menu. Right-click for a menu of everything under the mouse, front to back: the sprites behind the one on top and, on Blood Bros., the enemy or object there and the scene layout's objects and marks; pick one there. *Layers* hides layers of the picture; right-click one to see it alone. On Blood Bros., *Hit boxes* and *Scene layout* (see below), and *Can't be hit*: players 1 and 2 blink as just after they come back and nothing hits them, so a scene can be played through; the timeline keeps it (it saves it as `shield`) and runs again with it. *Difficulty* is the board's DIP switch for it; *Game > DIP switches* has them all (each choice in its menu, the default marked, and *All as by default*). The game runs again from reset with them (on Blood Bros. the difficulty sets the rank each scene begins with, and the enemy scripts' branches on the rank go another way), and the timeline keeps them: it saves them when they aren't the defaults (`dips 2fff`, hex, with the settings changed after a `#`). F5 (or P, while the game has the keys) pauses, F6 steps a frame, F3 goes back to reset. While the game has the keys, the arrows, Space and Alt are its controls only, and Ctrl+Z (Left Ctrl and Z both fire) doesn't undo. |
-| Tiles | Every tile of a bank (text, background, foreground, sprites; each board has its own), in the colour you choose. Click a tile to open it. *W* and *H* open a block of several tiles as one picture. *Down columns* numbers the block's tiles down each column, as Blood Bros.' sprites do. *Sheet PNG out* and *in* take the whole bank as one picture. |
+| Tiles | Every tile of a bank (text, background, foreground, sprites; each board has its own), in the colour you choose. Click a tile to open it. *W* and *H* open a block of several tiles as one picture. *Down columns* numbers the block's tiles down each column, as Blood Bros.' sprites do. *Sheet PNG out* and *in* take the bank, or tiles *From* on (*Count* of them), as one picture, in cells of *W* x *H*. *Font* picks one of the text bank's fonts for it (Blood Bros.: 8 x 8, bold, 16 x 16, 32 x 32, the words): its tiles, a letter a cell, and a click opens a whole letter. |
 | Editor | The open tiles as one picture. Pencil, fill and picker tools: the left button uses one pen and the right button the other; X swaps them. It also has flip, copy/paste and clear, and PNG out and in. With the game paused, an edit shows on it at once: the frame on screen runs again with the new tiles, no step needed. |
 | Palette | The palette as the game has it at this moment. Click a colour of the bank you're on to draw in it. *Save* and *Load* write it out and read it back into the ROMs (see Colours). |
 | Tilemaps | A tilemap in video RAM, drawn whole. *Pick* opens a cell's tile; *Paint* puts the open tile into cells. On Blood Bros., paint goes into the scene's map in the program ROM too (see below). *Trace sources* finds where each cell's word came from in the program ROM, on Cabal, Toki and Blood Bros., and paint can go there (see below). |
@@ -82,6 +82,7 @@ games' own graphics. `scripts/editor-screenshots.sh` takes them again.
 | Players | Blood Bros. only: which character each player plays, and in which colour (Windows menu). See below. |
 | Fades | Blood Bros. only: the game's fades of the palette, in and out (Windows menu). See below. |
 | Debug | Blood Bros. only: the debug tools the game's code keeps but never runs, patched in or out (Windows menu). See below. |
+| Texts | Blood Bros. only: every string the program prints, typed over in place; see below. |
 | Sounds | Blood Bros. only: every sound the sound program has, which of them the game asks for, and the OKI's samples; each plays and goes out as a WAV. See below. |
 | Memory | The main CPU's work RAM as the game has it now, 16 bytes a row (Windows menu). The places the editor knows are tinted; hover over a byte for its name and what it's for, or pick one from the list. Click a byte and type a value: see *RAM edits* below. |
 
@@ -808,6 +809,28 @@ music, which loops, runs as long as *Music's length in a WAV* says.
 *Samples* lists the OKI's sample ROM, phrase by phrase, as its table has
 them; each plays and goes out as a WAV on its own.
 
+## Texts
+
+The Texts window lists the strings the program prints with its text
+printer, each found by the call that prints it: its address, where on the
+screen it goes (the text layer's row and column; some go on from where the
+text before ended), the text, and its bytes of the room it has. *Find*
+keeps the rows that have what you type.
+
+Type over a text and press Enter to write it into the program ROM (Esc,
+or clicking away, leaves it as it was); the game runs again with it. A
+colour byte is `{0}` to `{f}` and colours what comes after it, and any
+other byte goes by its code in two hex digits (`{a1}`: the bold font's
+`!`; `{7b}` is a brace). Only ASCII letters: the fonts have no others.
+Under the list, the text picked as the game prints it, in its colours, as
+you type.
+
+A shorter text ends sooner where it is. A longer one moves into the free
+space when the program points at it with a long (*+* by its bytes): each
+pointer changes to the copy. One the program points at from the pc, or
+picks from a table by its place, can't grow past its room; the window
+says so.
+
 ## Layers
 
 Each board draws its picture from a few layers, back to front:
@@ -854,9 +877,12 @@ Draw in any program: graphics go out as PNG and come back in.
 
 - **A block** (the Editor's *PNG out* and *PNG in*): the open tiles as one
   picture, in the colour you see.
-- **A whole bank** (the Tiles window's *Sheet PNG out* and *in*): every
-  tile of it as one sheet, in the Colour and with the Per row the window
-  has. Read it back with the same two.
+- **A whole bank, a run of tiles, a font** (the Tiles window's *Sheet PNG
+  out* and *in*): the tiles from *From* (*Count* of them, 0: to the end) as
+  one sheet, in cells of *W* x *H* tiles (down columns with *Down
+  columns*), *Per row* cells a row, in the Colour. *Font* sets them for one
+  of the text bank's fonts, a letter a cell. Read it back with the same
+  settings.
 - **A character**: the sprites it's made of, put together as the game draws
   them. In the Sprites window (or the Game, with Ctrl), Ctrl+click its
   sprites into the group, or click one and *Add touching*; *PNG out* and

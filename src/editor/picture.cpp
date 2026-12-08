@@ -258,49 +258,85 @@ bool put_block_picture(Document &doc, const Block &block, const Picture &picture
     return true;
 }
 
+namespace {
+
+// Where a sheet's tiles are: cells of cells.w x cells.h tiles, per_row to a
+// row. The tile (counted from the first) at a pixel, and its offset.
+struct SheetLayout {
+    int tw, th, per_row;
+    SheetCells cells;
+    u32 count;
+    int cell_w() const { return cells.w * tw; }
+    int cell_h() const { return cells.h * th; }
+    u32 cell_tiles() const { return static_cast<u32>(cells.w * cells.h); }
+    int width() const { return per_row * cell_w(); }
+    int height() const {
+        const u32 n = (count + cell_tiles() - 1) / cell_tiles();
+        return static_cast<int>((n + static_cast<u32>(per_row) - 1) / static_cast<u32>(per_row)) * cell_h();
+    }
+    // False: no tile there.
+    bool at(int x, int y, u32 &tile, int &offset) const {
+        const u32 cell = static_cast<u32>((y / cell_h()) * per_row + x / cell_w());
+        const int bx = (x % cell_w()) / tw, by = (y % cell_h()) / th;
+        const size_t place = static_cast<size_t>(by * cells.w + bx);
+        tile = cell * cell_tiles() +
+               static_cast<u32>(place < cells.order.size() ? cells.order[place]
+                                : cells.columns           ? bx * cells.h + by
+                                                          : by * cells.w + bx);
+        offset = (y % th) * tw + x % tw;
+        return tile < count;
+    }
+};
+
+bool layout_ok(const Document &doc, int bank, u32 count, int per_row, const SheetCells &cells) {
+    return bank_ok(doc, bank) && per_row > 0 && count && cells.w > 0 && cells.h > 0;
+}
+
+}  // namespace
+
 Picture sheet_picture(const Document &doc, int bank, u32 first, u32 count, int per_row, u32 colour,
-                      const PenColour &pen) {
+                      const PenColour &pen, const SheetCells &cells) {
     Picture p;
-    if (!bank_ok(doc, bank) || per_row <= 0 || !count) return p;
-    const int tw = doc.tile_w(bank), th = doc.tile_h(bank);
-    const int rows = static_cast<int>((count + static_cast<u32>(per_row) - 1) / static_cast<u32>(per_row));
-    p.w = per_row * tw;
-    p.h = rows * th;
+    if (!layout_ok(doc, bank, count, per_row, cells)) return p;
+    const SheetLayout l{doc.tile_w(bank), doc.tile_h(bank), per_row, cells, count};
+    p.w = l.width();
+    p.h = l.height();
     p.px.assign(static_cast<size_t>(p.w) * p.h, 0);
     const Pens pens(doc.banks()[static_cast<size_t>(bank)], colour, pen);
-    std::vector<u8> tile(static_cast<size_t>(tw) * th);
-    for (u32 i = 0; i < count; ++i) {
-        doc.read_tile(bank, first + i, tile.data());
-        const int cx = static_cast<int>(i % static_cast<u32>(per_row)) * tw;
-        const int cy = static_cast<int>(i / static_cast<u32>(per_row)) * th;
-        for (int y = 0; y < th; ++y)
-            for (int x = 0; x < tw; ++x)
-                p.px[static_cast<size_t>(cy + y) * p.w + cx + x] = pens.argb(tile[static_cast<size_t>(y * tw + x)]);
-    }
+    std::vector<u8> tile(static_cast<size_t>(l.tw) * l.th);
+    u32 read = UINT32_MAX;
+    for (int y = 0; y < p.h; ++y)
+        for (int x = 0; x < p.w; ++x) {
+            u32 i = 0;
+            int offset = 0;
+            if (!l.at(x, y, i, offset)) continue;
+            if (i != read) doc.read_tile(bank, first + (read = i), tile.data());
+            p.px[static_cast<size_t>(y) * p.w + x] = pens.argb(tile[static_cast<size_t>(offset)]);
+        }
     return p;
 }
 
 bool put_sheet_picture(Document &doc, int bank, u32 first, u32 count, int per_row, u32 colour,
-                       const Picture &picture, const PenColour &pen, PutResult &result, std::string &error) {
+                       const Picture &picture, const PenColour &pen, PutResult &result, std::string &error,
+                       const SheetCells &cells) {
     result = {};
-    if (!bank_ok(doc, bank) || per_row <= 0 || !count) {
+    if (!layout_ok(doc, bank, count, per_row, cells)) {
         error = "no tiles";
         return false;
     }
-    const int tw = doc.tile_w(bank), th = doc.tile_h(bank);
-    const int rows = static_cast<int>((count + static_cast<u32>(per_row) - 1) / static_cast<u32>(per_row));
-    if (!same_size(picture, per_row * tw, rows * th, error)) return false;
+    const SheetLayout l{doc.tile_w(bank), doc.tile_h(bank), per_row, cells, count};
+    if (!same_size(picture, l.width(), l.height(), error)) return false;
     const Pens pens(doc.banks()[static_cast<size_t>(bank)], colour, pen);
     TileWriter tiles(doc);
     for (int y = 0; y < picture.h; ++y)
         for (int x = 0; x < picture.w; ++x) {
-            const u32 i = static_cast<u32>((y / th) * per_row + x / tw);
             const u32 px = picture.px[static_cast<size_t>(y) * picture.w + x];
-            if (i >= count) {
+            u32 i = 0;
+            int offset = 0;
+            if (!l.at(x, y, i, offset)) {
                 result.outside += (px >> 24) >= 128;
                 continue;
             }
-            const int offset = (y % th) * tw + x % tw;
             tiles.set(bank, first + i, offset, pens.pick(px, tiles.now(bank, first + i, offset)), result);
         }
     tiles.write(result);
