@@ -48,6 +48,8 @@ std::vector<RamName> ram_names();
 // Inspect::edit_script() on `program`.
 bool edit_script(std::span<const u8> program, int scene, const ScriptEdit &edit, u32 free_from, ScriptWrites &out,
                  std::string &error);
+// Inspect::add_scene() on `program`.
+bool add_scene(std::span<const u8> program, int scene, bool empty, u32 free_from, ScriptWrites &out, std::string &error);
 // The instructions a setup's call to `routine` goes through to skip the
 // records in `skip` (record, its size), leaving their slots empty
 // (hide_objects()).

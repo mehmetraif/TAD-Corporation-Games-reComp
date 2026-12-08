@@ -325,6 +325,8 @@ private:
     void enemies_tab(const std::vector<SceneInfo> &scenes, const GameState &g, int scene);
     void objects_tab(const std::vector<SceneInfo> &scenes, int scene);
     void change_script(int scene, const ScriptEdit &edit);
+    // A new scene after scenes()[scene] (Inspect::add_scene()): one undo step.
+    void add_scene(int scene, bool empty);
     // Where the program ROM's free space begins: the 0xff bytes the dump
     // ends with.
     u32 free_from() const {
@@ -3835,11 +3837,29 @@ void App::scene_list(const std::vector<SceneInfo> &scenes, const GameState &g, i
                                         [&](const Section &x) { return x.scene == to && !x.name.starts_with("demo"); });
         if (played || timeline_has_only_a_new_game()) go_to_scene(to);
     }
+    // New scenes, after the one picked.
+    {
+        const bool any = shown >= 0 && shown < static_cast<int>(scenes.size());
+        const std::string name = any ? scenes[static_cast<size_t>(shown)].name : "";
+        ImGui::BeginDisabled(!any);
+        if (ImGui::Button(("Duplicate " + name).c_str())) add_scene(shown, false);
+        ImGui::SetItemTooltip("A copy of the scene right after it: the game plays it next. Its enemy script is its own "
+                              "(and most enemies' first move, where they come in; the others share it with the scene); "
+                              "it has the scene's maps, objects, colours, rank and bosses' gauge. No stage title "
+                              "before it. In the free space (PCB-compatible); one undo step.");
+        ImGui::SameLine();
+        if (ImGui::Button(("Add empty scene after " + name).c_str())) add_scene(shown, true);
+        ImGui::SetItemTooltip("A new scene right after it that looks as it does (maps, objects, colours) with no "
+                              "enemies: its script is a stop and Enemies is 0, so it ends at once (a boss scene's "
+                              "boss still comes: the scene's routine of each frame sends it). Put enemies in from the "
+                              "Step library (Enemies tab), then set Enemies to how many to beat.");
+        ImGui::EndDisabled();
+    }
     if (!ImGui::BeginTable("scenes", 6, flags)) return;
     ImGui::TableSetupScrollFreeze(0, 1);
     ImGui::TableSetupColumn("#");
     ImGui::TableSetupColumn("Scene");
-    ImGui::TableSetupColumn("Enemies");
+    ImGui::TableSetupColumn("Enemies", ImGuiTableColumnFlags_WidthFixed, 56 * scale_);
     ImGui::TableSetupColumn("Walk x");
     ImGui::TableSetupColumn("Maps (BG, FG)");
     ImGui::TableSetupColumn("On the timeline", ImGuiTableColumnFlags_WidthStretch);
@@ -3860,11 +3880,19 @@ void App::scene_list(const std::vector<SceneInfo> &scenes, const GameState &g, i
             ImGui::SetScrollHereY(0.5f);
             scroll_to_scene_ = -1;
         }
+        std::string more;
+        if (sc.added) {
+            // SceneInfo::look is a place in the game's own tables: the game's scene there.
+            const auto from = std::find_if(scenes.begin(), scenes.end(), [&](const SceneInfo &o) { return !o.added && o.look == sc.look; });
+            more += "\nadded in the editor: it has the colours, rank and bosses' gauge of " +
+                    (from != scenes.end() ? from->name : std::string("the scene it was made from"));
+        }
+        if (g.scene == static_cast<int>(i)) more += "\n*: on screen";
         ImGui::SetItemTooltip("its entry in the scene table: %05x\nthe routine that sets it up: %05x\n%zu objects, %zu script steps%s",
-                              sc.entry, sc.setup, sc.objects.size(), sc.steps.size(),
-                              g.scene == static_cast<int>(i) ? "\n*: on screen" : "");
+                              sc.entry, sc.setup, sc.objects.size(), sc.steps.size(), more.c_str());
         ImGui::TableNextColumn();
-        ImGui::Text("%d", sc.enemies);
+        if (int v = 0; rom_input("##gauge", sc.gauge, 0, &v)) set_rom(sc.gauge, std::clamp(v, 0, 255), static_cast<int>(i));
+        ImGui::SetItemTooltip("The enemy gauge: how many enemies the players beat to end the scene (0: it ends at once).");
         ImGui::TableNextColumn();
         ImGui::Text("%d-%d", sc.left, sc.right);
         ImGui::TableNextColumn();
@@ -4975,6 +5003,35 @@ void App::objects_tab(const std::vector<SceneInfo> &scenes, int scene) {
     }
     ImGui::EndTable();
     if (change) hide_objects(scene, change->first, change->second);
+}
+
+void App::add_scene(int scene, bool empty) {
+    ScriptWrites out;
+    std::string error;
+    if (!doc_.inspect().add_scene(scene, empty, free_from(), out, error)) {
+        message(error);
+        return;
+    }
+    doc_.begin_edit();
+    for (const ScriptWrites::Write &w : out.writes) doc_.write_bytes("maincpu", w.address, w.bytes);
+    doc_.end_edit();
+    if (doc_.sync() && paused_) timeline_.picture_changed();  // the scenes as they are now
+    // New games begin at the scene they did.
+    Inspect &in = doc_.inspect();
+    if (in.start_scene() > scene) in.set_start_scene(in.start_scene() + 1);
+    scene_pick_ = scroll_to_scene_ = scene + 1;
+    step_sel_.clear();
+    hot_step_ = 0;
+    // Every scene's setup reads its colours through the new tables, and the
+    // demos' scenes moved: the whole timeline runs again.
+    if (doc_.take_bytes_changed()) {
+        rom_changed(0);
+        traced_.stale = true;
+    }
+    const std::vector<SceneInfo> &scenes = in.scenes();
+    if (scene + 1 < static_cast<int>(scenes.size()))
+        message((empty ? "Added " : "Copied to ") + scenes[static_cast<size_t>(scene) + 1].name +
+                (empty ? ": no enemies yet; put some in from the Step library and set Enemies." : "."));
 }
 
 void App::hide_objects(int scene, const std::vector<u32> &hide, const std::vector<u32> &show) {

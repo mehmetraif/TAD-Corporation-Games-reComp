@@ -35,11 +35,16 @@ struct Code {
     // clear its first step's cells.
     std::array<u32, 3> fall{};
     u32 run_step = 0, clear_cells = 0;
+    // The routine of the enemies whose moves' commands are the handler
+    // table's, 08 among them: lea 1(a6), a6; movea.l (a6), a6 (go on
+    // there). Most enemies' (11, 12...); the others run commands of their
+    // own, with another 08 or none.
+    u32 moves_runner = 0;
 };
 
 // The objects a scene's setup routine puts on screen, from its start to its
 // first rts. It loads them in loops like:
-//   lea     records(pc), a0    41fa dddd
+//   lea     records(pc), a0    41fa dddd     (lea records, a0 in a copy)
 //   lea     slot, a1           43f9 xxxx xxxx
 //   moveq   #n, d7             7e0n
 //   jsr     object_a           4eb9 xxxx xxxx
@@ -82,6 +87,8 @@ std::vector<SceneObject> objects_of(std::span<const u8> p, const Code &code, u32
         const u16 w = word_at(p, a);
         if (w == 0x41fa) {
             a0 = a + 2 + static_cast<s16>(word_at(p, a + 2));
+        } else if (w == 0x41f9) {  // in a setup add_scene() copied
+            a0 = long_at(p, a + 2);
         } else if (w == 0x43f9) {
             a1 = long_at(p, a + 2);
         } else if (w == 0x4eb9 && a0 && a1) {
@@ -140,17 +147,23 @@ std::vector<SceneObject> objects_of(std::span<const u8> p, const Code &code, u32
 }
 
 // The first step of a scene's enemy script: its setup routine calls one
-// that sets it (move.l #script, $859e4: 23fc xxxx xxxx 0008 59e4).
+// that sets it (move.l #script, $859e4: 23fc xxxx xxxx 0008 59e4), or (a
+// scene add_scene() made) sets it itself, last.
 u32 script_of(std::span<const u8> p, u32 setup, u32 end) {
+    u32 script = 0;
     for (u32 a = setup; a + 6 <= end; a += 2) {
+        if (a + 10 <= end && word_at(p, a) == 0x23fc && long_at(p, a + 6) == ram::kScript) script = long_at(p, a + 2);
         if (word_at(p, a) != 0x4eb9) continue;
         const u32 to = long_at(p, a + 2);
         for (u32 b = to; b + 10 <= std::min<size_t>(p.size(), to + 0x40); b += 2) {
             if (word_at(p, b) == 0x4e75) break;
-            if (word_at(p, b) == 0x23fc && long_at(p, b + 6) == ram::kScript) return long_at(p, b + 2);
+            if (word_at(p, b) == 0x23fc && long_at(p, b + 6) == ram::kScript) {
+                script = long_at(p, b + 2);
+                break;
+            }
         }
     }
-    return 0;
+    return script;
 }
 
 // A spawn the editor hid (edit_script()) is the wait the spawn had, a jump
@@ -219,6 +232,7 @@ std::vector<SpawnStep> steps_of(std::span<const u8> p, const Code &code, u32 scr
                 const u32 routine = long_at(p, code.handlers + 4u * p[spawn]);
                 for (int t = 1; t < 0x50 && code.handlers; ++t)
                     if (long_at(p, code.handlers + 4u * t) == routine) st.alike.push_back(t);
+                st.own_moves = code.moves_runner && routine == code.moves_runner;
                 std::snprintf(buf, sizeof buf, "enemy %02x, hidden, then %d frames", p[spawn], st.wait.value);
                 st.text = buf;
                 size = hidden_size;
@@ -241,6 +255,7 @@ std::vector<SpawnStep> steps_of(std::span<const u8> p, const Code &code, u32 scr
                 const u32 routine = long_at(p, code.handlers + 4u * op);
                 for (int t = 1; t < 0x50 && code.handlers; ++t)
                     if (long_at(p, code.handlers + 4u * t) == routine) st.alike.push_back(t);
+                st.own_moves = code.moves_runner && routine == code.moves_runner;
                 std::snprintf(buf, sizeof buf, "enemy %02x, then %d frames", op, n);
                 st.text = buf;
             } else if (op < 0xf1) {
@@ -413,22 +428,101 @@ std::vector<SceneFall> falls_of(std::span<const u8> p, const Code &code, u32 fro
     return out;
 }
 
+// The game reads its scenes by their place in its tables (kScene, counted
+// from 0; 565a adds 1 to go on to the next): the scene loader
+//   lea     table, a0          41f9 xxxx xxxx
+//   lea     (a0,d0.w), a0      41f0 0000
+//   move.b  (a0)+, $85c29      13d8 0008 5c29
+// with 8 bytes a scene: its id, the enemy gauge, the left and right
+// limits, and the players' y; and after it, each scene's setup routine:
+//   lea     routines, a0       41f9 xxxx xxxx
+//   movea.l (a0,d0.w), a0      2070 0000
+//   jsr     (a0)               4e90
+constexpr std::array<int, 16> kLoader = {0x41, 0xf9, -1,   -1,   -1,   -1,   0x41, 0xf0,
+                                         0x00, 0x00, 0x13, 0xd8, 0x00, 0x08, 0x5c, 0x29};
+constexpr std::array<int, 12> kSetups = {0x41, 0xf9, -1, -1, -1, -1, 0x20, 0x70, 0x00, 0x00, 0x4e, 0x90};
+// The routine each frame, by the scene, as the setups' are called:
+//   move.b $85c28, d0; andi.w #$ff, d0; lsl.w #2, d0
+//   lea routines, a0; movea.l (a0,d0.w), a0; jsr (a0)
+constexpr std::array<int, 24> kPerFrame = {0x10, 0x39, 0x00, 0x08, 0x5c, 0x28, 0x02, 0x40, 0x00, 0xff, 0xe5, 0x48,
+                                           0x41, 0xf9, -1,   -1,   -1,   -1,   0x20, 0x70, 0x00, 0x00, 0x4e, 0x90};
+
+// What else reads the scene's place reads tables of the game's 20 scenes
+// with it: the colours (5554, 572e: 40800 + 600 a scene), the stage's title
+// when a stage begins (56da: each fourth scene; 56fe: 4d000 + 200), the
+// rank (14a34: 14828, by the difficulty too), the bosses' gauge (173ee:
+// by the stage) and others (158b8, 17318). A scene the editor adds
+// (add_scene()) has them as the scene it was made from: the tables, longer,
+// go into a block in the free space, and those reads go through a routine
+// of the block that gives that scene's place instead:
+//   look:  move.l a0, -(a7); moveq #0, d0; move.b $85c28, d0
+//          lea look(pc), a0; move.b (a0,d0.w), d0; movea.l (a7)+, a0; rts
+//   intro: the same from `intro`: 0 where a stage begins (its title first)
+//   add:   for the rank's add.b $85c28, d0: move.l a0, -(a7); move.w d1, -(a7)
+//          moveq #0, d1; move.b $85c28, d1; lea look(pc), a0
+//          add.b (a0,d1.w), d0; move.w (a7)+, d1; movea.l (a7)+, a0; rts
+//   last:  for the check after a scene, cmpi.b #$54, $85c29 (5-4: the
+//          ending next, else the next scene), which becomes jsr last; nop:
+//          movem.l d0/a0, -(a7); moveq #0, d0; move.b $85c28, d0;
+//          lsl.w #3, d0; lea scenes+8(pc), a0; tst.b (a0,d0.w);
+//          movem.l (a7)+, d0/a0; rts (equal: no scene after it, so the
+//          ending; a scene added after 5-4 plays first)
+// then "TADSCN" and the count (a word), and the tables: the scenes (8 bytes
+// each, then 8 zero bytes), the setups (longs), the routines of each frame
+// (longs), look and intro (a byte a scene each; a scene the editor added
+// has intro 82).
+constexpr std::array<u8, 6> kBlockMagic = {'T', 'A', 'D', 'S', 'C', 'N'};
+constexpr u32 kLookCode = 0, kIntroCode = 22, kAddCode = 44, kLastCode = 70, kBlockHead = 106;
+constexpr u8 kAddedIntro = 0x82;
+
+struct SceneTables {
+    u32 loader = 0, setups_lea = 0;  // where the leas of the scene table and the setups are
+    std::vector<u32> frame_leas;     // ... of the routines of each frame
+    u32 table = 0, setups = 0, frames = 0;
+    size_t count = 0;
+    std::vector<u8> look, intro;  // each scene's
+    u32 block = 0, block_end = 0; // the editor's block, if it has written one
+};
+
+std::optional<SceneTables> scene_tables(std::span<const u8> p) {
+    const auto loader = find(p, kLoader);
+    if (!loader) return std::nullopt;
+    const auto setups = find(p, kSetups, *loader, *loader + 0x400);
+    if (!setups) return std::nullopt;
+    SceneTables t;
+    t.loader = static_cast<u32>(*loader);
+    t.setups_lea = static_cast<u32>(*setups);
+    t.table = long_at(p, t.loader + 2);
+    t.setups = long_at(p, t.setups_lea + 2);
+    for (auto at = find(p, kPerFrame); at; at = find(p, kPerFrame, *at + 2)) {
+        const u32 routines = long_at(p, *at + 14);
+        if (routines == t.setups || (t.frames && routines != t.frames)) continue;
+        t.frames = routines;
+        t.frame_leas.push_back(static_cast<u32>(*at + 12));
+    }
+    while (t.count < 0xfe && t.table + t.count * 8 + 8 <= p.size() && p[t.table + t.count * 8] != 0) ++t.count;
+    if (t.table >= kBlockHead && std::equal(kBlockMagic.begin(), kBlockMagic.end(), p.begin() + t.table - 8) &&
+        word_at(p, t.table - 2) == t.count) {
+        const u32 look = t.table + static_cast<u32>((t.count + 1) * 8 + t.count * 8);
+        if (look + 2 * t.count <= p.size()) {
+            t.block = t.table - kBlockHead;
+            t.look.assign(p.begin() + look, p.begin() + look + t.count);
+            t.intro.assign(p.begin() + look + t.count, p.begin() + look + 2 * t.count);
+            t.block_end = look + static_cast<u32>(2 * t.count);
+            t.block_end += t.block_end & 1;
+        }
+    }
+    if (!t.block)
+        for (size_t i = 0; i < t.count; ++i) {
+            t.look.push_back(static_cast<u8>(i));
+            t.intro.push_back(static_cast<u8>(i & 3));
+        }
+    return t;
+}
+
 }  // namespace
 
 std::vector<SceneInfo> find_scenes(std::span<const u8> p) {
-    // The scene loader:
-    //   lea     table, a0          41f9 xxxx xxxx
-    //   lea     (a0,d0.w), a0      41f0 0000
-    //   move.b  (a0)+, $85c29      13d8 0008 5c29
-    // with 8 bytes a scene: its id, the enemy gauge, the left and right
-    // limits, and the players' y.
-    static constexpr std::array<int, 16> kLoader = {0x41, 0xf9, -1,   -1,   -1,   -1,   0x41, 0xf0,
-                                                   0x00, 0x00, 0x13, 0xd8, 0x00, 0x08, 0x5c, 0x29};
-    // ... and after it, each scene's setup routine:
-    //   lea     routines, a0       41f9 xxxx xxxx
-    //   movea.l (a0,d0.w), a0      2070 0000
-    //   jsr     (a0)               4e90
-    static constexpr std::array<int, 12> kSetups = {0x41, 0xf9, -1, -1, -1, -1, 0x20, 0x70, 0x00, 0x00, 0x4e, 0x90};
     // The routines that copy a 16x16 map into the background and foreground
     // layers: lea $8c000 (or $8d000), a1; move.w #15, d7; move.w #15, d6.
     static constexpr std::array<int, 14> kBgCopy = {0x43, 0xf9, 0x00, 0x08, 0xc0, 0x00, 0x3e,
@@ -447,11 +541,6 @@ std::vector<SceneInfo> find_scenes(std::span<const u8> p) {
     //   lea $818a0, a0 ... lea handlers(pc), a3; movea.l (a3,d0.w), a3; jsr (a3)
     static constexpr std::array<int, 6> kCallHandler = {0x26, 0x73, 0x00, 0x00, 0x4e, 0x93};
     static constexpr std::array<int, 6> kEnemies = {0x41, 0xf9, 0x00, 0x08, 0x18, 0xa0};
-    // The routine each frame, by the scene, as the setups' are called:
-    //   move.b $85c28, d0; andi.w #$ff, d0; lsl.w #2, d0
-    //   lea routines, a0; movea.l (a0,d0.w), a0; jsr (a0)
-    static constexpr std::array<int, 24> kPerFrame = {0x10, 0x39, 0x00, 0x08, 0x5c, 0x28, 0x02, 0x40, 0x00, 0xff, 0xe5, 0x48,
-                                                      0x41, 0xf9, -1,   -1,   -1,   -1,   0x20, 0x70, 0x00, 0x00, 0x4e, 0x90};
     // What falls (falls_of()). Each starts: move.l a2, $50(a1); bset #2, 1(a1)
     // then the sprite's: move.w (a0)+, 8(a1); move.w (a0)+, $1c(a1)
     // the layer's: move.l #0, $18(a1); move.l #0, $1c(a1), and with its
@@ -467,16 +556,19 @@ std::vector<SceneInfo> find_scenes(std::span<const u8> p) {
     static constexpr std::array<int, 22> kClearCells = {0x11, 0x7c, 0x00, 0x00, 0x00, 0x00, 0x70, 0x00, 0x22, 0x68, 0x00,
                                                         0x14, 0x24, 0x68, 0x00, 0x34, 0x32, 0x19, 0x6b, 0x04, 0x34, 0xc0};
     // tst.b 0(a0); beq; btst #1, 1(a0); bne; movea.l $14(a0), a1; movea.l $34(a0), a2; move.w (a1)+, d0; bmi; move.w d0, (a2)+
+    // movea.l $34(a0), a6; moveq #0, d0; move.b $30(a0), d0; lsl.l #2, d0;
+    // lea handlers(pc), a3; movea.l (a3,d0.w), a3; jsr (a3)
+    static constexpr std::array<int, 22> kMovesRunner = {0x2c, 0x68, 0x00, 0x34, 0x70, 0x00, 0x10, 0x28,
+                                                         0x00, 0x30, 0xe5, 0x88, 0x47, 0xfa, -1,   -1,
+                                                         0x26, 0x73, 0x00, 0x00, 0x4e, 0x93};
     static constexpr std::array<int, 28> kRunStep = {0x4a, 0x28, 0x00, 0x00, 0x67, -1,   0x08, 0x28, 0x00, 0x01,
                                                      0x00, 0x01, 0x66, -1,   0x22, 0x68, 0x00, 0x14, 0x24, 0x68,
                                                      0x00, 0x34, 0x30, 0x19, 0x6b, 0x04, 0x34, 0xc0};
 
-    const auto loader = find(p, kLoader);
-    if (!loader) return {};
-    const auto setups = find(p, kSetups, *loader, *loader + 0x400);
+    const std::optional<SceneTables> tables = scene_tables(p);
     const auto bg_copy = find(p, kBgCopy), fg_copy_at = find(p, fg_copy);
-    if (!setups || !bg_copy || !fg_copy_at) return {};
-    const u32 table = long_at(p, *loader + 2), routines = long_at(p, *setups + 2);
+    if (!tables || !bg_copy || !fg_copy_at) return {};
+    const u32 table = tables->table, routines = tables->setups, per_frame = tables->frames;
     Code code;
     if (const auto a = find(p, kObjectA)) code.object_a = static_cast<u32>(*a);
     if (const auto b = find(p, kObjectB)) code.object_b = static_cast<u32>(*b);
@@ -491,20 +583,28 @@ std::vector<SceneInfo> find_scenes(std::span<const u8> p) {
     if (const auto a = find(p, fall_tiles)) code.fall[2] = static_cast<u32>(*a);
     if (const auto a = find(p, kClearCells)) code.clear_cells = static_cast<u32>(*a);
     if (const auto a = find(p, kRunStep)) code.run_step = static_cast<u32>(*a);
-    u32 per_frame = 0;
-    for (auto at = find(p, kPerFrame); at; at = find(p, kPerFrame, *at + 2))
-        if (long_at(p, *at + 14) != routines) {
-            per_frame = long_at(p, *at + 14);
-            break;
-        }
+    if (const auto a = find(p, kMovesRunner)) {
+        const u32 table = static_cast<u32>(*a + 14 + static_cast<s16>(word_at(p, *a + 14)));
+        const u32 jump = table + 8 * 4 + 4 <= p.size() ? long_at(p, table + 8 * 4) : 0;
+        static constexpr std::array<int, 8> kJump = {0x4d, 0xee, 0x00, 0x01, 0x2c, 0x56, 0x4e, 0x75};
+        if (jump && find(p, kJump, jump, jump + 8)) code.moves_runner = static_cast<u32>(*a);
+    }
 
     std::vector<SceneInfo> out;
-    for (u32 i = 0; i < 64; ++i) {
+    for (u32 i = 0; i < tables->count; ++i) {
         const u32 at = table + i * 8;
-        if (at + 8 > p.size() || p[at] == 0) break;
         SceneInfo s;
+        s.id = p[at];
         s.name = scene_name(p[at]);
+        s.look = tables->look[i];
+        s.added = tables->intro[i] == kAddedIntro;
+        if (s.added) {
+            // 1-1b, 1-1c...: after the scenes of that id before it.
+            const auto same = std::count_if(out.begin(), out.end(), [&](const SceneInfo &o) { return o.id == s.id; });
+            s.name += static_cast<char>('a' + std::min<std::ptrdiff_t>(same, 25));
+        }
         s.enemies = p[at + 1];
+        s.gauge = rom_byte(p, at + 1);
         s.left = p[at + 2];
         s.right = p[at + 3];
         s.entry = at;
@@ -585,7 +685,8 @@ static void changes(std::span<const u8> p, const std::vector<u8> &rom, ScriptWri
 // hidden_spawn() says. A copy comes right after its spawn, which then waits
 // none (the copy waits what it did, so the steps after come as they did),
 // with moves of its own: the spawn's first move (01: where it comes in),
-// kCopyDx to the right, then a jump (08) on to the spawn's moves after it.
+// kCopyDx to the right, then a jump (08) on to the spawn's moves after it
+// (only for the types that SpawnStep::own_moves says read that jump).
 bool edit_script(std::span<const u8> p, int scene, const ScriptEdit &edit, u32 free_from, ScriptWrites &out,
                  std::string &error) {
     constexpr int kCopyDx = 16;
@@ -603,6 +704,16 @@ bool edit_script(std::span<const u8> p, int scene, const ScriptEdit &edit, u32 f
         return false;
     }
     const auto has = [](const std::vector<u32> &v, u32 a) { return std::find(v.begin(), v.end(), a) != v.end(); };
+    for (const SpawnStep &st : steps)
+        if (st.kind == K::Spawn && st.x && !st.own_moves && has(edit.copy, st.at)) {
+            char buf[160];
+            std::snprintf(buf, sizeof buf,
+                          "Enemy %02x can't be copied: its type reads its moves its own way, so a copy can't have "
+                          "moves of its own yet.",
+                          st.type.value);
+            error = buf;
+            return false;
+        }
 
     // Each step's size. One that goes on to the next has to have it right
     // after, as they'll be written one after the other.
@@ -652,6 +763,7 @@ bool edit_script(std::span<const u8> p, int scene, const ScriptEdit &edit, u32 f
     std::vector<std::pair<size_t, size_t>> owns;  // ... at a place in `code`
     std::vector<std::pair<size_t, size_t>> own_moves;  // ... at copy_moves[i]
     std::vector<std::vector<u8>> copy_moves;
+    std::map<u32, size_t> fresh_moves;  // a spawn's moves -> their copy in copy_moves (ScriptEdit::fresh)
     std::vector<size_t> copies;
     const auto put8 = [&](u8 b) { code.push_back(b); };
     const auto put32 = [&](u32 v) {
@@ -706,7 +818,20 @@ bool edit_script(std::span<const u8> p, int scene, const ScriptEdit &edit, u32 f
         const u8 wait = static_cast<u8>(st.wait.value);
         const bool hidden = (st.hidden || has(edit.hide, st.at)) && !has(edit.show, st.at);
         const bool copy = has(edit.copy, st.at);
-        spawn(type, copy ? 0 : wait, st.moves, hidden);
+        const size_t m0 = spawn(type, copy ? 0 : wait, st.moves, hidden);
+        if (edit.fresh && st.x && st.own_moves && st.moves + 12 <= p.size()) {
+            // Moves of its own (one for the spawns that shared them).
+            if (!fresh_moves.count(st.moves)) {
+                std::vector<u8> mv(p.begin() + st.moves, p.begin() + st.moves + 12);
+                const u32 rest = st.moves + 12;
+                for (const u8 b : {u8{0x08}, u8{0}, static_cast<u8>(rest >> 24), static_cast<u8>(rest >> 16),
+                                   static_cast<u8>(rest >> 8), static_cast<u8>(rest)})
+                    mv.push_back(b);
+                fresh_moves[st.moves] = copy_moves.size();
+                copy_moves.push_back(std::move(mv));
+            }
+            own_moves.push_back({m0, fresh_moves[st.moves]});
+        }
         if (!copy) continue;
         copies.push_back(code.size());
         const size_t m = spawn(type, wait, st.moves, false);
@@ -744,22 +869,24 @@ bool edit_script(std::span<const u8> p, int scene, const ScriptEdit &edit, u32 f
 
     std::vector<u8> rom(p.begin(), p.end());
     // Where the editor put the script before: free again.
-    if (std::all_of(steps.begin(), steps.end(), [&](const SpawnStep &st) { return st.at >= free_from; }))
+    if (!edit.fresh && std::all_of(steps.begin(), steps.end(), [&](const SpawnStep &st) { return st.at >= free_from; }))
         for (size_t i = 0; i < steps.size(); ++i)
             std::fill(rom.begin() + steps[i].at, rom.begin() + steps[i].at + size[i], u8{0xff});
     const auto place = [&](size_t n) { return free_place(rom, free_from, n); };
     const auto set32 = [](std::vector<u8> &v, size_t at, u32 value) {
         for (int i = 0; i < 4; ++i) v[at + i] = static_cast<u8>(value >> (24 - 8 * i));
     };
-    for (auto &[at, i] : own_moves) {
+    std::vector<u32> moves_at(copy_moves.size());
+    for (size_t i = 0; i < copy_moves.size(); ++i) {
         const std::optional<u32> m = place(copy_moves[i].size());
         if (!m) {
             error = "The program ROM has no room left for it.";
             return false;
         }
         std::copy(copy_moves[i].begin(), copy_moves[i].end(), rom.begin() + *m);
-        set32(code, at, *m);
+        moves_at[i] = *m;
     }
+    for (auto &[at, i] : own_moves) set32(code, at, moves_at[i]);
     const std::optional<u32> base = place(code.size());
     if (!free_from || !base) {
         error = "The program ROM has no room left for it.";
@@ -771,7 +898,7 @@ bool edit_script(std::span<const u8> p, int scene, const ScriptEdit &edit, u32 f
     std::copy(code.begin(), code.end(), rom.begin() + *base);
     // What sets the script (move.l #step, $859e4) of a step that moved;
     // in a new order, the scene's begins with its first step.
-    for (size_t a = 0; a + 10 <= rom.size(); a += 2) {
+    for (size_t a = 0; a + 10 <= rom.size() && !edit.fresh; a += 2) {
         if (word_at(rom, a) != 0x23fc || long_at(rom, a + 6) != ram::kScript) continue;
         if (!edit.order.empty() && long_at(rom, a + 2) == sc.script) set32(rom, a + 2, *base);
         else if (const auto it = to.find(long_at(rom, a + 2)); it != to.end())
@@ -781,6 +908,329 @@ bool edit_script(std::span<const u8> p, int scene, const ScriptEdit &edit, u32 f
     for (const auto &[at, place_in_code] : to) out.moved.push_back({at, *base + static_cast<u32>(place_in_code)});
     for (const size_t c : copies) out.copies.push_back(*base + static_cast<u32>(c));
     for (const size_t a : added) out.added.push_back(*base + static_cast<u32>(a));
+    changes(p, rom, out);
+    return true;
+}
+
+namespace {
+
+// A scene's setup routine, copied to run from anywhere: up to its first rts,
+// a pc-relative lea made absolute (lea d16(pc), An: 41fa -> lea abs.l, An:
+// 41f9), a bsr.w a jsr, a dbra pointed at where its loop went, a call
+// through a stub of hide_objects() through a copy of the stub (put in
+// `rom`); and the script set where the scene's is (script_of()): move.l
+// #script, $859e4 after the call that sets it, or in place of the setup's
+// own (else before the rts). What else setups have is copied as it is;
+// anything other: nullopt.
+std::optional<std::vector<u8>> copy_setup(std::vector<u8> &rom, u32 setup, u32 script, u32 free_from,
+                                          std::string &error) {
+    std::vector<u8> out;
+    const auto w16 = [&](u32 v) {
+        out.push_back(static_cast<u8>(v >> 8));
+        out.push_back(static_cast<u8>(v));
+    };
+    const auto w32 = [&](u32 v) {
+        w16(v >> 16);
+        w16(v);
+    };
+    std::map<u32, size_t> where;                // an instruction's address -> where its copy is
+    std::vector<std::pair<size_t, u32>> dbras;  // a dbra's displacement in `out`, where it went
+    const auto set_script = [&] {
+        w16(0x23fc);
+        w32(script);
+        w32(ram::kScript);
+    };
+    bool set = false;
+    u32 a = setup;
+    for (int n = 0;; ++n) {
+        if (n > 1000 || a + 10 > rom.size()) {
+            error = "The scene's setup routine doesn't end where the editor can see.";
+            return std::nullopt;
+        }
+        where[a] = out.size();
+        const u16 w = word_at(rom, a);
+        const auto copy = [&](size_t k) {
+            out.insert(out.end(), rom.begin() + a, rom.begin() + a + k);
+            a += static_cast<u32>(k);
+        };
+        if (w == 0x4e75) {
+            if (!set) set_script();
+            w16(0x4e75);
+            break;
+        }
+        if (w == 0x4eb9) {
+            u32 to = long_at(rom, a + 2);
+            if (word_at(rom, to) == 0xb1fc) {
+                // hide_objects()'s stub: its tests, its jmp, its skips.
+                u32 b = to;
+                size_t k = 0;
+                while (b + 10 <= rom.size() && word_at(rom, b) == 0xb1fc && word_at(rom, b + 6) == 0x6700) b += 10, ++k;
+                if (word_at(rom, b) != 0x4ef9) {
+                    error = "The setup's call goes somewhere the editor didn't put it.";
+                    return std::nullopt;
+                }
+                const std::vector<u8> stub(rom.begin() + to, rom.begin() + to + k * 18 + 6);
+                const std::optional<u32> at = free_place(rom, free_from, stub.size());
+                if (!at) {
+                    error = "The program ROM has no room left for it.";
+                    return std::nullopt;
+                }
+                std::copy(stub.begin(), stub.end(), rom.begin() + *at);
+                to = *at;
+            }
+            w16(0x4eb9);
+            w32(to);
+            if (script_of(rom, a, a + 6)) {
+                set_script();
+                set = true;
+            }
+            a += 6;
+        } else if (w == 0x23fc && long_at(rom, a + 6) == ram::kScript) {
+            set_script();
+            set = true;
+            a += 10;
+        } else if (w == 0x6100) {  // bsr.w: jsr
+            w16(0x4eb9);
+            w32(a + 2 + static_cast<u32>(static_cast<s16>(word_at(rom, a + 2))));
+            a += 4;
+        } else if ((w & 0xf1ff) == 0x41fa) {  // lea d16(pc), An: lea abs.l, An
+            w16(w - 1u);
+            w32(a + 2 + static_cast<u32>(static_cast<s16>(word_at(rom, a + 2))));
+            a += 4;
+        } else if ((w & 0xfff8) == 0x51c8) {  // dbra
+            w16(w);
+            dbras.push_back({out.size(), a + 2 + static_cast<u32>(static_cast<s16>(word_at(rom, a + 2)))});
+            w16(0);
+            a += 4;
+        } else if ((w & 0xf100) == 0x7000 || w == 0x4e71) {  // moveq, nop
+            copy(2);
+        } else if ((w & 0xf1f8) == 0x41e8 || (w & 0xf1ff) == 0x117c || (w & 0xf1ff) == 0x317c) {
+            copy(4 + ((w & 0xf1f8) == 0x41e8 ? 0 : 2));  // lea d16(An), An; move.b/w #, d16(An)
+        } else if ((w & 0xf1ff) == 0x41f9) {  // lea abs.l, An
+            copy(6);
+        } else if (w == 0x08f9 || w == 0x08b9 || w == 0x0879 || w == 0x0839 || w == 0x13fc || w == 0x33fc ||
+                   (w & 0xf1ff) == 0x217c) {  // bset/bclr/bchg/btst #n, abs.l; move.b/w #, abs.l; move.l #, d16(An)
+            copy(8);
+        } else if (w == 0x23fc) {  // move.l #, abs.l
+            copy(10);
+        } else {
+            char why[96];
+            std::snprintf(why, sizeof why, "The scene's setup routine has code the editor can't copy (%04x at %05x).", w, a);
+            error = why;
+            return std::nullopt;
+        }
+    }
+    for (const auto &[at, to] : dbras) {
+        const auto it = where.find(to);
+        if (it == where.end()) {
+            error = "A loop of the scene's setup routine goes outside it.";
+            return std::nullopt;
+        }
+        const u16 d = static_cast<u16>(static_cast<s32>(it->second) - static_cast<s32>(at));
+        out[at] = static_cast<u8>(d >> 8);
+        out[at + 1] = static_cast<u8>(d);
+    }
+    return out;
+}
+
+}  // namespace
+
+bool add_scene(std::span<const u8> p, int scene, bool empty, u32 free_from, ScriptWrites &out, std::string &error) {
+    out = {};
+    const std::vector<SceneInfo> scenes = find_scenes(p);
+    const std::optional<SceneTables> t = scene_tables(p);
+    if (!t || t->frame_leas.empty() || scenes.size() != t->count) {
+        error = "The game's scene tables weren't found.";
+        return false;
+    }
+    if (scene < 0 || scene >= static_cast<int>(scenes.size())) {
+        error = "There's no such scene.";
+        return false;
+    }
+    if (t->count >= 0xfe) {
+        error = "The game can't have more scenes.";
+        return false;
+    }
+    const SceneInfo &sc = scenes[static_cast<size_t>(scene)];
+    if (!sc.setup || (!empty && !sc.script)) {
+        error = "The scene's setup or enemy script wasn't found.";
+        return false;
+    }
+    if (!free_from) {
+        error = "The program ROM has no room left for it.";
+        return false;
+    }
+    std::vector<u8> rom(p.begin(), p.end());
+    const auto put = [&](const std::vector<u8> &bytes) -> std::optional<u32> {
+        const std::optional<u32> at = free_place(rom, free_from, bytes.size());
+        if (at) std::copy(bytes.begin(), bytes.end(), rom.begin() + *at);
+        return at;
+    };
+    const auto set32 = [&](size_t at, u32 v) {
+        for (int i = 0; i < 4; ++i) rom[at + i] = static_cast<u8>(v >> (24 - 8 * i));
+    };
+
+    // Its enemy script: a copy of the scene's, or a stop.
+    u32 script = 0;
+    if (empty) {
+        if (const auto at = put({0x00, 0x00})) script = *at;
+    } else {
+        ScriptEdit e;
+        e.fresh = true;
+        ScriptWrites w;
+        if (!edit_script(rom, scene, e, free_from, w, error)) return false;
+        for (const ScriptWrites::Write &wr : w.writes) std::copy(wr.bytes.begin(), wr.bytes.end(), rom.begin() + wr.address);
+        for (const auto &[from, to] : w.moved)
+            if (from == sc.script) script = to;
+    }
+    if (!script) {
+        error = "The program ROM has no room left for it.";
+        return false;
+    }
+    // Its setup.
+    const std::optional<std::vector<u8>> setup_code = copy_setup(rom, sc.setup, script, free_from, error);
+    if (!setup_code) return false;
+    const std::optional<u32> setup = put(*setup_code);
+    if (!setup) {
+        error = "The program ROM has no room left for it.";
+        return false;
+    }
+
+    // The tables, with it after the scene.
+    const size_t n = t->count + 1, at = static_cast<size_t>(scene) + 1;
+    std::vector<std::array<u8, 8>> entries(t->count);
+    std::vector<u32> setups(t->count), frames(t->count);
+    for (size_t i = 0; i < t->count; ++i) {
+        std::copy(rom.begin() + t->table + i * 8, rom.begin() + t->table + i * 8 + 8, entries[i].begin());
+        setups[i] = long_at(rom, t->setups + i * 4);
+        frames[i] = long_at(rom, t->frames + i * 4);
+    }
+    std::vector<u8> look = t->look, intro = t->intro;
+    entries.insert(entries.begin() + static_cast<std::ptrdiff_t>(at), entries[static_cast<size_t>(scene)]);
+    if (empty) entries[at][1] = 0;  // no enemies to beat: it ends at once till it has some
+    setups.insert(setups.begin() + static_cast<std::ptrdiff_t>(at), *setup);
+    frames.insert(frames.begin() + static_cast<std::ptrdiff_t>(at), frames[static_cast<size_t>(scene)]);
+    look.insert(look.begin() + static_cast<std::ptrdiff_t>(at), look[static_cast<size_t>(scene)]);
+    intro.insert(intro.begin() + static_cast<std::ptrdiff_t>(at), kAddedIntro);
+
+    // The block the editor wrote before: free again (after what reads the
+    // scene's place is found: its routines are in it).
+    const auto in_old = [&](u32 a) { return t->block && a >= t->block && a < t->block_end; };
+    std::vector<std::pair<u32, u32>> reads;  // where the scene's place is read, the routine (kLookCode...) it'll go through
+    for (u32 a = 0; a + 16 <= p.size(); a += 2) {
+        if (in_old(a)) continue;
+        const u16 w = word_at(p, a);
+        if (w == 0x4eb9 && t->block) {
+            const u32 to = long_at(p, a + 2);
+            if (to == t->block + kLookCode || to == t->block + kIntroCode || to == t->block + kAddCode ||
+                to == t->block + kLastCode)
+                reads.push_back({a, to - t->block});
+            continue;
+        }
+        // The check for the last scene: cmpi.b #$54, $85c29; bne.w next.
+        if (w == 0x0c39 && word_at(p, a + 2) == 0x0054 && long_at(p, a + 4) == ram::kSceneId &&
+            word_at(p, a + 8) == 0x6600) {
+            reads.push_back({a, kLastCode});
+            continue;
+        }
+        if ((w != 0x1039 && w != 0xd039) || long_at(p, a + 2) != ram::kScene) continue;
+        if (w == 0xd039) {
+            reads.push_back({a, kAddCode});
+            continue;
+        }
+        const u32 b = a + 6;
+        if (word_at(p, b) == 0x0200 && word_at(p, b + 2) == 0x0003) {
+            reads.push_back({a, kIntroCode});
+            continue;
+        }
+        // One of the tables (as the loader, the setups' call and the
+        // routine of each frame read them): the scene's own place.
+        const u32 to = long_at(p, b + 8);
+        if (word_at(p, b) == 0x0240 && word_at(p, b + 2) == 0x00ff &&
+            (word_at(p, b + 4) == 0xe748 || word_at(p, b + 4) == 0xe548) && word_at(p, b + 6) == 0x41f9 &&
+            (to == t->table || to == t->setups || to == t->frames))
+            continue;
+        reads.push_back({a, kLookCode});
+    }
+    if (t->block) std::fill(rom.begin() + t->block, rom.begin() + t->block_end, u8{0xff});
+
+    // The block.
+    std::vector<u8> b;
+    const auto b16 = [&](u32 v) {
+        b.push_back(static_cast<u8>(v >> 8));
+        b.push_back(static_cast<u8>(v));
+    };
+    const u32 table_at = kBlockHead, setups_at = table_at + static_cast<u32>((n + 1) * 8),
+              frames_at = setups_at + static_cast<u32>(n * 4), look_at = frames_at + static_cast<u32>(n * 4),
+              intro_at = look_at + static_cast<u32>(n);
+    for (const u32 table : {look_at, intro_at}) {  // look, intro
+        for (const u32 v : {0x2f08u, 0x7000u, 0x1039u, ram::kScene >> 16, ram::kScene & 0xffff, 0x41fau})
+            b16(v);
+        b16(table - static_cast<u32>(b.size()));
+        for (const u32 v : {0x1030u, 0x0000u, 0x205fu, 0x4e75u})
+            b16(v);
+    }
+    for (const u32 v : {0x2f08u, 0x3f01u, 0x7200u, 0x1239u, ram::kScene >> 16, ram::kScene & 0xffff, 0x41fau}) b16(v);
+    b16(look_at - static_cast<u32>(b.size()));
+    for (const u32 v : {0xd030u, 0x1000u, 0x321fu, 0x205fu, 0x4e75u}) b16(v);
+    for (const u32 v : {0x48e7u, 0x8080u, 0x7000u, 0x1039u, ram::kScene >> 16, ram::kScene & 0xffff, 0xe748u, 0x41fau})
+        b16(v);
+    b16(table_at + 8 - static_cast<u32>(b.size()));
+    for (const u32 v : {0x4a30u, 0x0000u, 0x4cdfu, 0x0101u, 0x4e75u}) b16(v);
+    b.insert(b.end(), kBlockMagic.begin(), kBlockMagic.end());
+    b16(static_cast<u32>(n));
+    if (b.size() != kBlockHead) {
+        error = "The editor's scene block came out wrong.";
+        return false;
+    }
+    for (const auto &e : entries) b.insert(b.end(), e.begin(), e.end());
+    b.insert(b.end(), 8, u8{0});
+    b.resize(b.size() + n * 8);
+    const auto set_b32 = [&](size_t i, u32 v) {
+        for (int k = 0; k < 4; ++k) b[i + static_cast<size_t>(k)] = static_cast<u8>(v >> (24 - 8 * k));
+    };
+    for (size_t i = 0; i < n; ++i) {
+        set_b32(setups_at + i * 4, setups[i]);
+        set_b32(frames_at + i * 4, frames[i]);
+    }
+    b.insert(b.end(), look.begin(), look.end());
+    b.insert(b.end(), intro.begin(), intro.end());
+    if (b.size() & 1) b.push_back(0xff);
+    const std::optional<u32> block = put(b);
+    if (!block) {
+        error = "The program ROM has no room left for it.";
+        return false;
+    }
+
+    // The game reads them there.
+    set32(t->loader + 2, *block + table_at);
+    set32(t->setups_lea + 2, *block + setups_at);
+    for (const u32 l : t->frame_leas) set32(l + 2, *block + frames_at);
+    for (const auto &[a, routine] : reads) {
+        rom[a] = 0x4e;
+        rom[a + 1] = 0xb9;
+        set32(a + 2, *block + routine);
+        if (routine == kLastCode) {  // the cmpi's last word
+            rom[a + 6] = 0x4e;
+            rom[a + 7] = 0x71;
+        }
+    }
+    // The demo's scenes (12b88: their places - 1, by the demo; 565a adds 1):
+    //   move.b $85aea, d0; andi.w #3, d0; lea scenes(pc), a0; move.b (a0,d0.w), $85c28
+    static constexpr std::array<int, 18> kDemo = {0x10, 0x39, 0x00, 0x08, 0x5a, 0xea, 0x02, 0x40, 0x00,
+                                                  0x03, 0x41, 0xfa, -1,   -1,   0x13, 0xf0, 0x00, 0x00};
+    if (const auto d = find(p, kDemo)) {
+        const u32 list = static_cast<u32>(*d + 12 + static_cast<u32>(static_cast<s16>(word_at(p, *d + 12))));
+        for (u32 k = 0; k < 4 && list + k < rom.size(); ++k) {
+            const size_t place = static_cast<u8>(p[list + k] + 1);
+            if (place < t->count && place >= at) rom[list + k] = static_cast<u8>(place);  // (place + 1) - 1
+        }
+    }
+    // The hidden level select's last scene (cmpi.b #n, $85c24: n + 1).
+    static constexpr std::array<int, 8> kSelect = {0x0c, 0x39, 0x00, -1, 0x00, 0x08, 0x5c, 0x24};
+    for (auto a = find(p, kSelect); a; a = find(p, kSelect, *a + 2))
+        if (p[*a + 3] + 2u == t->count) rom[*a + 3] = static_cast<u8>(n - 2);
+
     changes(p, rom, out);
     return true;
 }
@@ -885,7 +1335,7 @@ GameState game_state(const RamView &ram, const std::vector<SceneInfo> &scenes) {
     const u8 flags = ram.byte(ram::kGameFlags), id = ram.byte(ram::kSceneId);
     const int index = ram.byte(ram::kScene);
     g.fading = ram.byte(ram::kFade) >= 1 && ram.byte(ram::kFade) <= 3;
-    const bool in_scene = index < static_cast<int>(scenes.size()) && scenes[static_cast<size_t>(index)].name == scene_name(id);
+    const bool in_scene = index < static_cast<int>(scenes.size()) && scenes[static_cast<size_t>(index)].id == id;
     if (in_scene) {
         g.scene = index;
         g.enemies = ram.byte(ram::kEnemies);
@@ -899,9 +1349,9 @@ GameState game_state(const RamView &ram, const std::vector<SceneInfo> &scenes) {
     }
     if (flags & 0x80) {  // a game
         g.playing = true;
-        g.section = id == 0x55 ? "ending" : in_scene ? scene_name(id) : "game";
+        g.section = id == 0x55 ? "ending" : in_scene ? scenes[static_cast<size_t>(index)].name : "game";
     } else if ((flags & 0x07) && ram.byte(ram::kAttractScreen) == 1) {
-        g.section = in_scene ? "demo " + scene_name(id) : "demo";
+        g.section = in_scene ? "demo " + scenes[static_cast<size_t>(index)].name : "demo";
     } else {
         switch (ram.byte(ram::kAttractScreen)) {
         case 4: g.section = "TAD logo"; break;
@@ -1752,12 +2202,16 @@ bool move_tile_object(std::span<const u8> p, int scene, int object, int dx, int 
 // palette RAM in four parts of 100 words (1108: lea $86c5c, a0; then lea
 // part, a1; move.w #$7f, d0; move.l (a0)+, (a1)+; dbra d0, ... each).
 std::vector<int> scene_palette(std::span<const u8> p, int scene) {
-    static constexpr std::array<int, 22> kLoad = {0x41, 0xf9, -1,   -1,   -1,   -1,   0x10, 0x39, 0x00, 0x08, 0x5c,
-                                                  0x28, 0x02, 0x80, 0x00, 0x00, 0x00, 0xff, 0xc0, 0xfc, 0x06, 0x00};
+    // (the move.b can be a jsr to the look routine of add_scene()'s block)
+    static constexpr std::array<int, 22> kLoad = {0x41, 0xf9, -1,   -1,   -1,   -1,   -1,   -1,   -1,   -1,   -1,
+                                                  -1,   0x02, 0x80, 0x00, 0x00, 0x00, 0xff, 0xc0, 0xfc, 0x06, 0x00};
     static constexpr std::array<int, 18> kStart = {0x41, 0xf9, -1, -1, -1, -1, 0x43, 0xf9, 0x00,
                                                    0x08, 0x6c, 0x5c, 0x45, 0xf9, 0x00, 0x08, 0x5c, 0x3e};
     static constexpr std::array<int, 12> kUpload = {0x41, 0xf9, 0x00, 0x08, 0x6c, 0x5c, 0x43, 0xf9, -1, -1, -1, -1};
-    const auto load = find(p, kLoad), start = find(p, kStart);
+    std::optional<size_t> load;
+    for (auto at = find(p, kLoad); at && !load; at = find(p, kLoad, *at + 2))
+        if ((word_at(p, *at + 6) == 0x1039 && long_at(p, *at + 8) == ram::kScene) || word_at(p, *at + 6) == 0x4eb9) load = at;
+    const auto start = find(p, kStart);
     if (!load || !start || scene < 0) return {};
     const u32 table = long_at(p, *load + 2) + static_cast<u32>(scene) * 0x600, first = long_at(p, *start + 2);
     std::optional<size_t> upload;

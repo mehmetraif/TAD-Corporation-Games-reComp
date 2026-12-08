@@ -175,7 +175,8 @@ the game's scene table and each scene's setup routine in the program ROM
 (by their code, so every version of the program works), and reads the game's
 RAM to tell which scene is on screen and how many enemies are left.
 
-The **Scenes** window's first tab lists them: the enemy gauge, where the
+The **Scenes** window's first tab lists them: the enemy gauge (*Enemies*:
+how many the players beat to end the scene; drag it or type), where the
 players can walk, the ROM addresses of the background and foreground maps
 (*kept*: the scene keeps the one before it), and the first frame each is
 played on the timeline (*go* goes there). Click a scene to see it on the
@@ -196,6 +197,26 @@ timeline plays it or not, and stops the game paused there. *New games begin at* 
 game start at any scene, so you can get to *4-4* without playing there. It
 changes only where a game starts, not the ROMs, and the timeline saves it
 (`start-scene N`).
+
+**New scenes.** *Duplicate* puts a copy of the scene picked right after it,
+and *Add empty scene after* a scene that looks as it does with no enemies.
+The game plays it after the scene it was made from, then goes on as before
+(after 5-4 too: the ending waits for the last scene). It's named after its
+scene with a letter (*2-1b*, *2-1c*). A copy has the scene's setup (its
+maps, its objects and what it does as it begins), its routine of each
+frame, colours, rank and bosses' gauge, and an enemy script of its own:
+most enemies' first move (where they come in) is its own too, so their
+marks can be dragged without moving the scene's; the types that read
+their moves their own way share them. An empty scene's script is a stop
+and its *Enemies* 0, so it ends at once: put enemies in from the Step
+library, then set *Enemies* (a boss scene's boss still comes, from its
+routine of each frame). A new scene has no stage title. The game's scene
+tables move to a block in the free space, with small routines that give a
+new scene its original's place where the game reads a table by it; the
+attract mode's demos play as they did and *New games begin at* keeps its
+scene. Hiding the copy's objects or editing its script leaves the scene as
+it was, but the maps and the objects' records are shared: an edit to them
+shows in both. Each is one undo step.
 
 **Enemies.** Each scene has an enemy script in the program ROM, which the
 game runs from the scene's start: send an enemy in, wait, and go on or
@@ -235,7 +256,8 @@ first if need be), else an enemy of its type.
 after the enemy, but sends it in no more; *Show* sends it in again. *Copy*
 sends each enemy picked in twice: the copy comes in with it, a little to
 the right, with moves of its own, so its mark can be dragged elsewhere (the
-enemy's wait goes to the copy, so the steps after come as they did).
+enemy's wait goes to the copy, so the steps after come as they did; the
+types that read their moves their own way, about a quarter of the spawns, can't be copied yet).
 Right-click a step for the same. *Hide all* and *Show all* do it to every
 enemy of the scene, and *Hide others* to every enemy but those picked. None of that fits in the script where it
 is, so the editor writes the script again, whole, in the program ROM's free

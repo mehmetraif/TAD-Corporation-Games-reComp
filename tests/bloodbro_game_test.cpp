@@ -52,6 +52,13 @@ Program program() {
     p.words(0x380, {0x41f9, 0x0008, 0x18a0, 0x4e71, 0x4e71, 0x4e71, 0x4e71, 0x4e71, 0x47fa,
                     static_cast<u16>(kHandlers - 0x392), 0x2673, 0x0000, 0x4e93, 0x4e75});
     for (u32 t : {0x11u, 0x12u}) p.put_long(kHandlers + 4 * t, 0x600);
+    // The routine of the enemies 11 and 12 runs their moves' commands by a
+    // table of handlers, whose 08 goes on elsewhere.
+    p.words(0x600, {0x2c68, 0x0034, 0x7000, 0x1028, 0x0030, 0xe588, 0x47fa, 0x660 - 0x60e, 0x2673, 0x0000, 0x4e93, 0x4e75});
+    p.put_long(0x660 + 8 * 4, 0x6a0);
+    // After a scene: 5-4 (id 54) ends the game, any other goes on.
+    p.words(0x1f00, {0x0c39, 0x0054, 0x0008, 0x5c29, 0x6600, 0x0002, 0x4e75});
+    p.words(0x6a0, {0x4dee, 0x0001, 0x2c56, 0x4e75});
     p.put_long(kHandlers + 4 * 0x15, 0x640);
     p.put_long(kRoutines, 0xe00);
     p.put_long(kRoutines + 4, 0xa40);
@@ -234,6 +241,7 @@ int main() {
                       st[0].y.value == 65 && st[0].y.address == kMoves + 8 && st[0].screen_dy == -16,
                   "an enemy 11, 20 frames on, coming in at 264, 65");
             check(st[0].alike == std::vector<int>{0x11, 0x12} && st[0].shared == 1, "it can be an 11 or a 12");
+            check(st[0].own_moves && !st[3].own_moves, "the 11's routine runs the shared moves' commands; the 15's its own");
             check(st[1].kind == K::If && st[1].target == kScript + 0x20 && st[1].object == 0x831c0,
                   "if object 831c0 broke, go to c20");
             check(st[2].kind == K::Wait && st[2].wait.value == 60, "wait 60 frames");
@@ -583,6 +591,22 @@ int main() {
             return std::count_if(rom.begin() + kFree, rom.end(), [](u8 b) { return b != 0xff; });
         };
         ScriptWrites out;
+        {
+            // An enemy whose routine reads its moves its own way can't be
+            // copied (its copy's jump would be another command to it); a
+            // copy of its scene shares its moves.
+            std::vector<u8> other = rom;
+            for (int i = 0; i < 4; ++i) other[kHandlers + 4 * 0x11 + i] = other[kHandlers + 4 * 0x15 + i];
+            std::string error;
+            check(!bloodbro::edit_script(other, 0, {{}, {}, {kScript}}, kFree, out, error) &&
+                      error.find("can't be copied") != std::string::npos,
+                  "an enemy that reads its moves its own way isn't copied");
+            check(bloodbro::add_scene(other, 0, false, kFree, out, error), "its scene copied");
+            for (const ScriptWrites::Write &w : out.writes) std::copy(w.bytes.begin(), w.bytes.end(), other.begin() + w.address);
+            const std::vector<SceneInfo> s = bloodbro::find_scenes(other);
+            check(s.size() == 4 && !s[1].steps.empty() && s[1].steps[0].moves == kMoves && s[1].script != kScript,
+                  "the copy's enemy with the same moves");
+        }
         // Hide the enemy 11 and copy it; the old script stays where it is.
         std::vector<SpawnStep> st = apply({{kScript}, {}, {kScript}}, out);
         const u32 script = bloodbro::find_scenes(rom)[0].script;
@@ -776,6 +800,95 @@ int main() {
         check(o.size() == 3 && !o[1].hidden && o[2].hidden, "shown again");
         o = apply({}, {o.size() == 3 ? o[2].record : 0});
         check(o.size() == 3 && !o[2].hidden && rom == before, "all shown: the program as it was");
+    }
+
+    // New scenes: the scene tables go into a block in the free space, what
+    // else reads the scene's place (the palette here) through its routines.
+    {
+        using K = SpawnStep::Kind;
+        constexpr u32 kFree = 0x4000;
+        std::vector<u8> rom = program().bytes;
+        rom.resize(0x6000, 0xff);
+        const auto apply = [&](const ScriptWrites &out) {
+            for (const ScriptWrites::Write &w : out.writes) std::copy(w.bytes.begin(), w.bytes.end(), rom.begin() + w.address);
+            return bloodbro::find_scenes(rom);
+        };
+        const auto add = [&](int scene, bool empty) {
+            ScriptWrites out;
+            std::string error;
+            if (!bloodbro::add_scene(rom, scene, empty, kFree, out, error)) {
+                std::printf("add_scene: %s\n", error.c_str());
+                return std::vector<SceneInfo>{};
+            }
+            return apply(out);
+        };
+        const auto word = [&](u32 a) { return static_cast<u16>(rom[a] << 8 | rom[a + 1]); };
+        const std::vector<int> palette_1_2 = bloodbro::scene_palette(rom, 1);
+        // 1-1's second object hidden first: its call goes through a stub.
+        {
+            ScriptWrites out;
+            std::string error;
+            check(bloodbro::hide_objects(rom, 0, {kRecords + 22}, {}, kFree, out, error), "an object of 1-1 hidden");
+            apply(out);
+        }
+        const u32 stub = static_cast<u32>(rom[0xe26] << 24 | rom[0xe27] << 16 | rom[0xe28] << 8 | rom[0xe29]);
+        std::vector<SceneInfo> s = add(0, false);
+        check(s.size() == 4 && s[1].added && s[1].name == "1-1b" && s[1].id == 0x11 && s[1].look == 0 && !s[0].added &&
+                  s[2].name == "1-2" && s[2].look == 1 && s[3].name == "2-1",
+              "1-1's copy right after it, the others on after it");
+        if (s.size() == 4) {
+            check(s[1].setup >= kFree && s[1].script >= kFree && s[1].script != s[0].script && s[0].script == kScript,
+                  "the copy's setup and script in the free space; 1-1's as they were");
+            check(s[1].steps.size() == s[0].steps.size() && s[1].steps[0].kind == K::Spawn && s[1].steps[0].moves >= kFree &&
+                      s[1].steps[0].x.value == 264 && s[1].steps[0].y.value == 65,
+                  "its script a copy, its enemy with moves of its own, where 1-1's comes in");
+            check(s[1].objects.size() == 3 && s[1].objects[0].record == kRecords && s[1].objects[1].hidden &&
+                      !s[1].objects[2].hidden && s[1].maps.size() == 2 && s[1].routine == s[0].routine &&
+                      s[1].enemies == s[0].enemies,
+                  "1-1's objects (the hidden one hidden), maps, routine of each frame and gauge");
+            const u32 copy_call = s[1].objects[1].call;
+            const u32 copy_stub = static_cast<u32>(rom[copy_call + 2] << 24 | rom[copy_call + 3] << 16 |
+                                                   rom[copy_call + 4] << 8 | rom[copy_call + 5]);
+            check(copy_stub != stub && copy_stub >= kFree && word(copy_stub) == 0xb1fc, "the copy's call through a stub of its own");
+            check(word(0x1906) == 0x4eb9 && word(0x1a00) == 0x1039, "the palette reads the scene through the block; "
+                                                                    "the routine of each frame its own place");
+            check(bloodbro::scene_palette(rom, s[2].look) == palette_1_2, "1-2's colours as they were");
+            // Showing the copy's object again leaves 1-1's hidden.
+            ScriptWrites out;
+            std::string error;
+            check(bloodbro::hide_objects(rom, 1, {}, {kRecords + 22}, kFree, out, error), "shown in the copy");
+            s = apply(out);
+            check(s.size() == 4 && !s[1].objects[1].hidden && s[0].objects[1].hidden && word(stub) == 0xb1fc,
+                  "in the copy only; 1-1's stub kept");
+        }
+        s = add(2, true);
+        check(s.size() == 5 && s[3].added && s[3].name == "1-2b" && s[3].look == 1 && s[3].enemies == 0 &&
+                  s[3].steps.size() == 1 && s[3].steps[0].kind == K::End && s[1].name == "1-1b" && s[4].name == "2-1",
+              "an empty scene after 1-2: its look, no enemies, its script a stop");
+        const auto blocks = [&] {
+            int n = 0;
+            for (size_t a = 0; a + 6 <= rom.size(); a += 2) n += std::equal(rom.begin() + a, rom.begin() + a + 6, "TADSCN");
+            return n;
+        };
+        check(blocks() == 1, "the block written again, the old one free");
+        {
+            const u32 last = static_cast<u32>(rom[0x1f02] << 24 | rom[0x1f03] << 16 | rom[0x1f04] << 8 | rom[0x1f05]);
+            const u32 table = static_cast<u32>(rom[0x104] << 24 | rom[0x105] << 16 | rom[0x106] << 8 | rom[0x107]);
+            check(word(0x1f00) == 0x4eb9 && word(0x1f06) == 0x4e71 && word(0x1f08) == 0x6600 && last + 36 == table &&
+                      word(last) == 0x48e7,
+                  "the check for the last scene goes through the new block");
+        }
+        check(bloodbro::find_scenes(rom).size() == 5 && bloodbro::scene_palette(rom, 1) == palette_1_2,
+              "the scenes, and the game's 1-2's colours, read again");
+        // The copy's script edited: 1-1's stays as it was.
+        if (s.size() == 5) {
+            ScriptWrites out;
+            std::string error;
+            check(bloodbro::edit_script(rom, 1, {{s[1].steps[0].at}, {}, {}}, kFree, out, error), "the copy's enemy hidden");
+            s = apply(out);
+            check(s.size() == 5 && s[1].steps[0].hidden && !s[0].steps[0].hidden && s[0].script == kScript,
+                  "hidden in the copy only");
+        }
     }
 
     r.byte(ram::kSceneId, 0x55);

@@ -95,6 +95,9 @@ public:
     int start_scene() const override { return start_scene_; }
     bool edit_script(int scene, const ScriptEdit &edit, u32 free_from, ScriptWrites &out,
                      std::string &error) const override;
+    bool add_scene(int scene, bool empty, u32 free_from, ScriptWrites &out, std::string &error) const override {
+        return bloodbro::add_scene(main_rom_, scene, empty, free_from, out, error);
+    }
     bool hide_objects(int scene, const std::vector<u32> &hide, const std::vector<u32> &show, u32 free_from,
                       ScriptWrites &out, std::string &error) const override {
         return bloodbro::hide_objects(main_rom_, scene, hide, show, free_from, out, error);

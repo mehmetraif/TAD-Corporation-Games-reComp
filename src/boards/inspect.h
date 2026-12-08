@@ -166,6 +166,11 @@ struct SpawnStep {
     // Spawn: the editor hid it (Inspect::edit_script()): the game waits as
     // it would after it, and sends nothing in.
     bool hidden = false;
+    // Spawn: its type runs its moves with the routine most enemies share,
+    // which can go on with moves elsewhere: so the editor can give it moves
+    // of its own (a copy of its first, then on to the rest). Other types
+    // read their moves their own way.
+    bool own_moves = false;
 };
 
 // What a scene's routine of each frame makes fall, read from its code: a
@@ -195,12 +200,20 @@ struct SceneFall {
 // it. Addresses are the program ROM's (the 68000's).
 struct SceneInfo {
     std::string name;         // "1-1"
-    int enemies = 0;          // the enemy gauge: how many to beat
+    int enemies = 0;          // the enemy gauge: how many to beat (0: the scene ends at once)
+    RomValue gauge;           // ... in the program ROM
     int left = 0, right = 0;  // the players walk between these x
     u32 entry = 0;            // the scene's entry in the scene table
     u32 setup = 0;            // the routine that sets the scene up
     std::vector<SceneMap> maps;  // a layer without one keeps the scene before's
     std::vector<SceneObject> objects;
+    int id = 0;                  // as the game has it: 0x23 is 2-3
+    // Where the game's own tables (colours, stage start, rank) have the
+    // scene: its place in them, or for a scene the editor added
+    // (add_scene()), that of the scene it was made from. The same as its
+    // place in scenes() till a scene is added before it.
+    int look = -1;
+    bool added = false;
     u32 script = 0;              // its enemy script's first step
     std::vector<SpawnStep> steps;  // ... and every step it can get to, in address order
     u32 routine = 0;               // the routine it runs each frame
@@ -223,6 +236,10 @@ struct ScriptItem {
 struct ScriptEdit {
     std::vector<u32> hide, show, copy;
     std::vector<ScriptItem> order = {};
+    // A copy of the script, written apart: each spawn with moves of its own
+    // (its first move, then on to the rest), nothing pointed at it and the
+    // script as it was (ScriptWrites::moved: where each step's copy is).
+    bool fresh = false;
 };
 
 // What Inspect::edit_script() writes to the program ROM (the region
@@ -487,6 +504,18 @@ public:
                              std::string &error) const {
         (void)scene, (void)edit, (void)free_from, (void)out;
         error = "This game's enemy scripts aren't known.";
+        return false;
+    }
+    // The writes to the program ROM that put a new scene right after
+    // scenes()[scene], so the game plays it next: a copy of it (its setup,
+    // and its enemy script with moves of its own), or (empty) one that
+    // looks as it does (its maps, objects and colours) with no enemies, its
+    // script a stop and its gauge 0. It has the scene's id, colours, rank
+    // and bosses' gauge (and a copy its gauge); no stage title before it. In free space from
+    // `free_from`, so it runs on the PCB too. False, and why: it can't.
+    virtual bool add_scene(int scene, bool empty, u32 free_from, ScriptWrites &out, std::string &error) const {
+        (void)scene, (void)empty, (void)free_from, (void)out;
+        error = "This game's scenes aren't known.";
         return false;
     }
     // The writes to the program ROM that move scenes()[scene].objects
