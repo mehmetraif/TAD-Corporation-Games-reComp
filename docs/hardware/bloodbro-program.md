@@ -566,3 +566,42 @@ longer one into free space and changes the long.
 | 01497c-0149a3 | 01490c | the rank line's difficulty names: 4 of 10 bytes, picked by 08000c / 2 |
 | 03ffe0 | 0114a4 | one character of the ROM's last bytes (the coin count screen) |
 
+### HUD
+
+The HUD is on the text layer too (08d800, 32 characters a row; rows 2-29 are on
+screen), drawn by a routine for each part that loads where it goes with
+`lea abs.l,a1`. 014fe2 (from 0145f6) draws it all; 014f0e (from 004dea, 004e8a,
+014522) draws the scores, lives and dynamite again as they change. The editor's
+HUD window moves a part by changing its leas and the other places below.
+
+| Part | Routine | Its leas | Cells | What it draws |
+|---|---|---|---|---|
+| TOP | 0052ec | 0052ee | row 2, columns 11-20 | 0006 0007, then 085c14's 8 digits (0052ba) |
+| 1UP score | 005304 | 005306 | row 2, 0-9 | 1002 1003, then 080860's |
+| 2UP score | 00531c | 00531e | row 2, 22-31 | 2004 2005, then 080f20's |
+| 1UP lives | 005334 | 00533e, 00536e | rows 28-29, 0-2 | 1364 for each life but the one in play (08086c), three a row |
+| 2UP lives | 00539e | 0053a8, 0053d8 | rows 28-29, 29-31 | 2364 for 080f2c's, right to left: its leas point one past each row |
+| 1UP dynamite | 005408 | 00540a, 005418, 005426 | rows 25-27, 0-1 | 1360 1362 over 1361 1363, then 08086d's 2 digits |
+| 2UP dynamite | 005442 | 005444, 005452, 005460 | rows 25-27, 30-31 | the same in 236x, then 080f2d's |
+| Enemy gauge | 00547c | 00547e | row 28, 4-28 | FOE (0365-0368), then 0369 for each two left (085c21), 036a for an odd one, 036b for the rest of the full gauge (085c20) / 2: up to 21 |
+| Credits | 00526a | 00526c | row 29, 12-18 | FREE PLAY (0398-039c) with 08002a bit 7 set, else CREDIT (036c-) or CREDITS (0371-) and 08002d's 2 digits; from 004d48 and 0050fa (title and attract) |
+
+Other places that hold these cells:
+
+- 01463c-014670 keeps the lives' second rows (08df40-08df44, 08df7a-08df7e) in
+  085c08-085c12 while 014680's loop runs (080058 bit 6; 0054d8 keeps the top line
+  too); 014532-01456c and 01477a-0147b4 put them back.
+- Name entry: 014b7a-014b94 and 014c4e-014c68 blank the dynamite (move.l #0);
+  014b98 and 014c6c point the name at 08df40 and 08df7a (where the lives were).
+- 017424 and 034de0 blank the gauge's bars (lea 08df10, 21 characters, 004ecc)
+  before 00547c draws it.
+- The top line: 010f52 copies its picture, 32 words at 010e2e (1UP, TOP and 2UP
+  with zeros), to 085b04 at power on; 0054d8 keeps row 2 there (from 014636 and
+  0147d6) and 0054ee puts it back on the attract screens (010eb8, 012ada,
+  012bd8, 01333e). A part moved off row 2 is taken out of the picture.
+- 0053e6, in 2UP lives, writes its blank with `(a1)+` where the rest go `-(a1)`:
+  with 4 lives or fewer the blank lands on 08df80 (row 30, off screen) and the
+  next two one cell late, so 08df7a and 08df7c are never blanked. The editor sets
+  it to `-(a1)` (333c) when it moves the part, where the stray blank would show.
+- The dead debug code at 0017dc-0017fa, 0015ec and 004698 writes on rows 2, 28
+  and 29 too; nothing calls it, and the editor leaves it.

@@ -169,4 +169,8 @@ std::vector<TextFont> fonts(int text_bank);
 bool edit_text(std::span<const u8> program, u32 address, const std::vector<u8> &bytes, u32 free_from, ScriptWrites &out,
                std::string &error);
 
+// Inspect::hud() and move_hud() (bloodbro_hud.cpp).
+Hud hud(std::span<const u8> program);
+bool move_hud(std::span<const u8> program, int part, int row, int column, ScriptWrites &out, std::string &error);
+
 }  // namespace tad::bloodbro

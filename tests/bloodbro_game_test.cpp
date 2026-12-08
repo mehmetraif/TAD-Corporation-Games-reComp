@@ -1640,6 +1640,94 @@ int main() {
               "the fonts: the big one 4 x 4 a letter, 28 of them");
     }
 
+    // The HUD: each part's routine, the other places that hold its cells,
+    // and the top line's picture, as the game has them, made here.
+    std::printf("bloodbro: HUD\n");
+    {
+        std::vector<u8> rom(0x8000, 0);
+        put16(rom, 0x1000, {0x43f9, 0x0008, 0xd896, 0x32fc, 0x0006, 0x32fc, 0x0007, 0x41f9, 0x0008, 0x5c14, 0x4e75});
+        put16(rom, 0x1020, {0x43f9, 0x0008, 0xd880, 0x32fc, 0x1002, 0x32fc, 0x1003, 0x41f9, 0x0008, 0x0860, 0x4e75});
+        put16(rom, 0x1040, {0x43f9, 0x0008, 0xd8ac, 0x32fc, 0x2004, 0x32fc, 0x2005, 0x41f9, 0x0008, 0x0f20, 0x4e75});
+        put16(rom, 0x1100, {0x1c39, 0x0008, 0x086c, 0x5306, 0x43f9, 0x0008, 0xdf00, 0x5306, 0x6b04, 0x32fc, 0x1364});
+        put16(rom, 0x1138, {0x43f9, 0x0008, 0xdf40});
+        put16(rom, 0x1200, {0x1c39, 0x0008, 0x0f2c, 0x5306, 0x43f9, 0x0008, 0xdf40, 0x5306, 0x6b04, 0x333c, 0x2364});
+        put16(rom, 0x1238, {0x43f9, 0x0008, 0xdf80});
+        put16(rom, 0x1248, {0x32fc, 0x0000});  // the slip: forward, where the rest go back
+        put16(rom, 0x1300, {0x43f9, 0x0008, 0xde40, 0x32fc, 0x1360, 0x32bc, 0x1362, 0x43f9, 0x0008, 0xde80, 0x32fc, 0x1361,
+                            0x32bc, 0x1363, 0x43f9, 0x0008, 0xdec0});
+        put16(rom, 0x1340, {0x43f9, 0x0008, 0xde7c, 0x32fc, 0x2360, 0x32bc, 0x2362, 0x43f9, 0x0008, 0xdebc, 0x32fc, 0x2361,
+                            0x32bc, 0x2363, 0x43f9, 0x0008, 0xdefc});
+        put16(rom, 0x1400, {0x43f9, 0x0008, 0xdf08, 0x32fc, 0x0365, 0x32fc, 0x0366, 0x32fc, 0x0367, 0x32fc, 0x0368, 0x4e75});
+        put16(rom, 0x1440, {0x43f9, 0x0008, 0xdf58, 0x0839, 0x0007, 0x0008, 0x002a, 0x6710, 0x7e04, 0x303c, 0x0398});
+        // lea $8df10,a1; move.w #20,d7; jsr wipe; jsr gauge
+        put16(rom, 0x1500, {0x43f9, 0x0008, 0xdf10, 0x3e3c, 0x0014, 0x4eb9, 0x0000, 0x4ecc, 0x4eb9, 0x0000, 0x1400});
+        put16(rom, 0x1520, {0x33f9, 0x0008, 0xdf40, 0x0008, 0x5c08});  // the lives kept over a screen
+        put16(rom, 0x1530, {0x33f9, 0x0008, 0x5c08, 0x0008, 0xdf40});  // and back
+        put16(rom, 0x1540, {0x23fc, 0x0000, 0x0000, 0x0008, 0xde40});  // name entry wipes the dynamite
+        put16(rom, 0x1550, {0x33f9, 0x0008, 0xdf40, 0x0008, 0xdf00});  // text to text: not a keep
+        // lea picture(pc),a0; lea $85b04,a1; moveq #31,d7; move.w (a0)+,(a1)+
+        put16(rom, 0x1600, {0x41fa, 0x1700 - 0x1602, 0x43f9, 0x0008, 0x5b04, 0x7e1f, 0x32d8});
+        for (int c = 0; c < 32; ++c) put16(rom, 0x1700 + 2 * static_cast<u32>(c), {static_cast<u16>(0x100 + c)});
+        const auto lng = [](const std::vector<u8> &r, u32 a) {
+            return static_cast<u32>(r[a]) << 24 | static_cast<u32>(r[a + 1]) << 16 | static_cast<u32>(r[a + 2]) << 8 | r[a + 3];
+        };
+        const auto wd = [](const std::vector<u8> &r, u32 a) { return static_cast<u16>(r[a] << 8 | r[a + 1]); };
+        const Hud hud = bloodbro::hud(rom);
+        check(hud.parts.size() == 9 && hud.first_row == 2 && hud.last_row == 29 && hud.columns == 32, "nine parts, rows 2-29");
+        if (hud.parts.size() == 9) {
+            const HudPart &top = hud.parts[0], &lives1 = hud.parts[3], &lives2 = hud.parts[4], &dyn1 = hud.parts[5],
+                          &gauge = hud.parts[7], &credits = hud.parts[8];
+            check(top.row == 2 && top.column == 11 && top.w == 10 && top.places == std::vector<u32>{0x1002},
+                  "the best score: row 2, column 11");
+            check(lives1.row == 28 && lives1.column == 0 && lives1.h == 2 &&
+                      lives1.places == std::vector<u32>{0x110a, 0x113a, 0x1522, 0x1536},
+                  "1UP lives: its two leas, and where they are kept and put back");
+            check(lives2.row == 28 && lives2.column == 29, "2UP lives: drawn back from column 32");
+            check(dyn1.row == 25 && dyn1.h == 3 && dyn1.places == std::vector<u32>{0x1302, 0x1310, 0x131e, 0x1546},
+                  "1UP dynamite: three rows, and name entry's wipe");
+            check(gauge.w == 25 && gauge.places == std::vector<u32>{0x1402, 0x1502}, "the gauge, and its wipe");
+            check(credits.row == 29 && credits.column == 12, "the credits");
+        }
+        ScriptWrites out;
+        std::string error;
+        const auto moved = [&](int part, int row, int column) {
+            std::vector<u8> r = rom;
+            out = {};
+            if (!bloodbro::move_hud(rom, part, row, column, out, error)) return std::vector<u8>{};
+            for (const ScriptWrites::Write &w : out.writes) std::copy(w.bytes.begin(), w.bytes.end(), r.begin() + w.address);
+            return r;
+        };
+        std::vector<u8> r = moved(0, 5, 11);
+        check(!r.empty() && lng(r, 0x1002) == 0x8d800 + 5 * 0x40 + 22 && wd(r, 0x1700 + 22) == 0 && wd(r, 0x1700 + 40) == 0 &&
+                  wd(r, 0x1700) == 0x100 && wd(r, 0x1700 + 44) == 0x116,
+              "the best score to row 5: off the top line's picture");
+        check(!r.empty() && bloodbro::hud(r).parts[0].row == 5, "found there again");
+        r = moved(1, 2, 1);
+        check(!r.empty() && lng(r, 0x1022) == 0x8d882 && wd(r, 0x1700) == 0 && wd(r, 0x1702) == 0x100 && wd(r, 0x1714) == 0x109 &&
+                  wd(r, 0x1716) == 0x10b,
+              "1UP one along: its words in the picture with it");
+        r = moved(3, 10, 10);
+        const u32 d = (10 - 28) * 0x40 + 20;
+        check(!r.empty() && lng(r, 0x110a) == 0x8df00 + d && lng(r, 0x113a) == 0x8df40 + d && lng(r, 0x1522) == 0x8df40 + d &&
+                  lng(r, 0x1536) == 0x8df40 + d && lng(r, 0x1552) == 0x8df40 && lng(r, 0x1556) == 0x8df00 && lng(r, 0x1526) == 0x85c08,
+              "1UP lives: every place with it, the keep's other end as it was");
+        r = moved(4, 10, 10);
+        check(!r.empty() && wd(r, 0x1248) == 0x333c && bloodbro::hud(r).parts[4].column == 10, "2UP lives: its slip set right");
+        r = moved(5, 20, 0);
+        check(!r.empty() && lng(r, 0x1546) == 0x8d800 + 20 * 0x40, "1UP dynamite: name entry's wipe with it");
+        check(moved(7, 28, 4).size() == rom.size() && out.writes.empty(), "where it is: nothing to write");
+        check(moved(7, 28, 8).empty() && !error.empty(), "the gauge past the right edge: refused");
+        check(moved(0, 1, 0).empty() && moved(5, 28, 0).empty(), "above row 2, or below 29: refused");
+        check(moved(8, 29, 0).empty() && error.find("1UP lives") != std::string::npos, "over another part: refused, and which");
+        check(moved(9, 10, 0).empty(), "no such part");
+        std::vector<u8> missing = rom;
+        put16(missing, 0x1400, {0x4e71});
+        check(bloodbro::hud(missing).parts.empty() && moved(0, 3, 0).size() == rom.size(),
+              "a routine not found: no HUD (the full one still moves)");
+        ScriptWrites none;
+        check(!bloodbro::move_hud(missing, 0, 3, 0, none, error) && none.writes.empty(), "and none moved");
+    }
+
     std::printf("%s\n", failures ? "FAILED" : "all passed");
     return failures ? 1 : 0;
 }

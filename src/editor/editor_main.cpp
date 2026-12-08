@@ -371,6 +371,15 @@ private:
     void texts_window();
     const std::vector<TextString> &text_list();
     void write_text(const TextString &t, const std::string &typed);
+    // The HUD window: the parts of the HUD (Inspect::hud()), moved by row
+    // and column or dragged as boxes, here or on Game.
+    void hud_window();
+    const Hud &hud_parts();
+    void move_hud_part(int part, int row, int column);
+    // The parts' boxes over the last item (a picture of the screen from
+    // `origin`, `sx` and `sy` a pixel): one is dragged to a cell of its own.
+    // True: the mouse is the HUD's (over a part, or dragging one).
+    bool hud_boxes(ImVec2 origin, float sx, float sy);
     // The text as the program prints it, from (row, column), in the text
     // bank's first font: into text_px_ (text_w_ x text_h_).
     void draw_text(const std::vector<u8> &bytes, int column);
@@ -542,6 +551,17 @@ private:
     // (the game's sound waits meanwhile).
     bool show_sounds_ = false;
     bool show_texts_ = false;
+    bool show_hud_ = false;
+    u64 hud_revision_ = ~0ull;
+    Hud hud_;
+    int hud_pick_ = -1;
+    struct HudDrag {
+        int part = -1;
+        int row = 0, column = 0;  // the cell grabbed, in the part
+        ImGuiID on = 0;           // the picture it is dragged on
+    };
+    std::optional<HudDrag> hud_drag_;
+    bool hud_on_game_ = false;  // the HUD's boxes on Game
     u64 texts_revision_ = ~0ull;
     std::vector<TextString> texts_;
     u32 text_pick_ = 0;                        // the address picked
@@ -1909,6 +1929,7 @@ void App::draw_ui() {
     if (show_database_) database_window();
     if (show_sounds_) sounds_window();
     if (show_texts_) texts_window();
+    if (show_hud_) hud_window();
     if (show_attract_) attract_window();
     if (show_fades_) fades_window();
     if (show_high_scores_) high_scores_window();
@@ -1969,7 +1990,7 @@ void App::dock_space() {
         ImGui::DockBuilderSplitNode(mid, ImGuiDir_Up, 0.55f, &tiles, &maps);
         ImGui::DockBuilderSplitNode(bottom, ImGuiDir_Left, 0.615f, &timeline, &side);
         const std::pair<const char *, ImGuiID> places[] = {
-            {"Game", game},         {"Tiles", tiles},  {"Tilemaps", maps},   {"Editor", right},  {"Scenes", right}, {"Database", right}, {"Sounds", right}, {"Texts", right}, {"Flow", right}, {"Fades", right}, {"High scores", right}, {"Players", right}, {"Debug", right},
+            {"Game", game},         {"Tiles", tiles},  {"Tilemaps", maps},   {"Editor", right},  {"Scenes", right}, {"Database", right}, {"Sounds", right}, {"Texts", right}, {"HUD", right}, {"Flow", right}, {"Fades", right}, {"High scores", right}, {"Players", right}, {"Debug", right},
             {"Timeline", timeline}, {"Enemy", side},   {"Sprites", side},    {"Palette", side},  {"Step library", side},
         };
         for (const auto &[name, node] : places) ImGui::DockBuilderDockWindow(name, node);
@@ -2089,6 +2110,7 @@ void App::menu_bar() {
             focus_database_ = true;
         ImGui::MenuItem("Sounds", nullptr, &show_sounds_);
         ImGui::MenuItem("Texts", nullptr, &show_texts_, !text_list().empty());
+        ImGui::MenuItem("HUD", nullptr, &show_hud_, !hud_parts().parts.empty());
         ImGui::MenuItem("Flow", nullptr, &show_attract_, !doc_.inspect().scenes().empty());
         ImGui::MenuItem("High scores", nullptr, &show_high_scores_, !doc_.inspect().scenes().empty());
         ImGui::MenuItem("Players", nullptr, &show_players_, !doc_.inspect().scenes().empty());
@@ -2222,6 +2244,13 @@ void App::game_window() {
                               "ROM has them. Drag one to move it there: the scene has it so when it begins again.");
         ImGui::SameLine();
     }
+    if (!hud_parts().parts.empty()) {
+        ImGui::Checkbox("HUD", &hud_on_game_);
+        ImGui::SetItemTooltip("The HUD's parts (scores, lives, dynamite, the enemy gauge, the credits): drag one to a\n"
+                              "place of its own. The program draws it there from then on (the HUD window has them\n"
+                              "by row and column).");
+        ImGui::SameLine();
+    }
     if (!g.section.empty()) {
         ImGui::TextDisabled("Now");
         ImGui::SameLine();
@@ -2314,6 +2343,7 @@ void App::game_window() {
     }
     if (layout_ && in_scene)
         scene_layout(scenes, g.scene, origin, sx, sy, live && live->kind == LiveObject::Kind::Enemy, &took);
+    if ((hud_on_game_ || (hud_drag_ && hud_drag_->on == ImGui::GetItemID())) && hud_boxes(origin, sx, sy)) took = true;
     if (took) live.reset();
     if (ImGui::IsItemActivated()) live_press_ = live;
     if (live_press_ && !drag_ && ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Left, 4.0f * scale_)) {
@@ -8535,6 +8565,167 @@ const std::vector<TextString> &App::text_list() {
         texts_ = doc_.inspect().texts();
     }
     return texts_;
+}
+
+const Hud &App::hud_parts() {
+    if (hud_revision_ != doc_.revision()) {
+        hud_revision_ = doc_.revision();
+        hud_ = doc_.inspect().hud();
+    }
+    return hud_;
+}
+
+void App::move_hud_part(int part, int row, int column) {
+    const Hud &hud = hud_parts();
+    if (part < 0 || part >= static_cast<int>(hud.parts.size())) return;
+    const std::string name = hud.parts[static_cast<size_t>(part)].name;
+    ScriptWrites out;
+    std::string error;
+    if (!doc_.inspect().move_hud(part, row, column, out, error)) {
+        message(error);
+        return;
+    }
+    doc_.begin_edit();
+    for (const ScriptWrites::Write &w : out.writes) doc_.write_bytes("maincpu", w.address, w.bytes);
+    doc_.end_edit();
+    if (doc_.take_bytes_changed()) rom_changed(0);
+    char done[128];
+    std::snprintf(done, sizeof done, "%s moved to row %d, column %d.", name.c_str(), row, column);
+    message(done);
+}
+
+bool App::hud_boxes(ImVec2 origin, float sx, float sy) {
+    const Hud &hud = hud_parts();
+    if (hud.parts.empty()) {
+        hud_drag_.reset();
+        return false;
+    }
+    const ImGuiID on = ImGui::GetItemID();
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    const ImVec2 mouse = ImGui::GetIO().MousePos;
+    const float cw = static_cast<float>(hud.cell) * sx, ch = static_cast<float>(hud.cell) * sy;
+    const auto corner = [&](int row, int column) {
+        return ImVec2(origin.x + static_cast<float>(column) * cw, origin.y + static_cast<float>(row - hud.first_row) * ch);
+    };
+    const int mc = static_cast<int>(std::floor((mouse.x - origin.x) / cw));
+    const int mr = static_cast<int>(std::floor((mouse.y - origin.y) / ch)) + hud.first_row;
+    const bool mine = hud_drag_ && hud_drag_->on == on;
+    int under = -1;
+    for (size_t i = 0; i < hud.parts.size(); ++i) {
+        const HudPart &p = hud.parts[i];
+        const bool dragged = hud_drag_ && hud_drag_->part == static_cast<int>(i), picked = hud_pick_ == static_cast<int>(i);
+        const ImVec2 a = corner(p.row, p.column), b(a.x + static_cast<float>(p.w) * cw, a.y + static_cast<float>(p.h) * ch);
+        dl->AddRect(a, b, dragged ? IM_COL32(150, 150, 150, 180) : picked ? IM_COL32(255, 220, 0, 255) : IM_COL32(80, 230, 140, 230),
+                    0, 0, picked && !dragged ? 2.0f * scale_ : 1.0f * scale_);
+        if (ImGui::IsItemHovered() && mr >= p.row && mr < p.row + p.h && mc >= p.column && mc < p.column + p.w)
+            under = static_cast<int>(i);
+    }
+    if (!hud_drag_ && under >= 0 && ImGui::IsItemActivated()) {
+        const HudPart &p = hud.parts[static_cast<size_t>(under)];
+        hud_drag_ = HudDrag{under, mr - p.row, mc - p.column, on};
+        hud_pick_ = under;
+        return true;
+    }
+    if (mine) {
+        const HudPart &p = hud.parts[static_cast<size_t>(hud_drag_->part)];
+        const int row = std::clamp(mr - hud_drag_->row, hud.first_row, hud.last_row - p.h + 1);
+        const int column = std::clamp(mc - hud_drag_->column, 0, hud.columns - p.w);
+        const ImVec2 a = corner(row, column), b(a.x + static_cast<float>(p.w) * cw, a.y + static_cast<float>(p.h) * ch);
+        dl->AddRectFilled(a, b, IM_COL32(80, 230, 140, 70));
+        dl->AddRect(a, b, IM_COL32(80, 230, 140, 255), 0, 0, 2.0f * scale_);
+        ImGui::SetTooltip("%s: row %d, column %d\nlet go: the program draws it there", p.name.c_str(), row, column);
+        if (!ImGui::IsItemActive()) {
+            const int part = hud_drag_->part;
+            hud_drag_.reset();
+            if (row != p.row || column != p.column) move_hud_part(part, row, column);
+        }
+        return true;
+    }
+    if (under >= 0) {
+        const HudPart &p = hud.parts[static_cast<size_t>(under)];
+        ImGui::SetTooltip("%s: row %d, column %d, %d by %d characters\n%s\ndrag: move it", p.name.c_str(), p.row, p.column,
+                          p.w, p.h, p.about.c_str());
+        return true;
+    }
+    return false;
+}
+
+void App::hud_window() {
+    ImGui::SetNextWindowSize(ImVec2(560 * scale_, 640 * scale_), ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin("HUD", &show_hud_, ImGuiWindowFlags_NoFocusOnAppearing)) {
+        ImGui::End();
+        return;
+    }
+    const Hud hud = hud_parts();  // a copy: a move reads it again
+    if (hud.parts.empty()) {
+        ImGui::TextWrapped("The HUD list knows Blood Bros.' HUD for now.");
+        ImGui::End();
+        return;
+    }
+    ImGui::TextWrapped("The parts of the HUD the program draws on the text layer, by the character (%d columns; "
+                       "rows %d to %d are on screen). Set a part's row and column, or drag its box (below, or on "
+                       "Game with HUD on): the program draws it there from then on. A part can't cover another.",
+                       hud.columns, hud.first_row, hud.last_row);
+    const ImGuiTableFlags flags = ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_SizingFixedFit;
+    if (ImGui::BeginTable("hud", 5, flags)) {
+        ImGui::TableSetupColumn("#");
+        ImGui::TableSetupColumn("Part");
+        ImGui::TableSetupColumn("Row");
+        ImGui::TableSetupColumn("Column");
+        ImGui::TableSetupColumn("Size", ImGuiTableColumnFlags_WidthStretch);
+        ImGui::TableHeadersRow();
+        for (size_t i = 0; i < hud.parts.size(); ++i) {
+            const HudPart &p = hud.parts[i];
+            const int n = static_cast<int>(i);
+            ImGui::PushID(n);
+            ImGui::TableNextRow();
+            index_cell(i);
+            ImGui::TableNextColumn();
+            if (ImGui::Selectable(p.name.c_str(), hud_pick_ == n)) hud_pick_ = hud_pick_ == n ? -1 : n;
+            if (ImGui::BeginItemTooltip()) {
+                ImGui::TextUnformatted(p.about.c_str());
+                std::string at = "Its places in the program:";
+                for (u32 a : p.places) {
+                    char t[16];
+                    std::snprintf(t, sizeof t, " %05x", a);
+                    at += t;
+                }
+                ImGui::TextDisabled("%s", at.c_str());
+                ImGui::EndTooltip();
+            }
+            int row = p.row, column = p.column;
+            ImGui::TableNextColumn();
+            ImGui::SetNextItemWidth(90 * scale_);
+            if (ImGui::InputInt("##row", &row, 1, 4, ImGuiInputTextFlags_EnterReturnsTrue) && row != p.row) {
+                hud_pick_ = n;
+                move_hud_part(n, row, p.column);
+            }
+            ImGui::TableNextColumn();
+            ImGui::SetNextItemWidth(90 * scale_);
+            if (ImGui::InputInt("##column", &column, 1, 4, ImGuiInputTextFlags_EnterReturnsTrue) && column != p.column) {
+                hud_pick_ = n;
+                move_hud_part(n, p.row, column);
+            }
+            ImGui::TableNextColumn();
+            ImGui::TextDisabled("%d by %d", p.w, p.h);
+            ImGui::PopID();
+        }
+        ImGui::EndTable();
+    }
+    // The screen as Game has it now, the parts over it.
+    const Game &game = doc_.game();
+    const VideoInfo v = game.video();
+    const float avail = ImGui::GetContentRegionAvail().x;
+    const float z = std::max(1.0f, std::floor(avail / static_cast<float>(v.width)));
+    const ImVec2 a = ImGui::GetCursorScreenPos();
+    const ImVec2 b(a.x + static_cast<float>(v.width) * z, a.y + static_cast<float>(v.height) * z);
+    ImGui::InvisibleButton("screen", ImVec2(b.x - a.x, b.y - a.y));
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(a, b, IM_COL32(12, 12, 16, 255));
+    if (game_tex_) add_pixels(dl, game_tex_.id(), a, b);
+    dl->AddRectFilled(a, b, IM_COL32(0, 0, 0, 90));
+    hud_boxes(a, z, z);
+    ImGui::End();
 }
 
 void App::draw_text(const std::vector<u8> &bytes, int column) {

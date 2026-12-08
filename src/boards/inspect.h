@@ -691,6 +691,21 @@ struct TextFont {
     std::string letters;     // what its letters are, in order, as words
 };
 
+// A part of the game's HUD on the text layer (a score, the lives, ...): a
+// box of `w` by `h` characters at `row`, `column`. The program has it at
+// `places`: longs, each the text RAM address of a cell of the box, that
+// move with it.
+struct HudPart {
+    std::string name, about;
+    std::vector<u32> places;
+    int row = 0, column = 0, w = 1, h = 1;
+};
+struct Hud {
+    int columns = 32, first_row = 0, last_row = 31;  // the text layer's rows on screen
+    int cell = 8;                                     // pixels a character
+    std::vector<HudPart> parts;
+};
+
 // The sound board on its own, from its reset: it plays what it is asked for
 // as the game asks for it.
 class SoundTest {
@@ -984,6 +999,14 @@ public:
                            std::string &error) const {
         (void)address, (void)bytes, (void)free_from, (void)out;
         error = "This game's texts aren't known.";
+        return false;
+    }
+    // The HUD's parts, and the writes that move hud()'s part `part` to
+    // `row`, `column`. False, and why: it can't go there.
+    virtual Hud hud() const { return {}; }
+    virtual bool move_hud(int part, int row, int column, ScriptWrites &out, std::string &error) const {
+        (void)part, (void)row, (void)column, (void)out;
+        error = "This game's HUD isn't known.";
         return false;
     }
 };
