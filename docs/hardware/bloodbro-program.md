@@ -449,6 +449,27 @@ button skips it.
 | 087800-08ae00 | unused by the game (the editor's demo recorder keeps its data there) |
 | 08b000 | the sprite list; the stack grows down from it |
 
+## Limits
+
+How many things the program keeps at once, and where it stops.
+
+| What | How many | Where |
+|---|---|---|
+| sprite list entries | 256 of the board's 512 (08b000-08bfff, 8 bytes each; an entry is up to 8x8 tiles) | `cmpa.l #$08b800, a6` after each entry: 000eac (operand 000eae) in 000e64, 000f12 (operand 000f14) in 000ebc |
+| objects drawn | 64 slots at 0800a0 (fired things, players, their shots, falling things) and 67 at 0818a0 (enemies, scene objects) | 000d92, 000db8; the 67 go through 320 depth lists (084fd4) with 66 links (0857d4) |
+| enemies | 20 slots for the script and the red bird (01a0cc, down from 081fc0) and 7 more (01a0e4, up from 082020; called at 024dea and 024eda) | with none free the script waits a frame and tries again (018310-018318): no enemy is lost |
+| scene objects | 40 (0822c0) | each scene's routine has its own count |
+| fired and thrown | 20 (01a0fc) | |
+| players' shots | 16 each | |
+| falling things | 8 | |
+
+Measured on bloodbroja: 50,000 frames of attract mode, with its four
+two-player demos at Very Hard, used at most 72 sprite list entries. Both
+operands set to 08c000 give the whole 512, on the board too. The slot counts
+are set by where the tables sit in work RAM (one right after the other) and by
+the loops that walk them (their dbra counts): more slots means moving a table
+(087800-08ae00 is free) and changing every loop that walks it.
+
 ## Sound (bb_07 and bb_08)
 
 - `bb_07` is Seibu's usual sound program. The Z80 sees 0000-1fff of the file, and
