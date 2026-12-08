@@ -14,6 +14,7 @@ option(TADRECOMP_FRONTEND "Build the SDL3 frontend (tadrecomp)" ON)
 option(TADRECOMP_FETCH_SDL "Download and build SDL3 when it is not installed" ON)
 option(TADRECOMP_EDITOR "Build the graphics editor (tadedit; needs the frontend and Dear ImGui)" ON)
 option(TADRECOMP_TESTS "Build the test programs" ON)
+option(TADRECOMP_LIBRETRO "Build the libretro core (tadrecomp_libretro)" ON)
 
 if(MSVC)
   add_compile_options(/W4 /permissive- /utf-8)
@@ -119,6 +120,32 @@ function(tad_link_generated target)
     target_link_libraries(${target} PRIVATE tadgenerated)
   endif()
 endfunction()
+
+# --- libretro core: the boards for RetroArch and OSD/OS's libretro module ---
+# (its netplay carries the LAN). libretro.h is MIT (thirdparty/libretro).
+if(TADRECOMP_LIBRETRO)
+  set_target_properties(ymfm tadcore tadfrontend PROPERTIES POSITION_INDEPENDENT_CODE ON)
+  if(TARGET tadgenerated)
+    set_target_properties(tadgenerated PROPERTIES POSITION_INDEPENDENT_CODE ON)
+  endif()
+  add_library(tadlibretro OBJECT src/libretro/libretro_core.cpp)
+  target_include_directories(tadlibretro PUBLIC thirdparty/libretro)
+  target_link_libraries(tadlibretro PUBLIC tadfrontend)
+  set_target_properties(tadlibretro PROPERTIES POSITION_INDEPENDENT_CODE ON CXX_VISIBILITY_PRESET hidden)
+  add_library(tadrecomp_libretro SHARED $<TARGET_OBJECTS:tadlibretro>)
+  target_link_libraries(tadrecomp_libretro PRIVATE tadfrontend)
+  tad_link_generated(tadrecomp_libretro)
+  # libretro's names: tadrecomp_libretro.so, .dll, .dylib; only retro_* exported.
+  set_target_properties(tadrecomp_libretro PROPERTIES PREFIX "")
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND NOT APPLE AND NOT WIN32)
+    target_link_options(tadrecomp_libretro PRIVATE -Wl,--exclude-libs,ALL)
+  endif()
+  if(MINGW)
+    target_link_options(tadrecomp_libretro PRIVATE -static -static-libgcc -static-libstdc++)
+  endif()
+  install(TARGETS tadrecomp_libretro LIBRARY DESTINATION lib RUNTIME DESTINATION bin)
+  install(FILES libretro/tadrecomp_libretro.info DESTINATION lib)
+endif()
 
 # --- headless runner: runs a game without a window (checks, screenshots) ---
 add_executable(tadrecomp-headless src/frontend/headless_main.cpp)
@@ -337,6 +364,15 @@ if(TADRECOMP_TESTS)
   endforeach()
 
   # The editor's model on those sets: tile edits, undo, patches, ROM files.
+  # The libretro core as a frontend drives it.
+  if(TADRECOMP_LIBRETRO)
+    add_executable(libretro_test tests/libretro_test.cpp $<TARGET_OBJECTS:tadlibretro>)
+    target_link_libraries(libretro_test PRIVATE tadeditcore)
+    target_include_directories(libretro_test PRIVATE tests thirdparty/libretro)
+    add_test(NAME libretro COMMAND libretro_test ${CMAKE_CURRENT_BINARY_DIR}/synthetic)
+    set_tests_properties(libretro PROPERTIES FIXTURES_REQUIRED "cabal_set;toki_set;bloodbro_set;exzisus_set")
+  endif()
+
   add_executable(edit_test tests/edit_test.cpp)
   target_link_libraries(edit_test PRIVATE tadeditcore)
   target_include_directories(edit_test PRIVATE tests)

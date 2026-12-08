@@ -46,7 +46,7 @@ ctest --test-dir build
 | FreeBSD 15 | `pkg install cmake-core ninja pkgconf sdl3` |
 | OpenBSD 8.0 | `pkg_add cmake ninja sdl3` |
 
-`-DTADRECOMP_EDITOR=OFF` leaves out `tadedit` and its Dear ImGui download.
+`-DTADRECOMP_EDITOR=OFF` leaves out `tadedit` and its Dear ImGui download; `-DTADRECOMP_LIBRETRO=OFF` the libretro core.
 
 CI builds the programs and `tadedit` on all of them and runs the tests (`.github/workflows/ci.yml`). It doesn't publish binaries yet.
 
@@ -173,6 +173,15 @@ The programs follow OSD/OS's recomp program contract: a program per game, starte
 
 Release archives (`TADreComp-<version>-LINUX_ARM64`, `LINUX_X86_64`, `WINDOWS_X64`, `MACOS`) are still to be set up.
 
+### The libretro core (LAN)
+
+`tadrecomp_libretro` (`.so`, `.dll`, `.dylib`; its `libretro/tadrecomp_libretro.info` beside it) plays the four boards in RetroArch and in OSD/OS's libretro module, whose netplay carries the LAN: the programs have no netcode of their own.
+
+- Content: a set's zip, as `--roms` takes it (a clone's parent zip beside it), or a mod's `.tadpatch`, played on its set's ROMs beside it, else in the frontend's system folder.
+- Ports 1-6 are players 1-6 (the games read 1 and 2): the d-pad or left stick, B fire (button 1), A button 2, Y button 3, Select coin, Start start, L3 service. On Cabal's trackball sets the right stick, and port 1's mouse, roll the trackball.
+- The DIP switches are core options (each with its default first).
+- Save states are the boards' own: the same size every frame, and a state loaded plays the same frames again, so netplay can roll back.
+
 ## Layout
 
 | Path | What |
@@ -187,6 +196,7 @@ Release archives (`TADreComp-<version>-LINUX_ARM64`, `LINUX_X86_64`, `WINDOWS_X6
 | `src/frontend` | the SDL3 program, the headless runner, options and settings, PNG |
 | `src/recomp` | `tadrecomp-gen`: the 68000 recompiler (the code it generates runs on `src/cpu/m68k/m68k_native.h`) |
 | `src/editor` | `tadedit`: the graphics editor (Dear ImGui) and its model |
+| `src/libretro` | `tadrecomp_libretro`: the libretro core (`libretro/` its `.info`) |
 | `tests` | ROM set tests, a test per board on hand-made programs, the editor's tests and demo set, the recompiler's lockstep tests, CPU test runners (`scripts/fetch-cpu-tests.sh` fetches their data) |
 | `docs/hardware` | hardware notes; `bloodbro-program.md`: what is where in Blood Bros.' ROMs |
 | `docs/images` | the editor's screenshots (`scripts/editor-screenshots.sh` takes them again) |
