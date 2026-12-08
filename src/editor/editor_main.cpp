@@ -319,6 +319,7 @@ private:
     void go_to_scene(int scene);
     int scene_shown_at(const Section &x) const;
     void new_game_at(int scene);
+    void play_ending(int which);
     void edit_scene(int scene);
     bool timeline_has_only_a_new_game() const;
     bool reach_scene();
@@ -637,6 +638,9 @@ private:
     // Scenes window and the scene's layout on the game (Blood Bros.).
     int scene_pick_ = -1;     // the scene its tabs show; -1: the one on screen
     int scene_goal_ = -1;     // a new game runs on to this scene (reach_scene())
+    int ending_goal_ = -1;    // ... and then into this ending (GameFlow::endings), play_ending()
+    int ending_ask_ = -1;     // the ending to play once a new game is all right
+    std::vector<std::pair<int, u32>> ending_pokes_;  // the frames and addresses it wrote, taken away by a new game
     int scene_ask_ = -1;      // a new game at this scene, once asked (the timeline has presses)
     int scenes_tab_ = -1;     // a tab to open (open_scenes_tab()), once
     u32 hot_step_ = 0;        // SpawnStep::at picked (in the window or on the game)
@@ -3868,6 +3872,8 @@ bool App::timeline_has_only_a_new_game() const {
 // A new game set to begin at `scene`: a coin and start on the timeline, as a
 // player would put them in, then reach_scene() runs it on to the scene.
 void App::new_game_at(int scene) {
+    for (const auto &[f, a] : ending_pokes_) timeline_.unpoke(f, a);
+    ending_pokes_.clear();
     doc_.inspect().set_start_scene(scene);
     timeline_.cut(0);
     timeline_.invalidate();
@@ -3883,6 +3889,14 @@ void App::new_game_at(int scene) {
     paused_ = false;
 }
 
+// A new game at the last scene, run on into ending `which` (GameFlow::endings).
+void App::play_ending(int which) {
+    const std::vector<SceneInfo> &scenes = doc_.inspect().scenes();
+    if (scenes.empty() || which < 0 || which >= static_cast<int>(flow_.endings.size())) return;
+    new_game_at(static_cast<int>(scenes.size()) - 1);
+    ending_goal_ = which;
+}
+
 // Runs a new game on, a few frames each time, until its scene begins, then
 // stops there. False when there's none to reach.
 bool App::reach_scene() {
@@ -3892,6 +3906,20 @@ bool App::reach_scene() {
         scene_goal_ = -1;
         paused_ = true;
         tl_show_now_ = true;
+        // On into an ending: the scene cleared as its play begins, with its
+        // players in, written into the RAM there.
+        if (at >= 0 && ending_goal_ >= 0 && ending_goal_ < static_cast<int>(flow_.endings.size())) {
+            const GameFlow::Ending &e = flow_.endings[static_cast<size_t>(ending_goal_)];
+            const RamView ram = doc_.inspect().work_ram();
+            for (const GameFlow::Write &w : e.writes) {
+                timeline_.poke(at, w.address, static_cast<u8>((ram.byte(w.address) & w.keep) | w.set));
+                ending_pokes_.push_back({at, w.address});
+            }
+            traced_.stale = true;
+            paused_ = false;
+            message("Plays on into the ending: " + e.name + ".");
+        }
+        ending_goal_ = -1;
         return true;
     };
     for (int n = 0; n < 12; ++n) {
@@ -6989,6 +7017,40 @@ void App::flow_details(const FlowStep &st, FlowPick key) {
         head = scenes[static_cast<size_t>(key.scene)].name + ": " + head;
     ImGui::SeparatorText(head.c_str());
     if (!st.about.empty()) ImGui::TextWrapped("%s", st.about.c_str());
+    // The ending's: see each on Game.
+    if (key.part == 3 && !flow_.endings.empty() && !scenes.empty()) {
+        ImGui::TextDisabled("See it on Game:");
+        for (size_t k = 0; k < flow_.endings.size(); ++k) {
+            const GameFlow::Ending &e = flow_.endings[k];
+            ImGui::SameLine();
+            ImGui::PushID(static_cast<int>(k));
+            if (ImGui::SmallButton(e.name.c_str())) {
+                if (timeline_has_only_a_new_game()) play_ending(static_cast<int>(k));
+                else ending_ask_ = static_cast<int>(k);
+            }
+            ImGui::SetItemTooltip("%s\nA new game at %s, cleared as its play begins, plays on into the ending: the "
+                                  "first three pictures are this one's.",
+                                  e.about.c_str(), scenes.back().name.c_str());
+            ImGui::PopID();
+        }
+        if (ending_ask_ >= 0 && !ImGui::IsPopupOpen("Play the ending?")) ImGui::OpenPopup("Play the ending?");
+        if (ImGui::BeginPopupModal("Play the ending?", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+            ImGui::Text("A new game at %s, on into the ending, throws away what was played on the timeline,\n"
+                        "and it can't come back (save the timeline first to keep it).",
+                        scenes.back().name.c_str());
+            if (ImGui::Button("New game there")) {
+                play_ending(ending_ask_);
+                ending_ask_ = -1;
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Cancel") || ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+                ending_ask_ = -1;
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::EndPopup();
+        }
+    }
     // Where the timeline runs again from once it changes.
     const int from = key.part == 1 ? first_frame_of(key.scene, key.scene) : 0;
     for (size_t k = 0; k < st.values.size(); ++k) {

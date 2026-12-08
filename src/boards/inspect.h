@@ -534,6 +534,19 @@ struct GameFlow {
     std::vector<std::vector<FlowStep>> scenes;  // each scene's (Inspect::scenes()), in the order they come
     std::vector<FlowStep> over;                 // the players out: the name entry, game over
     std::vector<FlowStep> ending;               // after the last scene
+    // The ending's variants, by who finished the game, and how to see one:
+    // a new game at the last scene, then bytes of work RAM written as its
+    // play begins, each (the byte & keep) | set: the scene cleared with
+    // those players in (and the others' objects gone).
+    struct Write {
+        u32 address = 0;
+        u8 keep = 0, set = 0;
+    };
+    struct Ending {
+        std::string name, about;
+        std::vector<Write> writes;
+    };
+    std::vector<Ending> endings;
     explicit operator bool() const { return !scenes.empty(); }
 };
 

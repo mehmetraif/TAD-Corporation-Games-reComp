@@ -2479,6 +2479,18 @@ GameFlow game_flow(std::span<const u8> p, const std::vector<SceneInfo> &scenes) 
             g.ending.push_back(std::move(s));
         }
         for (FlowStep &s : pics) g.ending.push_back(std::move(s));
+        // 1323c picks the maps of the first three pictures by $80058 (bit 2:
+        // two play, bit 0: player 1 in, bit 1: player 2 in) into $859ec, and
+        // takes the players in away (player 1: 80820, its crosshair 80880);
+        // the play ends, cleared, with its bit 6. The new game is player 1's.
+        if (!pics.empty()) {
+            g.endings = {
+                {"Both players", "A two-player game cleared with both still in.", {{0x80058, 0xb8, 0x47}}},
+                {"Player 1 alone", "Player 1's game cleared, or a two-player game with player 2 out.", {{0x80058, 0xb8, 0x41}}},
+                {"Player 2 alone", "A two-player game cleared with player 1 out.",
+                 {{0x80058, 0xb8, 0x42}, {0x80820, 0, 0}, {0x80880, 0, 0}}},
+            };
+        }
     }
     return g;
 }

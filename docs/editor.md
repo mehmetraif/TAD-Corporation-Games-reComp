@@ -535,7 +535,15 @@ it: *Sequence* lists the steps, *Demos* the attract mode's demos.
 - *End game*: the ending's music, then six pictures, each with its text:
   the treasure cave, a close-up, the brothers on horseback, riding into
   the sunset, the staff, THE END. Each fades in, stays and fades out; no
-  button cuts them. The last waits for a name entry still going.
+  button cuts them. The last waits for a name entry still going. The
+  first three have three maps each, by who finished the game: both
+  players, player 1 alone, or player 2 alone (player 1 dropped out of a
+  two-player game). Pick one of the ending's steps, and *See it on Game*
+  has a button for each: a new game at the last scene (asked first if
+  the timeline holds more than a new game), cleared as its play begins
+  with those players in (the game's flags written into the RAM there, a
+  timeline write), plays on into that ending. A new game at any scene
+  takes those writes away again.
 
 *Fade in* and *Fade out* show each step's fades (through grey or not, how
 many frames at most; *cut*: at once). A fade's button changes that call's
