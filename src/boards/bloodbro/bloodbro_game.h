@@ -59,6 +59,16 @@ bool edit_script(std::span<const u8> program, int scene, const ScriptEdit &edit,
                  std::string &error);
 // Inspect::add_scene() on `program`.
 bool add_scene(std::span<const u8> program, int scene, bool empty, u32 free_from, ScriptWrites &out, std::string &error);
+// Inspect::arrange_scenes(), set_stage_card(), set_scene_map() and
+// set_scene_colours() on `program`.
+bool arrange_scenes(std::span<const u8> program, const std::vector<int> &order, u32 free_from, ScriptWrites &out,
+                    std::string &error);
+bool set_stage_card(std::span<const u8> program, int scene, bool card, u32 free_from, ScriptWrites &out,
+                    std::string &error);
+bool set_scene_map(std::span<const u8> program, int scene, int layer, u32 map, u32 free_from, ScriptWrites &out,
+                   std::string &error);
+bool set_scene_colours(std::span<const u8> program, int scene, u32 colours, u32 free_from, ScriptWrites &out,
+                       std::string &error);
 // The instructions a setup's call to `routine` goes through to skip the
 // records in `skip` (record, its size), leaving their slots empty
 // (hide_objects()).

@@ -114,6 +114,7 @@ struct SceneMap {
     int layer = 0;    // in Inspect::tile_layers()
     u32 address = 0;  // in the program ROM, the region "maincpu"
     int w = 16, h = 16;
+    u32 lea = 0;      // the instruction of the scene's setup that has the address
 };
 
 // A number in the program ROM that the editor can change in place: `size`
@@ -227,6 +228,8 @@ struct SceneInfo {
     // place in scenes() till a scene is added before it.
     int look = -1;
     bool added = false;
+    bool card = false;     // a stage's card shows before it (that of the stage of its look), in a game
+    u32 colours = 0;       // its colours in the program ROM (0x600 bytes; 0: not found)
     u32 script = 0;              // its enemy script's first step
     std::vector<SpawnStep> steps;  // ... and every step it can get to, in address order
     u32 routine = 0;               // the routine it runs each frame
@@ -829,6 +832,34 @@ public:
     // `free_from`, so it runs on the PCB too. False, and why: it can't.
     virtual bool add_scene(int scene, bool empty, u32 free_from, ScriptWrites &out, std::string &error) const {
         (void)scene, (void)empty, (void)free_from, (void)out;
+        error = "This game's scenes aren't known.";
+        return false;
+    }
+    // The writes that make the game play scenes()[order[0]], then
+    // scenes()[order[1]]... (those not in it: not at all); in the free space.
+    virtual bool arrange_scenes(const std::vector<int> &order, u32 free_from, ScriptWrites &out, std::string &error) const {
+        (void)order, (void)free_from, (void)out;
+        error = "This game's scenes aren't known.";
+        return false;
+    }
+    // ... that show (or not) a stage's card before scenes()[scene]
+    // (SceneInfo::card).
+    virtual bool set_stage_card(int scene, bool card, u32 free_from, ScriptWrites &out, std::string &error) const {
+        (void)scene, (void)card, (void)free_from, (void)out;
+        error = "This game's scenes aren't known.";
+        return false;
+    }
+    // ... that give scenes()[scene] the map at `map` on `layer` (0: a copy
+    // of its own of the one it has, in the free space).
+    virtual bool set_scene_map(int scene, int layer, u32 map, u32 free_from, ScriptWrites &out, std::string &error) const {
+        (void)scene, (void)layer, (void)map, (void)free_from, (void)out;
+        error = "This game's scenes aren't known.";
+        return false;
+    }
+    // ... that give scenes()[scene] the colours at `colours`
+    // (SceneInfo::colours; 0: a copy of its own of those it has).
+    virtual bool set_scene_colours(int scene, u32 colours, u32 free_from, ScriptWrites &out, std::string &error) const {
+        (void)scene, (void)colours, (void)free_from, (void)out;
         error = "This game's scenes aren't known.";
         return false;
     }

@@ -1001,9 +1001,12 @@ int main() {
             const u32 copy_stub = static_cast<u32>(rom[copy_call + 2] << 24 | rom[copy_call + 3] << 16 |
                                                    rom[copy_call + 4] << 8 | rom[copy_call + 5]);
             check(copy_stub != stub && copy_stub >= kFree && word(copy_stub) == 0xb1fc, "the copy's call through a stub of its own");
-            check(word(0x1906) == 0x4eb9 && word(0x1a00) == 0x1039, "the palette reads the scene through the block; "
-                                                                    "the routine of each frame its own place");
-            check(bloodbro::scene_palette(rom, s[2].look) == palette_1_2, "1-2's colours as they were");
+            check(word(0x1900) == 0x4eb9 && word(0x1906) == 0x7000 && word(0x1908) == 0x4e71 && word(0x1a00) == 0x1039,
+                  "the palette's table comes from the block's colours routine (a0 kept by d0 = 0); the routine of "
+                  "each frame reads its own place");
+            check(bloodbro::scene_palette(rom, 2) == palette_1_2 && bloodbro::scene_palette(rom, 1) == bloodbro::scene_palette(rom, 0) &&
+                      s[1].colours == s[0].colours && s[2].colours == s[0].colours + 0x600,
+                  "1-2's colours as they were; the copy has 1-1's");
             // Showing the copy's object again leaves 1-1's hidden.
             ScriptWrites out;
             std::string error;
@@ -1029,8 +1032,9 @@ int main() {
                       word(last) == 0x48e7,
                   "the check for the last scene goes through the new block");
         }
-        check(bloodbro::find_scenes(rom).size() == 5 && bloodbro::scene_palette(rom, 1) == palette_1_2,
-              "the scenes, and the game's 1-2's colours, read again");
+        check(bloodbro::find_scenes(rom).size() == 5 && bloodbro::scene_palette(rom, 2) == palette_1_2 &&
+                  bloodbro::scene_palette(rom, 3) == palette_1_2,
+              "the scenes, and the game's 1-2's colours (the empty copy's too), read again");
         // The copy's script edited: 1-1's stays as it was.
         if (s.size() == 5) {
             ScriptWrites out;
@@ -1040,6 +1044,69 @@ int main() {
             check(s.size() == 5 && s[1].steps[0].hidden && !s[0].steps[0].hidden && s[0].script == kScript,
                   "hidden in the copy only");
         }
+        // New levels: the scenes in another order, some taken out; a stage
+        // card where one begins; maps and colours of their own.
+        const auto run = [&](auto &&fn) {
+            ScriptWrites out;
+            std::string error;
+            if (!fn(out, error)) {
+                std::printf("  (%s)\n", error.c_str());
+                return std::vector<SceneInfo>{};
+            }
+            return apply(out);
+        };
+        const std::vector<int> palette_1_1 = bloodbro::scene_palette(rom, 0);
+        s = run([&](ScriptWrites &o, std::string &e) { return bloodbro::arrange_scenes(rom, {4, 0, 2}, kFree, o, e); });
+        check(s.size() == 3 && s[0].name == "2-1" && s[1].name == "1-1" && s[2].name == "1-2" && s[1].card &&
+                  !s[0].card && !s[2].card && blocks() == 1,
+              "2-1, 1-1, 1-2: the copies out, 1-1 with its stage card");
+        check(bloodbro::scene_palette(rom, 2) == palette_1_2 && bloodbro::scene_palette(rom, 1) == palette_1_1,
+              "each with its own colours");
+        {
+            ScriptWrites out;
+            std::string error;
+            check(!bloodbro::arrange_scenes(rom, {0, 0}, kFree, out, error) &&
+                      !bloodbro::arrange_scenes(rom, {}, kFree, out, error) &&
+                      !bloodbro::arrange_scenes(rom, {3}, kFree, out, error),
+                  "no scene twice, none, or one there isn't");
+        }
+        s = run([&](ScriptWrites &o, std::string &e) { return bloodbro::set_stage_card(rom, 0, true, kFree, o, e); });
+        check(s.size() == 3 && s[0].card && s[1].card, "a card before 2-1 too");
+        s = run([&](ScriptWrites &o, std::string &e) { return bloodbro::set_stage_card(rom, 1, false, kFree, o, e); });
+        check(s.size() == 3 && s[0].card && !s[1].card && s[1].name == "1-1", "none before 1-1");
+        // 1-1's background: a copy of its own, then 1-2's, then its own map again.
+        const auto map_of = [](const SceneInfo &sc, int layer) {
+            for (const SceneMap &m : sc.maps)
+                if (m.layer == layer) return m.address;
+            return 0u;
+        };
+        const u32 bg_1_1 = s.size() == 3 ? map_of(s[1], 0) : 0, bg_1_2 = s.size() == 3 ? map_of(s[2], 0) : 0;
+        s = run([&](ScriptWrites &o, std::string &e) { return bloodbro::set_scene_map(rom, 1, 0, 0, kFree, o, e); });
+        const u32 own = s.size() == 3 ? map_of(s[1], 0) : 0;
+        check(own >= kFree && std::equal(rom.begin() + own, rom.begin() + own + 0x200, rom.begin() + bg_1_1) &&
+                  map_of(s[2], 0) == bg_1_2,
+              "1-1's background: a copy of its own in the free space");
+        s = run([&](ScriptWrites &o, std::string &e) { return bloodbro::set_scene_map(rom, 1, 0, bg_1_2, kFree, o, e); });
+        check(s.size() == 3 && map_of(s[1], 0) == bg_1_2 && rom[own] == 0xff && rom[own + 0x1ff] == 0xff,
+              "then 1-2's; its copy free again");
+        s = run([&](ScriptWrites &o, std::string &e) { return bloodbro::set_scene_map(rom, 1, 0, bg_1_1, kFree, o, e); });
+        check(s.size() == 3 && map_of(s[1], 0) == bg_1_1, "then its own");
+        {
+            ScriptWrites out;
+            std::string error;
+            check(!bloodbro::set_scene_map(rom, 2, 1, 0, kFree, out, error), "1-2 keeps 1-1's foreground: no map to change");
+        }
+        // 1-2's colours: a copy of its own, then 1-1's.
+        s = run([&](ScriptWrites &o, std::string &e) { return bloodbro::set_scene_colours(rom, 2, 0, kFree, o, e); });
+        const u32 colours = s.size() == 3 ? s[2].colours : 0;
+        check(colours >= kFree && bloodbro::scene_palette(rom, 2) == palette_1_2 && s[1].colours != colours,
+              "1-2's colours: a copy of its own, the same");
+        rom[colours] ^= 0x0f;
+        check(bloodbro::scene_palette(rom, 2) != palette_1_2 && bloodbro::scene_palette(rom, 1) == palette_1_1,
+              "an edit to it is 1-2's alone");
+        s = run([&](ScriptWrites &o, std::string &e) { return bloodbro::set_scene_colours(rom, 2, s[1].colours, kFree, o, e); });
+        check(s.size() == 3 && bloodbro::scene_palette(rom, 2) == palette_1_1 && rom[colours] == 0xff && blocks() == 1,
+              "then 1-1's; its copy free again");
     }
 
     // The bonus cans: the placer the scene's setup calls (a free slot, the

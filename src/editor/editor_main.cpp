@@ -331,6 +331,10 @@ private:
     void change_script(int scene, const ScriptEdit &edit);
     // A new scene after scenes()[scene] (Inspect::add_scene()): one undo step.
     void add_scene(int scene, bool empty);
+    // The scenes in this order (Inspect::arrange_scenes()), a card before a
+    // scene or not, a scene's map or colours: one undo step each.
+    void arrange_scenes(const std::vector<int> &order, int pick);
+    void scene_writes(const ScriptWrites &out, int from_frame, const std::function<void()> &before_rerun = {});
     // Where the program ROM's free space begins: the 0xff bytes the dump
     // ends with.
     u32 free_from() const {
@@ -4505,15 +4509,48 @@ void App::scene_list(const std::vector<SceneInfo> &scenes, const GameState &g, i
                               "enemies: its script is a stop and Enemies is 0, so it ends at once (a boss scene's "
                               "boss still comes: the scene's routine of each frame sends it). Put enemies in from the "
                               "Step library (Enemies tab), then set Enemies to how many to beat.");
+        // The game's order of the scenes, and a stage's card before one.
+        const int n = static_cast<int>(scenes.size());
+        std::vector<int> order(static_cast<size_t>(n));
+        for (int i = 0; i < n; ++i) order[static_cast<size_t>(i)] = i;
+        if (ImGui::ArrowButton("##up", ImGuiDir_Up) && any && shown > 0) {
+            std::swap(order[static_cast<size_t>(shown)], order[static_cast<size_t>(shown) - 1]);
+            arrange_scenes(order, shown - 1);
+        }
+        ImGui::SetItemTooltip("The game plays it before the scene before it.");
+        ImGui::SameLine();
+        if (ImGui::ArrowButton("##down", ImGuiDir_Down) && any && shown + 1 < n) {
+            std::swap(order[static_cast<size_t>(shown)], order[static_cast<size_t>(shown) + 1]);
+            arrange_scenes(order, shown + 1);
+        }
+        ImGui::SetItemTooltip("The game plays it after the scene after it.");
+        ImGui::SameLine();
+        if (ImGui::Button(("Take out " + name).c_str()) && any && n > 1) {
+            order.erase(order.begin() + shown);
+            arrange_scenes(order, std::min(shown, n - 2));
+        }
+        ImGui::SetItemTooltip("The game doesn't play it (its setup and script stay in the ROM, unused; Undo puts it "
+                              "back). A scene an attract mode demo plays can't go.");
+        ImGui::SameLine();
+        bool card = any && scenes[static_cast<size_t>(shown)].card;
+        if (ImGui::Checkbox("Stage card", &card)) {
+            ScriptWrites out;
+            std::string error;
+            if (!doc_.inspect().set_stage_card(shown, card, free_from(), out, error)) message(error);
+            else scene_writes(out, 0);
+        }
+        ImGui::SetItemTooltip("A stage's card before it, in a game: the picture with the stage's title (that of the "
+                              "stage it has its colours, rank and bosses' gauge from), its sound and fades.");
         ImGui::EndDisabled();
     }
-    if (!ImGui::BeginTable("scenes", 6, flags)) return;
+    if (!ImGui::BeginTable("scenes", 7, flags)) return;
     ImGui::TableSetupScrollFreeze(0, 1);
     ImGui::TableSetupColumn("#");
     ImGui::TableSetupColumn("Scene");
     ImGui::TableSetupColumn("Enemies", ImGuiTableColumnFlags_WidthFixed, 56 * scale_);
     ImGui::TableSetupColumn("Walk x");
     ImGui::TableSetupColumn("Maps (BG, FG)");
+    ImGui::TableSetupColumn("Colours");
     ImGui::TableSetupColumn("On the timeline", ImGuiTableColumnFlags_WidthStretch);
     ImGui::TableHeadersRow();
     for (size_t i = 0; i < scenes.size(); ++i) {
@@ -4536,7 +4573,7 @@ void App::scene_list(const std::vector<SceneInfo> &scenes, const GameState &g, i
         if (sc.added) {
             // SceneInfo::look is a place in the game's own tables: the game's scene there.
             const auto from = std::find_if(scenes.begin(), scenes.end(), [&](const SceneInfo &o) { return !o.added && o.look == sc.look; });
-            more += "\nadded in the editor: it has the colours, rank and bosses' gauge of " +
+            more += "\nadded in the editor: it has the rank, stage card and bosses' gauge of " +
                     (from != scenes.end() ? from->name : std::string("the scene it was made from"));
         }
         if (g.scene == static_cast<int>(i)) more += "\n*: on screen";
@@ -4551,8 +4588,77 @@ void App::scene_list(const std::vector<SceneInfo> &scenes, const GameState &g, i
         for (int layer = 0; layer < 2; ++layer) {
             if (layer) ImGui::SameLine();
             const auto m = std::find_if(sc.maps.begin(), sc.maps.end(), [&](const SceneMap &x) { return x.layer == layer; });
-            if (m != sc.maps.end()) ImGui::Text("%05x", m->address);
-            else ImGui::TextDisabled("kept ");
+            if (m == sc.maps.end()) {
+                ImGui::TextDisabled("kept ");
+                ImGui::SetItemTooltip("Its setup loads none: it keeps the map the scene before left.");
+                continue;
+            }
+            char label[32], popup[16];
+            std::snprintf(label, sizeof label, "%05x##map%d", m->address, layer);
+            std::snprintf(popup, sizeof popup, "maps%d", layer);
+            if (ImGui::SmallButton(label)) ImGui::OpenPopup(popup);
+            ImGui::SetItemTooltip("Its %s map (16 x 16 cells) in the program ROM. Click: another scene's, or a copy "
+                                  "of its own to paint (Tilemaps).", layer ? "foreground" : "background");
+            if (ImGui::BeginPopup(popup)) {
+                u32 to = ~0u;
+                if (ImGui::Selectable("A copy of its own")) to = 0;
+                ImGui::SetItemTooltip("Into the free space: painting it changes this scene alone.");
+                ImGui::Separator();
+                std::vector<u32> seen;
+                for (const SceneInfo &o : scenes)
+                    for (const SceneMap &x : o.maps) {
+                        if (x.layer != layer || std::find(seen.begin(), seen.end(), x.address) != seen.end()) continue;
+                        seen.push_back(x.address);
+                        std::string who;
+                        for (const SceneInfo &q : scenes)
+                            for (const SceneMap &y : q.maps)
+                                if (y.layer == layer && y.address == x.address) who += (who.empty() ? "" : ", ") + q.name;
+                        char item[160];
+                        std::snprintf(item, sizeof item, "%05x  %s", x.address, who.c_str());
+                        if (ImGui::Selectable(item, x.address == m->address)) to = x.address;
+                    }
+                ImGui::EndPopup();
+                if (to != ~0u && to != m->address) {
+                    ScriptWrites out;
+                    std::string error;
+                    if (!doc_.inspect().set_scene_map(static_cast<int>(i), layer, to, free_from(), out, error)) message(error);
+                    else scene_writes(out, first_frame_of(static_cast<int>(i), static_cast<int>(i)));
+                }
+            }
+        }
+        ImGui::TableNextColumn();
+        if (sc.colours) {
+            char label[32];
+            std::snprintf(label, sizeof label, "%05x##colours", sc.colours);
+            if (ImGui::SmallButton(label)) ImGui::OpenPopup("colours");
+            ImGui::SetItemTooltip("Its colours (0x600 bytes) in the program ROM, which its setup loads. Click: "
+                                  "another scene's, or a copy of its own (then Palette, Load changes them for it "
+                                  "alone).");
+            if (ImGui::BeginPopup("colours")) {
+                u32 to = ~0u;
+                if (ImGui::Selectable("A copy of its own")) to = 0;
+                ImGui::Separator();
+                std::vector<u32> seen;
+                for (const SceneInfo &o : scenes) {
+                    if (!o.colours || std::find(seen.begin(), seen.end(), o.colours) != seen.end()) continue;
+                    seen.push_back(o.colours);
+                    std::string who;
+                    for (const SceneInfo &q : scenes)
+                        if (q.colours == o.colours) who += (who.empty() ? "" : ", ") + q.name;
+                    char item[160];
+                    std::snprintf(item, sizeof item, "%05x  %s", o.colours, who.c_str());
+                    if (ImGui::Selectable(item, o.colours == sc.colours)) to = o.colours;
+                }
+                ImGui::EndPopup();
+                if (to != ~0u && to != sc.colours) {
+                    ScriptWrites out;
+                    std::string error;
+                    if (!doc_.inspect().set_scene_colours(static_cast<int>(i), to, free_from(), out, error)) message(error);
+                    else scene_writes(out, first_frame_of(static_cast<int>(i), static_cast<int>(i)));
+                }
+            }
+        } else {
+            ImGui::TextDisabled("-");
         }
         ImGui::TableNextColumn();
         const auto at = std::find_if(sections.begin(), sections.end(),
@@ -5778,6 +5884,8 @@ void App::add_scene(int scene, bool empty) {
     // New games begin at the scene they did.
     Inspect &in = doc_.inspect();
     if (in.start_scene() > scene) in.set_start_scene(in.start_scene() + 1);
+    if (scene_goal_ > scene) ++scene_goal_;
+    if (scene_ask_ > scene) ++scene_ask_;
     scene_pick_ = scroll_to_scene_ = scene + 1;
     step_sel_.clear();
     hot_step_ = 0;
@@ -5791,6 +5899,41 @@ void App::add_scene(int scene, bool empty) {
     if (scene + 1 < static_cast<int>(scenes.size()))
         message((empty ? "Added " : "Copied to ") + scenes[static_cast<size_t>(scene) + 1].name +
                 (empty ? ": no enemies yet; put some in from the Step library and set Enemies." : "."));
+}
+
+void App::scene_writes(const ScriptWrites &out, int from_frame, const std::function<void()> &before_rerun) {
+    doc_.begin_edit();
+    for (const ScriptWrites::Write &w : out.writes) doc_.write_bytes("maincpu", w.address, w.bytes);
+    doc_.end_edit();
+    if (doc_.sync() && paused_) timeline_.picture_changed();
+    if (before_rerun) before_rerun();
+    if (doc_.take_bytes_changed()) {
+        rom_changed(from_frame);
+        traced_.stale = true;
+    }
+}
+
+void App::arrange_scenes(const std::vector<int> &order, int pick) {
+    ScriptWrites out;
+    std::string error;
+    Inspect &in = doc_.inspect();
+    if (!in.arrange_scenes(order, free_from(), out, error)) {
+        message(error);
+        return;
+    }
+    // New games begin at the scene they did (the first, if it's gone); a
+    // new game on its way to a scene goes on to it where it is now.
+    const auto place = [&](int was) {
+        const auto at = std::find(order.begin(), order.end(), was);
+        return at == order.end() ? -1 : static_cast<int>(at - order.begin());
+    };
+    const int start = std::max(place(in.start_scene()), 0);
+    if (scene_goal_ >= 0) scene_goal_ = place(scene_goal_);
+    if (scene_ask_ >= 0) scene_ask_ = place(scene_ask_);
+    scene_writes(out, 0, [&] { in.set_start_scene(start); });
+    scene_pick_ = scroll_to_scene_ = pick;
+    step_sel_.clear();
+    hot_step_ = 0;
 }
 
 void App::hide_objects(int scene, const std::vector<u32> &hide, const std::vector<u32> &show) {

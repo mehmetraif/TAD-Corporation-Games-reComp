@@ -233,8 +233,24 @@ tables move to a block in the free space, with small routines that give a
 new scene its original's place where the game reads a table by it; the
 attract mode's demos play as they did and *New games begin at* keeps its
 scene. Hiding the copy's objects or editing its script leaves the scene as
-it was, but the maps and the objects' records are shared: an edit to them
-shows in both. Each is one undo step.
+it was, but the objects' records are shared: an edit to them shows in
+both. Each is one undo step.
+
+**New levels.** The arrows move the scene picked up or down the game's
+order, and *Take out* leaves it out of a game (its setup and script stay
+in the ROM; a scene an attract mode demo plays can't go: take the demo out
+first). *Stage card* puts a stage's card before it, or takes it away: the
+card of the stage it has its look from (rank, bosses' gauge), so a stage
+can begin anywhere. A scene's map address (*Maps*) opens a list: another
+scene's map on that layer, or *A copy of its own* in the free space, so
+painting it (Tilemaps) changes that scene alone. *Colours* the same: the
+0x600 bytes its setup loads into the palette, another scene's (with its
+maps, a scene looks like that one) or a copy of its own, which Palette,
+*Load* then changes for it alone. New games still begin at the scene they
+did, and a new game on its way to a scene goes on to it. All of it stays
+in the PCB's program ROM: the scene tables in the editor's block, and the
+colours through a table there that the setups' two reads of them (005554,
+00572e) go through.
 
 **Enemies.** Each scene has an enemy script in the program ROM, which the
 game runs from the scene's start: send an enemy in, wait, and go on or

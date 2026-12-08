@@ -100,6 +100,18 @@ public:
     bool add_scene(int scene, bool empty, u32 free_from, ScriptWrites &out, std::string &error) const override {
         return bloodbro::add_scene(rom(), scene, empty, free_from, out, error);
     }
+    bool arrange_scenes(const std::vector<int> &order, u32 free_from, ScriptWrites &out, std::string &error) const override {
+        return bloodbro::arrange_scenes(rom(), order, free_from, out, error);
+    }
+    bool set_stage_card(int scene, bool card, u32 free_from, ScriptWrites &out, std::string &error) const override {
+        return bloodbro::set_stage_card(rom(), scene, card, free_from, out, error);
+    }
+    bool set_scene_map(int scene, int layer, u32 map, u32 free_from, ScriptWrites &out, std::string &error) const override {
+        return bloodbro::set_scene_map(rom(), scene, layer, map, free_from, out, error);
+    }
+    bool set_scene_colours(int scene, u32 colours, u32 free_from, ScriptWrites &out, std::string &error) const override {
+        return bloodbro::set_scene_colours(rom(), scene, colours, free_from, out, error);
+    }
     bool hide_objects(int scene, const std::vector<u32> &hide, const std::vector<u32> &show, u32 free_from,
                       ScriptWrites &out, std::string &error) const override {
         return bloodbro::hide_objects(rom(), scene, hide, show, free_from, out, error);

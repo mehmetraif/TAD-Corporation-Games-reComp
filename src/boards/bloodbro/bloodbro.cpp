@@ -392,9 +392,7 @@ std::vector<ObjectLook> Board::object_looks(int scene) const {
 }
 
 std::vector<u32> Board::scene_palette(int scene) const {
-    // A scene the editor added has the colours of the one it was made from.
-    const bool known = scene >= 0 && scene < static_cast<int>(scenes_.size());
-    const std::vector<int> words = bloodbro::scene_palette(main_rom_, known ? scenes_[static_cast<size_t>(scene)].look : scene);
+    const std::vector<int> words = bloodbro::scene_palette(main_rom_, scene);
     if (words.empty()) return {};
     std::vector<u32> rgb = palette();
     for (size_t i = 0; i < rgb.size() && i < words.size(); ++i)
