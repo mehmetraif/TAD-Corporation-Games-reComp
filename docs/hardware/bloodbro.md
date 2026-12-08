@@ -81,6 +81,53 @@ What tadedit's *Native mode* adds to the board, for mods too big for its ROMs
   tile words at 0575b6 and 0575be (frame 4af, record 0575b0) and at 0575de
   and 0575e6 (frame 4b3, record 0575d8).
 
+### Six players
+
+tadedit's *Six players* (native mode only) gives the game three pairs of
+players: 1, 3 and 5 on player 1's side (cowboys), 2, 4 and 6 on player 2's
+(Indians). The board keeps what the program has for its two players once
+for each pair, and 68000 code in native mode's room runs the program's
+play for each pair.
+
+The board, in native mode only:
+
+| Address | |
+|---------|--|
+| 0e0010 | read/write: the pair (0-2) whose players are in RAM. Writing another swaps its RAM in |
+| 0e0012 | read: bit 8 + pair, that pair has something going (a slot in 080820-08159f in use, a name to enter, or a player in); bit 15, pair 1 or 2 has; bit 2 x pair + n, its player n+1 is in |
+| 0b0000-0b5fff | pair n's 080000-081fff at 0b0000 + n x 2000, picked or not |
+
+A pair's RAM: 080000-080001 (the Starts, new and held), 080016-080019 (the
+sticks and buttons), 080820-08159f (the two players with their shots,
+6c0 bytes each), 085be4-085c07 (their last scores and names as entered),
+and bits 0-1 of 080058 (player 1 in, player 2 in). With pair n picked,
+0e0002 and 0e0004 read players 2n+1 and 2n+2. Players 3 and 5 put their
+coins in the first slot, 4 and 6 in the second.
+
+Where the code goes in bloodbroja's program (it finds the places by their
+code; tried on bloodbroja only):
+
+| Address | What runs for each live pair |
+|---------|--|
+| 0145b0 | the play loop's join (4d48): each pair's Starts (7da) and the join's tests, without its texts; one who joins stands 24 pixels (0x18) from their side's player |
+| 0145b6, 0145c6 | the sticks (a80), the shots (17fde) |
+| 0145c0 | the players (15e20); 080058 bit 3 (all walking off) and bit 5 (all down in a continue: a boss starts over, 2ab92) over every pair; the gauge's emptying (15f0c) for all |
+| 0145de | the names (14b56): pair 0's; the others' bits 5 and 7 of 080821 and 080ee1 cleared |
+| 0145f6 | the HUD (14fe2, past its hi score at 52ec): six blocks of 1UP's size, 1UP 3P 2UP on the top line (08d880, 08d896, 08d8ac) and 5P 4P 6P on the bottom one (08df40, 08df56, 08df6c), where the credits (526a) and the continue texts (51b2, 51e6 from 016b48 and 016c60) were |
+| 014606, 014616 | the play's end: it goes on while any pair's player is in, or entering a name |
+| 000da6 | the sprite list (after 800a0's slots): pairs 1 and 2's players and shots |
+| 0057c8 | a scene's setup of the players |
+| 0279e6 | the last boss's million points |
+| 019bd4 | what hits a player at its x |
+| 01a94c | the enemies' aim: a pair picked by the enemy's slot and the frame count, among those with a player in |
+| 005f16, 0150b2, 015a4c, 01a65a, 01a88e, 024f4a | the tests of what the shots hit, and pick up, until one pair's does: 15a4c and 24f4a say so in Z; 5f16, 1a65a and 1a88e set +31 bit 7 of what they test (their Z can come from an empty shot slot); 150b2 clears its +0 |
+
+With pairs 1 and 2 empty each of these goes straight to the program's own
+code, so a two-player game runs as on the PCB, frame for frame. A table
+at the code's start (TADSIX, the patches' count and the code's size, then
+each patch's address, length and the bytes it replaced) lets tadedit take
+them out again.
+
 ## Sets
 
 | Set | Notes |

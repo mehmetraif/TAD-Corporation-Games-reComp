@@ -731,7 +731,7 @@ bool set_six_players(std::span<const u8> p, bool on, u32 free_from, ScriptWrites
     std::vector<u8> rom = without_six(p);
     if (on) {
         if (p.size() <= kNativeProgram) {
-            error = "Six players needs native mode (Edit > Native mode).";
+            error = "Six players needs native mode (File > Native mode).";
             return false;
         }
         const std::optional<Places> s = find_places(rom, error);

@@ -6,6 +6,7 @@
 
 #include <functional>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <vector>
@@ -1029,6 +1030,16 @@ public:
     virtual bool set_debug_tools(const std::vector<bool> &on, u32 free_from, ScriptWrites &out, std::string &error) const {
         (void)on, (void)free_from, (void)out;
         error = "This game's debug tools aren't known.";
+        return false;
+    }
+    // Six players (three pairs: player 1's side, player 2's side) where the
+    // game can have them (nullopt: it can't): whether the program has them,
+    // and the writes that put them in (in native mode's room, from
+    // `free_from`) or take them out.
+    virtual std::optional<bool> six_players() const { return std::nullopt; }
+    virtual bool set_six_players(bool on, u32 free_from, ScriptWrites &out, std::string &error) const {
+        (void)on, (void)free_from, (void)out;
+        error = "This game can't have six players.";
         return false;
     }
     // How the players look; and the writes that make them look as `looks`

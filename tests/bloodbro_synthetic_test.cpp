@@ -189,6 +189,48 @@ void board_test() {
     check(rms(game->audio()) > 300, "YM3812 tone is playing");
 }
 
+// Six players (native mode): the players' RAM banked by pair at 0e0010,
+// each pair's through its window at 0b0000 + pair x 2000, what's going in
+// each at 0e0012, and each pair's sticks at 0e0002.
+void pairs_test() {
+    romset::LoadedSet set = synthetic_set();
+    std::vector<u8> rom(0x200000, 0xff);  // native mode's size
+    put16(rom, 0x000, {0x0008, 0xa000, 0x0000, 0x0400});
+    put16(rom, 0x400, {
+        0x46fc, 0x2700,                          // move.w #$2700,sr (no interrupts)
+        0x33fc, 0x1111, 0x0008, 0x0820,          // pair 0: player 1's slot
+        0x33fc, 0x0100, 0x0008, 0x0058,          //         its player 1 in
+        0x33fc, 0x0001, 0x000e, 0x0010,          // pair 1
+        0x33f9, 0x0008, 0x0820, 0x0008, 0x2000,  // 82000: its player 1's slot (none yet)
+        0x33fc, 0x2222, 0x0008, 0x0820,          //        its slot
+        0x33f9, 0x000b, 0x0820, 0x0008, 0x2002,  // 82002: pair 0's, through its window
+        0x33f9, 0x000e, 0x0010, 0x0008, 0x2004,  // 82004: the pair
+        0x33f9, 0x000e, 0x0012, 0x0008, 0x2006,  // 82006: what's going
+        0x33f9, 0x000e, 0x0002, 0x0008, 0x2008,  // 82008: its sticks (players 3 and 4)
+        0x33fc, 0x0000, 0x000e, 0x0010,          // pair 0
+        0x33f9, 0x0008, 0x0820, 0x0008, 0x200a,  // 8200a: its slot again
+        0x33f9, 0x000b, 0x2820, 0x0008, 0x200c,  // 8200c: pair 1's, through its window
+        0x33f9, 0x000e, 0x0002, 0x0008, 0x200e,  // 8200e: its sticks (players 1 and 2)
+        0x60fe,                                  // bra.s *
+    });
+    set.regions["maincpu"] = rom;
+    std::string error;
+    auto game = bloodbro::create(set, error);
+    check(game != nullptr, "native board created");
+    if (!game) return;
+    Inputs in;
+    in.player[2] = kButton1;  // player 3 fires
+    game->run_frame(in);
+    const RamView ram = game->inspect()->work_ram();
+    std::printf("      %04x %04x %04x %04x %04x %04x %04x %04x\n", ram.word(0x82000), ram.word(0x82002), ram.word(0x82004),
+                ram.word(0x82006), ram.word(0x82008), ram.word(0x8200a), ram.word(0x8200c), ram.word(0x8200e));
+    check(ram.word(0x82000) == 0 && ram.word(0x82004) == 1, "pair 1 picked: its own RAM, not pair 0's");
+    check(ram.word(0x82002) == 0x1111 && ram.word(0x8200c) == 0x2222, "the other pair's through its window");
+    check(ram.word(0x8200a) == 0x1111, "pair 0's again as it was");
+    check(ram.word(0x82006) == 0x8301, "going: pairs 0 and 1 (and so bit 15), pair 0's player 1 in");
+    check(ram.word(0x82008) == 0xffef && ram.word(0x8200e) == 0xffff, "each pair's sticks: player 3 fires in pair 1's");
+}
+
 // What the editor's Sounds window reads: the sound program's table, the
 // OKI's samples, and a sound board of its own.
 void sounds_test() {
@@ -233,6 +275,7 @@ int main(int argc, char **argv) {
         return ok ? 0 : 1;
     }
     board_test();
+    pairs_test();
     sounds_test();
     std::printf("%s\n", failures ? "FAILED" : "all passed");
     return failures ? 1 : 0;

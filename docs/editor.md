@@ -998,6 +998,18 @@ while it's on, and the menu bar shows *(native)*. Turning it on or off is an
 edit and undoes like one; it goes off only while the room past the PCB's
 is empty (0xff) again.
 
+### Six players
+
+*File, Six players* (in native mode) makes Blood Bros. a game for six:
+players 1, 3 and 5 on player 1's side (cowboys), 2, 4 and 6 on player
+2's (Indians), each joining with its own Start. The HUD has a block of
+1UP's size for each: 1UP, 3P and 2UP on the top line (the hi score's
+place), 5P, 4P and 6P on the bottom one; a player in a continue shows
+CONT and its count, one who isn't in START (or COIN) and the credits, by
+turns. With only players 1 and 2 in, the game plays as it did. It's an
+edit, and undoes like one; the board side and where the code goes are in
+`docs/hardware/bloodbro.md`.
+
 ## Saving
 
 - **Save patch** (Ctrl+S) writes `<set>.tadpatch` beside your ROMs (or in

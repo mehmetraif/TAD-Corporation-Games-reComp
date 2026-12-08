@@ -2113,6 +2113,26 @@ void App::menu_bar() {
                 ImGui::SetTooltip("%s", tip.c_str());
             }
         }
+        // Three pairs of players, in native mode's room.
+        if (const std::optional<bool> six = doc_.inspect().six_players()) {
+            bool on = *six;
+            if (ImGui::MenuItem("Six players", nullptr, &on, native || *six)) {
+                ScriptWrites out;
+                std::string error;
+                if (!doc_.inspect().set_six_players(on, free_from(), out, error)) {
+                    message(error);
+                } else {
+                    doc_.begin_edit();
+                    for (const ScriptWrites::Write &w : out.writes) doc_.write_bytes("maincpu", w.address, w.bytes);
+                    doc_.end_edit();
+                    if (doc_.take_bytes_changed()) rom_changed(0);
+                    message(on ? "Six players: 1, 3 and 5 on player 1's side, 2, 4 and 6 on player 2's"
+                               : "Six players out: the program's two again");
+                }
+            }
+            ImGui::SetItemTooltip("Players 1, 3 and 5 on player 1's side, 2, 4 and 6 on player 2's, each with a\n"
+                                  "score on the HUD (3 at the top, 3 at the bottom). Needs native mode.");
+        }
         ImGui::Separator();
         if (ImGui::MenuItem("Mod name and version...")) {
             std::snprintf(mod_name_buf_, sizeof mod_name_buf_, "%s", doc_.mod_name().c_str());
