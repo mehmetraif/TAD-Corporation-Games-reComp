@@ -113,7 +113,8 @@ code; tried on bloodbroja only):
 | 0145b6, 0145c6 | the sticks (a80), the shots (17fde) |
 | 0145c0 | the players (15e20); 080058 bit 3 (all walking off) and bit 5 (all down in a continue: a boss starts over, 2ab92) over every pair; the gauge's emptying (15f0c) for all |
 | 0145de | the names (14b56): pair 0's; the others' bits 5 and 7 of 080821 and 080ee1 cleared |
-| 0145f6 | the HUD (14fe2, past its hi score at 52ec): six blocks of 1UP's size, 1UP 3P 2UP on the top line (08d880, 08d896, 08d8ac) and 5P 4P 6P on the bottom one (08df40, 08df56, 08df6c), where the credits (526a) and the continue texts (51b2, 51e6 from 016b48 and 016c60) were; players 3-6's lives and dynamite (the game's letters 364 and 361, a ball and a stick) under 3P's block (08d8da) and on the line over the enemy gauge's (08dec6, 08deda, 08deee) |
+| 0145f6 | the HUD (14fe2, past its first call): six blocks of 1UP's size, all on top: 1UP 2UP 3P on the top line (08d880, 08d896, 08d8ac) and 4P 5P 6P on the line under it (08d8c0, 08d8d6, 08d8ec), each with its letters and its player's score (080860 and 080f20 in the pair's window); the credits (526a) and the continue texts (51b2, 51e6 from 016b48 and 016c60) left out, as the blocks have them; players 3-6's lives and dynamite (the game's letters 364 and 361, a ball and a stick), each after its number, on the line under the blocks (08d900, 08d910, 08d920, 08d930) |
+| 0052ec, 005304, 00531c | the program's own TOP and hi score, 1UP and its score, 2UP and its score: an rts each (the blocks draw them) |
 | 014606, 014616 | the play's end: it goes on while any pair's player is in, or entering a name |
 | 000da6 | the sprite list (after 800a0's slots): pairs 1 and 2's players and shots |
 | 0057c8 | a scene's setup of the players |

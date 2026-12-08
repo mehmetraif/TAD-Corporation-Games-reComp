@@ -1002,15 +1002,15 @@ is empty (0xff) again.
 
 *File, Six players* (in native mode) makes Blood Bros. a game for six:
 players 1, 3 and 5 on player 1's side (cowboys), 2, 4 and 6 on player
-2's (Indians), each joining with its own Start. The HUD has a block of
-1UP's size for each: 1UP, 3P and 2UP on the top line (the hi score's
-place), 5P, 4P and 6P on the bottom one; a player in a continue shows
+2's (Indians), each joining with its own Start. The HUD is all on top: a
+block of 1UP's size for each, 1UP, 2UP and 3P on the top line and 4P, 5P
+and 6P on the one under it (no hi score). A player in a continue shows
 CONT and its count, one who isn't in START (or COIN) and the credits, by
 turns. Players 3 to 6 have their lives after this one and their dynamite
-as a short line (a ball and a stick, as on the corners' icons): 3P's
-under its block, the others' over the enemy gauge. With only players 1 and 2 in, the game plays as it did. It's an
-edit, and undoes like one; the board side and where the code goes are in
-`docs/hardware/bloodbro.md`.
+on the next line, each after its number (a ball and a stick, as on the
+corners' icons, which players 1 and 2 keep). With only players 1 and 2
+in, the game plays as it did. It's an edit, and undoes like one; the board
+side and where the code goes are in `docs/hardware/bloodbro.md`.
 
 ## Saving
 

@@ -25,8 +25,7 @@ constexpr u32 kWindowOffset = kPairWindow - 0x80000;
 // A player's RAM: the two players with their shots, 0x6c0 bytes each.
 constexpr u32 kPlayer1 = 0x80820, kPlayer2 = 0x80ee0, kPlayersEnd = 0x815a0;
 constexpr u32 kHitBy = 0x85c1c;  // the player the points go to (14f5e)
-constexpr u32 kHudTop = 0x8d880;     // the text layer's top line (1UP, TOP, 2UP)
-constexpr u32 kHudBottom = 0x8df40;  // and its bottom one (credits, continues)
+constexpr u32 kHudTop = 0x8d880;  // the text layer's top line (1UP, TOP, 2UP)
 
 // The block: kSixMagic, the patches' count (a word) and the block's size
 // (a long), then each patch (where, how long, then the bytes it had), then
@@ -193,6 +192,7 @@ struct Places {
     u32 points = 0, points_end = 0;  // the last boss: a million to each player in
     u32 hit_player = 0;     // something of the enemies' hits a player at its x
     std::array<u32, 2> waiting{};  // each player's call of its CONTINUE? text (in its continue)
+    std::array<u32, 3> hud_texts{};  // the HUD's TOP and hi score, 1UP and its score, 2UP and its score
     // The tests of what the players' shots hit, and what they pick up, with
     // what each leaves when one does (callers of the others don't read Z).
     struct Hit {
@@ -294,8 +294,28 @@ std::optional<Places> find_places(std::span<const u8> p, std::string &error) {
             if (at(p, i, {0x43, 0xf9, 0x00, 0x08, 0x08, 0x20})) h.stop = Stop::Taken;
         s.hits.push_back(h);
     }
+    // The HUD (the play loop's last call): jsr top; btst #0, $80820; beq.b;
+    // jsr 1up; jsr lives; jsr dynamite; btst #1, $80ee0; beq.b; jsr 2up; ...
+    // Each of the three texts: lea at, a1; move.w #letter, (a1)+ (twice).
+    {
+        const u32 hud = long_at(p, s.loop + 78);
+        struct Text {
+            u32 call;
+            int colour, letter;  // the first letter's word
+        };
+        constexpr std::array<Text, 3> kTexts = {Text{0, 0x00, 6}, Text{0x10, 0x10, 2}, Text{0x2c, 0x20, 4}};
+        if (at(p, hud + 6, {0x08, 0x39, 0x00, 0x00, 0x00, 0x08, 0x08, 0x20, 0x67}) &&
+            at(p, hud + 0x22, {0x08, 0x39, 0x00, 0x01, 0x00, 0x08, 0x0e, 0xe0, 0x67}))
+            for (size_t i = 0; i < kTexts.size(); ++i) {
+                const Text &t = kTexts[i];
+                const u32 to = long_at(p, hud + t.call + 2);
+                if (word_at(p, hud + t.call) == 0x4eb9 &&
+                    at(p, to, {0x43, 0xf9, 0x00, 0x08, -1, -1, 0x32, 0xfc, t.colour, t.letter, 0x32, 0xfc, t.colour, t.letter + 1}))
+                    s.hud_texts[i] = to;
+            }
+    }
     if (!s.join || !s.starts || !s.draw || !s.scene || !s.target || !s.points || !s.hit_player || s.hits.empty() ||
-        !s.waiting[0] || !s.waiting[1]) {
+        !s.waiting[0] || !s.waiting[1] || !s.hud_texts[0] || !s.hud_texts[1] || !s.hud_texts[2]) {
         error = "Some of what six players changes isn't in this program as it knows it.";
         return std::nullopt;
     }
@@ -404,8 +424,8 @@ std::vector<u8> build(std::span<const u8> p, const Places &s, u32 origin, std::v
               shots = long_at(p, s.loop + 30), names = long_at(p, s.loop + 54);
 
     // Joining: for each pair its Starts read (pair 0's is the interrupt's)
-    // and the join's tests, without the texts and the HUD (the bottom line
-    // they're on is the six players' HUD's).
+    // and the join's tests, without the texts and the HUD (the six players'
+    // HUD has what the texts tell: who can come in, the credits).
     {
         const u32 copy = a.here();
         const size_t base = a.code.size();
@@ -643,42 +663,38 @@ std::vector<u8> build(std::span<const u8> p, const Places &s, u32 origin, std::v
         for (const u32 w : s.waiting) call(w, hook);
     }
     // The HUD: six blocks the size of 1UP's (its two letters and eight
-    // digits), 1UP, 3P and 2UP on its top line (3P where the hi score was),
-    // 5P, 4P and 6P on the bottom one (where the credits, the continues and
-    // the Start texts were). Pair 0's players' scores are the game's own;
-    // in a continue, CONT and its count; waiting, START (a credit or free
+    // digits), all on top: 1UP, 2UP and 3P on the text layer's top line
+    // (2UP where the hi score was, 3P where 2UP was), 4P, 5P and 6P on the
+    // line under it. The program's own TOP, 1UP and 2UP don't draw (each
+    // returns at once): the blocks have every player's letters and score.
+    // In a continue, CONT and its count; waiting, START (a credit or free
     // play) or COIN, and the credits, by turns. Players 3 to 6 have their
-    // lives and dynamite as well, as a line of the game's own HUD letters:
-    // the ball, the lives after this one, the stick (the bottom left of the
-    // dynamite's four), its count; 3P's under its block, the others' on
-    // the line over the enemy gauge's (pair 0's sticks' counts are at its
-    // ends).
+    // lives and dynamite as well, on the line under the blocks, each as its
+    // number, the ball, the lives after this one, the stick (the bottom
+    // left of the dynamite's four) and its count, in the game's own HUD
+    // letters (players 1 and 2 keep theirs in the corners).
+    for (const u32 t : s.hud_texts) patch(t, be({0x4e75}));
     {
         const int digits = a.label();
         const u32 hook = a.here();
-        a.jsr(long_at(p, s.loop + 78) + 6);  // past its first call, the hi score's
+        a.jsr(long_at(p, s.loop + 78) + 6);  // past its first call, TOP's
         const auto text = [&](const char *t) {
             for (; *t; ++t) a.w(0x32fc), a.w(*t == ' ' ? 0u : static_cast<u32>(*t));  // move.w #c, (a1)+
         };
-        struct Block {
-            int n;
-            u32 at, stock;
-        };
-        constexpr u32 kStockLine = kHudBottom - 2 * 0x40, kUnderTop = kHudTop + 0x40;
-        for (const Block &b : {Block{0, kHudTop, 0}, Block{2, kHudTop + 22, kUnderTop + 26}, Block{1, kHudTop + 44, 0},
-                               Block{4, kHudBottom, kStockLine + 6}, Block{3, kHudBottom + 22, kStockLine + 26},
-                               Block{5, kHudBottom + 44, kStockLine + 46}}) {
-            const int k = b.n / 2, j = b.n % 2;
+        constexpr u32 kBlocks = kHudTop + 0x40, kStocks = kHudTop + 2 * 0x40;
+        for (int n = 0; n < 6; ++n) {
+            const int k = n / 2, j = n % 2;
             const u32 obj = (j ? kPlayer2 : kPlayer1) + kWindowOffset + static_cast<u32>(k) * kPairWindowSize;
             const u32 colour = j ? 0x2000 : 0x1000;
+            const u32 at = (n < 3 ? kHudTop : kBlocks) + static_cast<u32>(n % 3) * 22;
             const int out = a.label(), play = a.label(), start = a.label(), credits = a.label(), blank = a.label(),
                       next = a.label();
-            a.w(0x43f9), a.l(b.at);  // lea block, a1
-            if (b.n < 2) {
-                a.w(0x32fc), a.w(colour | (b.n ? 4u : 2u));  // 1UP's (2UP's) letters
-                a.w(0x32fc), a.w(colour | (b.n ? 5u : 3u));
+            a.w(0x43f9), a.l(at);  // lea block, a1
+            if (n < 2) {
+                a.w(0x32fc), a.w(colour | (n ? 4u : 2u));  // 1UP's (2UP's) letters
+                a.w(0x32fc), a.w(colour | (n ? 5u : 3u));
             } else {
-                a.w(0x32fc), a.w(colour | static_cast<u32>('1' + b.n));
+                a.w(0x32fc), a.w(colour | static_cast<u32>('1' + n));
                 a.w(0x32fc), a.w(colour | 'P');
             }
             a.w(0x4a39), a.l(obj), a.branch(0x6700, out);                     // tst.b in
@@ -688,10 +704,8 @@ std::vector<u8> build(std::span<const u8> p, const Places &s, u32 origin, std::v
             text(" ");
             a.branch(0x6000, next);
             a.bind(play);
-            if (b.n >= 2) {
-                a.w(0x41f9), a.l(obj + 0x40), a.w(0x7403);  // lea score, a0; moveq #3, d2
-                a.branch(0x6100, digits);
-            }
+            a.w(0x41f9), a.l(obj + 0x40), a.w(0x7403);  // lea score, a0; moveq #3, d2
+            a.branch(0x6100, digits);
             a.branch(0x6000, next);
             a.bind(out);
             a.w(0x0839), a.w(5), a.l(0x8004f), a.branch(0x6700, credits);  // by turns
@@ -712,11 +726,12 @@ std::vector<u8> build(std::span<const u8> p, const Places &s, u32 origin, std::v
             a.bind(blank);
             text("        ");
             a.bind(next);
-            if (b.stock) {
+            if (n >= 2) {  // its lives and dynamite: 3 at 0, 4 at 8, 5 at 16, 6 at 24
                 const int none = a.label(), done = a.label();
-                a.w(0x43f9), a.l(b.stock);                                        // lea stock, a1
+                a.w(0x43f9), a.l(kStocks + static_cast<u32>(n - 2) * 16);        // lea stock, a1
                 a.w(0x4a39), a.l(obj), a.branch(0x6700, none);                     // tst.b in
                 a.w(0x0c39), a.w(0x28), a.l(obj + 0x30), a.branch(0x6700, none);  // cmpi.b #$28, move
+                a.w(0x32fc), a.w(colour | static_cast<u32>('1' + n));            // its number
                 a.w(0x32fc), a.w(colour | 0x364);                                 // the ball
                 a.w(0x7000), a.w(0x1039), a.l(obj + 0x4c);  // moveq #0, d0; move.b lives, d0
                 a.w(0x5300), a.w(0x6a02), a.w(0x7000);      // subq.b #1, d0; bpl.s; moveq #0, d0
@@ -731,7 +746,7 @@ std::vector<u8> build(std::span<const u8> p, const Places &s, u32 origin, std::v
                 a.w(0x4840), a.w(0x0640), a.w(0x30), a.w(0x32c0);  // swap d0: the ones
                 a.branch(0x6000, done);
                 a.bind(none);
-                text("      ");
+                text("       ");
                 a.bind(done);
             }
         }

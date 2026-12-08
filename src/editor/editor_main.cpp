@@ -2131,7 +2131,7 @@ void App::menu_bar() {
                 }
             }
             ImGui::SetItemTooltip("Players 1, 3 and 5 on player 1's side, 2, 4 and 6 on player 2's, each with a\n"
-                                  "score on the HUD (3 at the top, 3 at the bottom). Needs native mode.");
+                                  "score on the HUD (all on top, two lines of three). Needs native mode.");
         }
         ImGui::Separator();
         if (ImGui::MenuItem("Mod name and version...")) {
