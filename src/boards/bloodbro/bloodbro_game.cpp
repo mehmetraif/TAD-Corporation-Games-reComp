@@ -1037,6 +1037,502 @@ std::optional<std::vector<u8>> copy_setup(std::vector<u8> &rom, u32 setup, u32 s
 }  // namespace
 
 // ---------------------------------------------------------------------------
+// The palette's fades: the game's (1158 in, 11c8 out) and the attract mode's
+// own pair (108ee, 1085e). What fades calls one once a frame, its state
+// byte set to 1, till it's ff:
+//   1: the range (the whole palette); in: the target the scene's colours
+//      (copy, 1000); then grey (each colour its brightest channel, 1054);
+//      on to 2
+//   2: a step to the target (10c4: each channel 1 nearer; $86c54 set: no
+//      change, it's there); there: in: the target the colours again, out:
+//      black (1036); on to 3
+//   3: (some once in 2 or 4 frames) a step; there: ff (out: once it has
+//      cleared the sprites and the layers)
+// The editor's fades are copies of these in free space, in a block of its
+// own: the routine jumps to its copy, or a call goes to one of its own.
+// ---------------------------------------------------------------------------
+namespace {
+
+bool matches(std::span<const u8> p, u32 a, std::span<const int> pattern) { return find(p, pattern, a, a + pattern.size()).has_value(); }
+u32 short_target(std::span<const u8> p, u32 a) { return static_cast<u32>(a + 2 + static_cast<s8>(p[a + 1])); }
+u32 word_target(std::span<const u8> p, u32 a) { return static_cast<u32>(a + 2 + static_cast<s16>(word_at(p, a + 2))); }
+
+// move.w #0, $86c56; move.w #$3ff, $86c58: the whole palette.
+constexpr std::array<int, 16> kFadeRange = {0x33, 0xfc, 0x00, 0x00, 0x00, 0x08, 0x6c, 0x56,
+                                            0x33, 0xfc, 0x03, 0xff, 0x00, 0x08, 0x6c, 0x58};
+// tst.b $86c54: the step changed nothing.
+constexpr std::array<int, 6> kStepDone = {0x4a, 0x39, 0x00, 0x08, 0x6c, 0x54};
+constexpr std::array<u8, 6> kFadeMagic = {'T', 'A', 'D', 'F', 'A', 'D'};
+constexpr u32 kFadeTarget = 0x8643e, kFadeWork = 0x86c5c;  // the target's colours, and those shown
+
+struct FadeCode {
+    u32 routine = 0;
+    bool in = true;
+    u32 state = 0;
+    u32 copy = 0, grey = 0, step = 0, black = 0;
+    std::vector<u8> after_copy;  // in: what follows each copy (the TAD logo's colour 0)
+    u32 done = 0;                // out: the clean up as it's over (it sets ff, then returns)
+    Fade game;
+};
+
+// A call at `a` (bsr.b, bsr.w or jsr): where to, and its length (0: none).
+std::pair<u32, u32> call_at(std::span<const u8> p, u32 a, bool short_ok = true) {
+    if (a + 4 > p.size()) return {0, 0};
+    const u16 w = word_at(p, a);
+    if (w == 0x6100) return {word_target(p, a), 4};
+    if (short_ok && (w >> 8) == 0x61 && (w & 0xff) != 0xff) return {short_target(p, a), 2};
+    if (w == 0x4eb9 && a + 6 <= p.size()) return {long_at(p, a + 2), 6};
+    return {0, 0};
+}
+
+// A branch's length at `a` (bcc.b or bcc.w of condition `op`; 0: none).
+u32 branch_at(std::span<const u8> p, u32 a, u8 op) {
+    if (a + 2 > p.size() || p[a] != op) return 0;
+    return p[a + 1] ? 2 : 4;
+}
+
+// A frame check at `a`: move.w $8004e, d0; andi.w #m, d0; bne: on once in
+// m + 1 frames. Its length (0: none).
+u32 frame_check(std::span<const u8> p, u32 a, int &every) {
+    static constexpr std::array<int, 9> k = {0x30, 0x39, 0x00, 0x08, 0x00, 0x4e, 0x02, 0x40, 0x00};
+    if (a + 14 > p.size() || !matches(p, a, k) || p[a + 10] != 0x66) return 0;
+    every = p[a + 9] + 1;
+    return p[a + 11] ? 12 : 14;
+}
+
+bool addq_state(std::span<const u8> p, u32 a, u32 state) {
+    return a + 6 <= p.size() && word_at(p, a) == 0x5239 && long_at(p, a + 2) == state;
+}
+
+// The fade routine at `a`, its first 6 bytes the game's (cmpi.b #1, state)
+// or the editor's jmp to its copy.
+std::optional<FadeCode> fade_code(std::span<const u8> p, u32 a) {
+    FadeCode f;
+    f.routine = a;
+    u32 c = a + 8, n;
+    if (c + 0x40 > p.size()) return std::nullopt;
+    if (!(n = branch_at(p, c, 0x65))) return std::nullopt;
+    c += n;
+    if (!(n = branch_at(p, c, 0x67))) return std::nullopt;
+    c += n;
+    if (word_at(p, c) != 0x0c39 || word_at(p, c + 2) != 3) return std::nullopt;
+    f.state = long_at(p, c + 4);
+    if ((f.state & 0xffff) != word_at(p, a + 6)) return std::nullopt;
+    if (!(word_at(p, a) == 0x4ef9 || (word_at(p, a) == 0x0c39 && word_at(p, a + 2) == 1 && word_at(p, a + 4) == f.state >> 16)))
+        return std::nullopt;
+    c += 8;
+    if (!(n = branch_at(p, c, 0x65))) return std::nullopt;
+    c += n;
+    if (!(n = branch_at(p, c, 0x67))) return std::nullopt;
+    c += n;
+    if (word_at(p, c) != 0x4e75 || !matches(p, c + 2, kFadeRange)) return std::nullopt;
+    c += 18;
+    // 1: in: copy, what follows it, grey; out: grey.
+    auto [t1, n1] = call_at(p, c);
+    if (!n1) return std::nullopt;
+    c += n1;
+    if (!addq_state(p, c, f.state)) {
+        f.copy = t1;
+        const u32 from = c;
+        u32 t2 = 0, n2 = 0;
+        for (; c < from + 0x20 && c + 6 <= p.size(); c += 2) {
+            std::tie(t2, n2) = call_at(p, c, false);
+            if (n2 && addq_state(p, c + n2, f.state)) break;
+            n2 = 0;
+        }
+        if (!n2) return std::nullopt;
+        f.after_copy.assign(p.begin() + from, p.begin() + c);
+        f.grey = t2;
+        c += n2;
+    } else {
+        f.in = false;
+        f.grey = t1;
+    }
+    c += 6;
+    // 2: steps to grey; then in: copy again, out: black.
+    if ((n = frame_check(p, c, f.game.grey_every))) c += n;
+    auto [st, ns] = call_at(p, c);
+    if (!ns || !matches(p, c + ns, kStepDone)) return std::nullopt;
+    f.step = st;
+    c += ns + 6;
+    if (!(n = branch_at(p, c, 0x67))) return std::nullopt;
+    c += n;
+    if (f.in) {
+        auto [cp, nc] = call_at(p, c);
+        if (!nc || cp != f.copy || c + nc + f.after_copy.size() > p.size() ||
+            !std::equal(f.after_copy.begin(), f.after_copy.end(), p.begin() + c + nc))
+            return std::nullopt;
+        c += nc + static_cast<u32>(f.after_copy.size());
+    } else {
+        if (word_at(p, c) != 0x303c || word_at(p, c + 2) != 0) return std::nullopt;
+        auto [bl, nb] = call_at(p, c + 4);
+        if (!nb) return std::nullopt;
+        f.black = bl;
+        c += 4 + nb;
+    }
+    if (!addq_state(p, c, f.state)) return std::nullopt;
+    c += 6;
+    // 3: steps to the colours (or black); then ff.
+    if ((n = frame_check(p, c, f.game.every))) c += n;
+    auto [s3, n3] = call_at(p, c);
+    if (!n3 || s3 != f.step || !matches(p, c + n3, kStepDone)) return std::nullopt;
+    c += n3 + 6;
+    if (!(n = branch_at(p, c, 0x67))) return std::nullopt;
+    c += n;
+    const auto ends = [&](u32 e) {
+        return e + 10 <= p.size() && word_at(p, e) == 0x13fc && word_at(p, e + 2) == 0x00ff && long_at(p, e + 4) == f.state &&
+               word_at(p, e + 8) == 0x4e75;
+    };
+    if (f.in) {
+        if (!ends(c)) return std::nullopt;
+    } else {
+        f.done = c;
+        u32 e = c;
+        while (e < c + 0x40 && !ends(e)) e += 2;
+        if (e >= c + 0x40) return std::nullopt;
+    }
+    return f;
+}
+
+// Every fade routine of the program, by address.
+std::vector<FadeCode> fade_codes(std::span<const u8> p) {
+    std::vector<FadeCode> out;
+    for (auto r = find(p, kFadeRange); r; r = find(p, kFadeRange, *r + 2))
+        for (u32 back = 26; back <= 32 && back <= *r; back += 2)
+            if (std::optional<FadeCode> f = fade_code(p, static_cast<u32>(*r - back))) {
+                out.push_back(std::move(*f));
+                break;
+            }
+    return out;
+}
+
+std::string fade_name(const FadeCode &f) {
+    const std::string kind = f.in ? "fade in" : "fade out";
+    if (f.state == ram::kFade) return f.in ? "Fade in" : "Fade out";
+    return "Attract mode's " + kind;
+}
+
+// The editor's block of fades: the magic, the count, its length, then 12
+// bytes a copy (the routine, its code, flags: 1 grey, 2 cut; frames a grey
+// step, a last step; 0), then their code.
+struct FadeBlock {
+    u32 block = 0, end = 0;
+    struct Copy {
+        u32 routine = 0, code = 0;
+        Fade fade;
+    };
+    std::vector<Copy> copies;
+};
+
+std::optional<FadeBlock> fade_block(std::span<const u8> p) {
+    const auto m = std::search(p.begin(), p.end(), kFadeMagic.begin(), kFadeMagic.end());
+    if (m == p.end()) return std::nullopt;
+    FadeBlock b;
+    b.block = static_cast<u32>(m - p.begin());
+    if (b.block & 1 || b.block + 12 > p.size()) return std::nullopt;
+    const u16 n = word_at(p, b.block + 6);
+    b.end = b.block + long_at(p, b.block + 8);
+    if (b.end > p.size() || b.block + 12 + 12u * n > b.end) return std::nullopt;
+    for (u16 i = 0; i < n; ++i) {
+        const u32 e = b.block + 12 + 12u * i;
+        FadeBlock::Copy c;
+        c.routine = long_at(p, e);
+        c.code = long_at(p, e + 4);
+        c.fade.grey = p[e + 8] & 1;
+        c.fade.cut = p[e + 8] & 2;
+        c.fade.grey_every = p[e + 9];
+        c.fade.every = p[e + 10];
+        b.copies.push_back(c);
+    }
+    return b;
+}
+
+// A copy of fade routine `f` that fades as `fade` asks (its code, which
+// goes anywhere).
+std::vector<u8> fade_copy(const FadeCode &f, const Fade &fade) {
+    std::vector<u8> b;
+    const auto w = [&](u32 v) {
+        b.push_back(static_cast<u8>(v >> 8));
+        b.push_back(static_cast<u8>(v));
+    };
+    const auto l = [&](u32 v) {
+        w(v >> 16);
+        w(v & 0xffff);
+    };
+    enum Label { kOut, kS1, kS2, kS3, kLabels };
+    std::array<u32, kLabels> at{};
+    std::vector<std::pair<u32, Label>> fix;
+    const auto br = [&](u16 op, Label to) {  // bcc.w
+        w(op);
+        fix.emplace_back(static_cast<u32>(b.size()), to);
+        w(0);
+    };
+    const auto jsr = [&](u32 to) {
+        w(0x4eb9);
+        l(to);
+    };
+    const auto check = [&](int every) {  // once in `every` frames, else out
+        if (every <= 1) return;
+        for (const u32 v : {0x3039u, 0x0008u, 0x004eu, 0x0240u, static_cast<u32>(every - 1)}) w(v);
+        br(0x6600, kOut);
+    };
+    const auto step = [&]() {  // a step, out unless it's there
+        jsr(f.step);
+        for (const int v : kStepDone) b.push_back(static_cast<u8>(v));
+        br(0x6700, kOut);
+    };
+    const auto set_state = [&](u32 v) {
+        w(0x13fc);
+        w(v);
+        l(f.state);
+    };
+    const auto addq = [&]() {
+        w(0x5239);
+        l(f.state);
+    };
+    const auto copy = [&]() {
+        jsr(f.copy);
+        b.insert(b.end(), f.after_copy.begin(), f.after_copy.end());
+    };
+    const auto black = [&]() {
+        w(0x303c);
+        w(0);
+        jsr(f.black);
+    };
+    const auto shown_target = [&]() {  // the colours shown the target's, at once
+        for (const u32 v : {0x41f9u, kFadeTarget >> 16, kFadeTarget & 0xffff, 0x43f9u, kFadeWork >> 16, kFadeWork & 0xffff,
+                            0x3e3cu, 0x01ffu, 0x22d8u, 0x51cfu, 0xfffcu})
+            w(v);
+        jsr(f.step);  // ... which it puts in the palette RAM
+    };
+    w(0x0c39);
+    w(1);
+    l(f.state);
+    br(0x6500, kOut);
+    br(0x6700, kS1);
+    w(0x0c39);
+    w(3);
+    l(f.state);
+    br(0x6500, kS2);
+    br(0x6700, kS3);
+    at[kOut] = static_cast<u32>(b.size());
+    w(0x4e75);
+    at[kS1] = static_cast<u32>(b.size());
+    for (const int v : kFadeRange) b.push_back(static_cast<u8>(v));
+    if (f.in) {
+        copy();
+        if (fade.cut) {
+            shown_target();
+            set_state(0xff);
+            w(0x4e75);
+        } else if (fade.grey) {
+            jsr(f.grey);
+            addq();
+        } else {
+            set_state(3);
+            br(0x6000, kS3);
+        }
+        at[kS2] = static_cast<u32>(b.size());
+        check(fade.grey_every);
+        step();
+        copy();
+        addq();
+        at[kS3] = static_cast<u32>(b.size());
+        check(fade.every);
+        step();
+        set_state(0xff);
+        w(0x4e75);
+    } else {
+        if (fade.cut) {
+            black();
+            shown_target();
+            w(0x4ef9);
+            l(f.done);
+        } else if (fade.grey) {
+            jsr(f.grey);
+            addq();
+        } else {
+            black();
+            set_state(3);
+            br(0x6000, kS3);
+        }
+        at[kS2] = static_cast<u32>(b.size());
+        check(fade.grey_every);
+        step();
+        black();
+        addq();
+        at[kS3] = static_cast<u32>(b.size());
+        check(fade.every);
+        step();
+        w(0x4ef9);
+        l(f.done);
+    }
+    for (const auto &[pos, to] : fix) {
+        const u32 d = (at[to] - pos) & 0xffff;
+        b[pos] = static_cast<u8>(d >> 8);
+        b[pos + 1] = static_cast<u8>(d);
+    }
+    return b;
+}
+
+bool fade_ok(const Fade &f) {
+    const auto ok = [](int n) { return n == 1 || n == 2 || n == 4 || n == 8 || n == 16; };
+    return ok(f.grey_every) && ok(f.every);
+}
+
+// The calls (jsr) of the program to `to`.
+std::vector<u32> calls_of(std::span<const u8> p, u32 to) {
+    std::vector<u32> out;
+    for (u32 a = 0; a + 6 <= p.size(); a += 2)
+        if (word_at(p, a) == 0x4eb9 && long_at(p, a + 2) == to) out.push_back(a);
+    return out;
+}
+
+}  // namespace
+
+Fades fades(std::span<const u8> p) {
+    Fades out;
+    const std::optional<FadeBlock> blk = fade_block(p);
+    for (const FadeCode &f : fade_codes(p)) {
+        FadeRoutine r;
+        r.routine = f.routine;
+        r.name = fade_name(f);
+        r.in = f.in;
+        r.fade = r.game = f.game;
+        r.calls = calls_of(p, f.routine);
+        if (blk)
+            for (const FadeBlock::Copy &c : blk->copies) {
+                if (c.routine != f.routine) continue;
+                if (word_at(p, f.routine) == 0x4ef9 && long_at(p, f.routine + 2) == c.code) r.fade = c.fade;
+                for (const u32 at : calls_of(p, c.code)) {
+                    r.calls.push_back(at);
+                    out.own.push_back({at, f.routine, c.fade});
+                }
+            }
+        std::sort(r.calls.begin(), r.calls.end());
+        out.routines.push_back(std::move(r));
+    }
+    std::sort(out.own.begin(), out.own.end(), [](const FadeCall &a, const FadeCall &b) { return a.at < b.at; });
+    return out;
+}
+
+bool edit_fades(std::span<const u8> p, const Fades &want, u32 free_from, ScriptWrites &out, std::string &error) {
+    out = {};
+    const std::vector<FadeCode> codes = fade_codes(p);
+    if (codes.empty()) {
+        error = "The fades weren't found.";
+        return false;
+    }
+    const auto code_of = [&](u32 routine) -> const FadeCode * {
+        for (const FadeCode &f : codes)
+            if (f.routine == routine) return &f;
+        return nullptr;
+    };
+    std::vector<u8> rom(p.begin(), p.end());
+    const auto put16 = [&](u32 at, u32 v) {
+        rom[at] = static_cast<u8>(v >> 8);
+        rom[at + 1] = static_cast<u8>(v);
+    };
+    const auto put32 = [&](u32 at, u32 v) {
+        put16(at, v >> 16);
+        put16(at + 2, v & 0xffff);
+    };
+    // The game's fades again: the routines as they were, the calls to them.
+    if (const std::optional<FadeBlock> blk = fade_block(p)) {
+        for (const FadeBlock::Copy &c : blk->copies) {
+            const FadeCode *f = code_of(c.routine);
+            if (!f) continue;
+            for (const u32 at : calls_of(p, c.code)) put32(at + 2, c.routine);
+            if (word_at(p, c.routine) == 0x4ef9 && long_at(p, c.routine + 2) == c.code) {
+                put16(c.routine, 0x0c39);
+                put16(c.routine + 2, 1);
+                put16(c.routine + 4, f->state >> 16);
+            }
+        }
+        std::fill(rom.begin() + blk->block, rom.begin() + blk->end, u8{0xff});
+    }
+    // The copies the fades asked for need.
+    std::vector<std::pair<u32, Fade>> copies;  // routine, fade
+    const auto copy_of = [&](u32 routine, const Fade &fade) {
+        for (size_t i = 0; i < copies.size(); ++i)
+            if (copies[i].first == routine && copies[i].second == fade) return i;
+        copies.emplace_back(routine, fade);
+        return copies.size() - 1;
+    };
+    std::vector<std::pair<u32, size_t>> jumps, calls;  // the routine (or the call), its copy
+    std::map<u32, Fade> routine_fade;
+    for (const FadeRoutine &r : want.routines) {
+        const FadeCode *f = code_of(r.routine);
+        if (!f) {
+            error = "A fade isn't one of the game's.";
+            return false;
+        }
+        if (!fade_ok(r.fade)) {
+            error = "A fade's steps can take 1, 2, 4, 8 or 16 frames.";
+            return false;
+        }
+        routine_fade[r.routine] = r.fade;
+        if (!(r.fade == f->game)) jumps.emplace_back(r.routine, copy_of(r.routine, r.fade));
+    }
+    for (const FadeCall &c : want.own) {
+        const FadeCode *f = code_of(c.routine);
+        if (!f || c.at + 6 > rom.size() || word_at(rom, c.at) != 0x4eb9 || long_at(rom, c.at + 2) != c.routine) {
+            error = "A call of a fade isn't one.";
+            return false;
+        }
+        if (!fade_ok(c.fade)) {
+            error = "A fade's steps can take 1, 2, 4, 8 or 16 frames.";
+            return false;
+        }
+        const auto rf = routine_fade.find(c.routine);
+        const Fade &base = rf != routine_fade.end() ? rf->second : f->game;
+        if (!(c.fade == base)) calls.emplace_back(c.at, copy_of(c.routine, c.fade));
+    }
+    if (!copies.empty()) {
+        if (!free_from) {
+            error = "The program ROM has no room left for it.";
+            return false;
+        }
+        std::vector<std::vector<u8>> code;
+        u32 size = 12 + 12 * static_cast<u32>(copies.size());
+        for (const auto &[routine, fade] : copies) {
+            code.push_back(fade_copy(*code_of(routine), fade));
+            size += static_cast<u32>(code.back().size());
+        }
+        const std::optional<u32> block = free_place(rom, free_from, size);
+        if (!block) {
+            error = "The program ROM has no room left for it.";
+            return false;
+        }
+        std::copy(kFadeMagic.begin(), kFadeMagic.end(), rom.begin() + *block);
+        put16(*block + 6, static_cast<u32>(copies.size()));
+        put32(*block + 8, size);
+        std::vector<u32> where;
+        u32 at = *block + 12 + 12 * static_cast<u32>(copies.size());
+        for (size_t i = 0; i < copies.size(); ++i) {
+            const u32 e = *block + 12 + 12 * static_cast<u32>(i);
+            const Fade &fade = copies[i].second;
+            put32(e, copies[i].first);
+            put32(e + 4, at);
+            rom[e + 8] = static_cast<u8>((fade.grey ? 1 : 0) | (fade.cut ? 2 : 0));
+            rom[e + 9] = static_cast<u8>(fade.grey_every);
+            rom[e + 10] = static_cast<u8>(fade.every);
+            rom[e + 11] = 0;
+            std::copy(code[i].begin(), code[i].end(), rom.begin() + at);
+            where.push_back(at);
+            at += static_cast<u32>(code[i].size());
+        }
+        for (const auto &[routine, i] : jumps) {
+            put16(routine, 0x4ef9);
+            put32(routine + 2, where[i]);
+        }
+        for (const auto &[call, i] : calls) put32(call + 2, where[i]);
+    }
+    changes(p, rom, out);
+    return true;
+}
+
+// ---------------------------------------------------------------------------
 // The attract mode: its screens, one after another in a loop (106c6), the
 // last of them a demo (12b88). Found by their code, like the scenes.
 // ---------------------------------------------------------------------------
@@ -1054,7 +1550,11 @@ constexpr std::array<int, 10> kFlowOut = {0x08, 0xb9, 0x00, 0x07, 0x00, 0x08, 0x
 // move.w $e0002, d0; not.w d0; cmpi.w #$39, d0; bne.w fbi (up, right and
 // both buttons: the coin counts and the scene select).
 constexpr std::array<int, 18> kNotice = {-1,   -1,   -1,   -1,   0x30, 0x39, 0x00, 0x0e, 0x00,
-                                         0x02, 0x46, 0x40, 0x0c, 0x40, 0x00, 0x39, 0x66, 0x00};
+                                         0x02, 0x46, 0x40, 0x0c, 0x40, -1,   -1,   0x66, 0x00};
+// The scene select's buttons (11294): btst #next, $80019 (player 1's
+// presses); bne.b up; btst #back, $80019; beq.b (none: on)
+constexpr std::array<int, 20> kSelectKeys = {0x08, 0x39, 0x00, -1,   0x00, 0x08, 0x00, 0x19, 0x66, -1,
+                                             0x08, 0x39, 0x00, -1,   0x00, 0x08, 0x00, 0x19, 0x67, -1};
 constexpr std::array<u8, 6> kFlowMagic = {'T', 'A', 'D', 'F', 'L', 'W'};
 // How a screen ends (the title's, 12b64): a frame (1074c), a step of the
 // fade out (1085e), till it's over:
@@ -1098,10 +1598,6 @@ constexpr u32 kPickCode = 0, kForceCode = 70, kDemoHead = 116;
 constexpr int kMaxDemos = 127;  // the pick counts them in $85aea's bits 0-6
 constexpr u8 kLevelStep = 0x14;  // $8000c: 0, 14, 28, 3c (Easy to Very hard)
 
-bool matches(std::span<const u8> p, u32 a, std::span<const int> pattern) { return find(p, pattern, a, a + pattern.size()).has_value(); }
-u32 short_target(std::span<const u8> p, u32 a) { return static_cast<u32>(a + 2 + static_cast<s8>(p[a + 1])); }
-u32 word_target(std::span<const u8> p, u32 a) { return static_cast<u32>(a + 2 + static_cast<s16>(word_at(p, a + 2))); }
-
 struct FlowCode {
     u32 entry = 0, out = 0;           // the loop's first screen and the way out to the game
     u32 block = 0, block_end = 0;     // the editor's loop in free space (the entry jumps to it)
@@ -1109,6 +1605,7 @@ struct FlowCode {
     std::vector<std::pair<int, u32>> screens; // every screen the game's own loop has
     u32 notice = 0;                   // kNotice's routine
     u32 fbi = 0, fbi_end = 0;         // its branch past the FBI's screen, and where to
+    u32 keys = 0;                     // the scene select's buttons (kSelectKeys)
 };
 
 // The steps of a loop from `a`, and where they end.
@@ -1179,9 +1676,31 @@ std::optional<FlowCode> flow_code(std::span<const u8> p) {
                     break;
                 }
             if (!f.fbi_end) f.fbi = 0;
+            if (f.fbi)
+                if (const auto k = find(p, kSelectKeys, routine + 18, f.fbi)) f.keys = static_cast<u32>(*k);
             break;
         }
     return f;
+}
+
+// The calls of fades of the screen at `routine` (in [routine, to)): the
+// first in, and the first out after.
+std::pair<u32, u32> screen_fades(std::span<const u8> p, const Fades &fades, u32 routine, u32 to) {
+    std::map<u32, bool> in;  // the calls, and whether they fade in
+    for (const FadeRoutine &r : fades.routines)
+        for (const u32 c : r.calls) in[c] = r.in;
+    u32 a_in = 0, a_out = 0;
+    for (u32 a = routine; a + 6 <= std::min<size_t>(to, p.size()); a += 2) {
+        const auto c = in.find(a);
+        if (c == in.end()) continue;
+        if (c->second) {
+            if (!a_in) a_in = a;
+        } else {
+            a_out = a;
+            break;
+        }
+    }
+    return {a_in, a_out};
 }
 
 struct DemoCode {
@@ -1465,12 +1984,28 @@ Attract attract(std::span<const u8> p) {
     const std::optional<FlowCode> f = flow_code(p);
     if (!f) return a;
     const std::optional<DemoCode> d = demo_code(p);
-    for (const auto &[screen, routine] : f->steps)
-        a.steps.push_back({screen, routine, screen_name(*f, d ? &*d : nullptr, screen, routine)});
-    for (const auto &[screen, routine] : f->screens)
-        a.screens.push_back({screen, routine, screen_name(*f, d ? &*d : nullptr, screen, routine)});
-    if (f->notice) a.select = word_at(p, f->notice) == 0x4e71 ? 1 : 0;
-    if (f->fbi) a.fbi = word_at(p, f->fbi) == 0x4e71 ? 1 : 0;
+    const Fades fd = fades(p);
+    const auto step = [&](int screen, u32 routine) {
+        AttractStep s{screen, routine, screen_name(*f, d ? &*d : nullptr, screen, routine)};
+        std::tie(s.fade_in, s.fade_out) = screen_fades(p, fd, routine, routine + 0x400);
+        if (routine == f->notice) s.fade_in = 0;  // the parts', below
+        return s;
+    };
+    for (const auto &[screen, routine] : f->steps) a.steps.push_back(step(screen, routine));
+    for (const auto &[screen, routine] : f->screens) a.screens.push_back(step(screen, routine));
+    if (f->notice) {
+        a.select = word_at(p, f->notice) == 0x4e71 ? 1 : 0;
+        a.select_hold = word_at(p, f->notice + 14);
+        a.select_fade = f->fbi ? screen_fades(p, fd, f->notice, f->fbi).first : 0;
+    }
+    if (f->fbi) {
+        a.fbi = word_at(p, f->fbi) == 0x4e71 ? 1 : 0;
+        a.fbi_fade = screen_fades(p, fd, f->fbi, f->fbi_end).first;
+    }
+    if (f->keys) {
+        a.select_next = p[f->keys + 3];
+        a.select_back = p[f->keys + 13];
+    }
     return a;
 }
 
@@ -1562,6 +2097,24 @@ bool edit_attract(std::span<const u8> p, const Attract &flow, u32 free_from, Scr
             put16(f->fbi, 0x6000);
             put16(f->fbi + 2, (f->fbi_end - (f->fbi + 2)) & 0xffff);
         }
+    }
+    // The scene select's controls.
+    if (f->notice && flow.select_hold >= 0) {
+        if (flow.select_hold == 0 || flow.select_hold > 0xffff) {
+            error = "The scene select needs something held.";
+            return false;
+        }
+        put16(f->notice + 14, static_cast<u32>(flow.select_hold));
+    }
+    if (f->keys && (flow.select_next >= 0 || flow.select_back >= 0)) {
+        const int next = flow.select_next >= 0 ? flow.select_next : p[f->keys + 3];
+        const int back = flow.select_back >= 0 ? flow.select_back : p[f->keys + 13];
+        if (next > 7 || back > 7 || next == back) {
+            error = "The scene select's next and back need two buttons of their own.";
+            return false;
+        }
+        rom[f->keys + 3] = static_cast<u8>(next);
+        rom[f->keys + 13] = static_cast<u8>(back);
     }
     changes(p, rom, out);
     return true;

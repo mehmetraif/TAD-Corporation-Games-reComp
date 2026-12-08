@@ -896,7 +896,7 @@ int main() {
     {
         constexpr u32 kFree = 0x4000, kEntry = 0x3300, kOut = kEntry + 120, kHigh = kEntry + 0x200,
                       kTitle = kEntry + 0x240, kNotice = kEntry + 0x280, kFbi = kEntry + 0x2c0, kNoticeEnd = kEntry + 0x2e0,
-                      kFrame = kEntry + 0x300, kFade = kEntry + 0x310, kDips = kEntry + 0x320, kLogo = kEntry + 0x340,
+                      kFrame = kEntry + 0x300, kFade = kEntry + 0x800, kDips = kEntry + 0x320, kLogo = kEntry + 0x340,
                       kPick = kEntry + 0x400, kAfterPick = kPick + 52, kDatas = kEntry + 0x500, kRecordInit = kEntry + 0x620,
                       kPlayInit = kEntry + 0x640, kSetup = kPlayInit + 26, kForce = kEntry + 0x670,
                       kRecorder = kEntry + 0x720, kFrameCall = kEntry + 0x760, kPlayer = kEntry + 0x780;
@@ -921,15 +921,52 @@ int main() {
             put(at + 22, {static_cast<u16>(k < 4 ? 0x6600 | (kOut - (at + 24)) : 0x6700 | ((kEntry - (at + 24)) & 0xff))});
         }
         put(kOut, {0x08b9, 0x0007, 0x0008, 0x5aea, 0x4ef9, 0x0000, 0x0100});
-        put(kHigh, {0x4e75});
+        // The high scores fade in, then out.
+        constexpr u32 kAttIn = kEntry + 0x8a0, kGameIn = kEntry + 0x940, kGameOut = kEntry + 0x9c0, kCopy = kEntry + 0xa60,
+                      kGrey = kCopy + 8, kBlack = kCopy + 16, kStep = kCopy + 24, kClean = kCopy + 40;
+        put(kHigh, {0x4eb9, 0x0000, kAttIn, 0x4eb9, 0x0000, kFade, 0x4e75});
         put(kLogo, {0x4e75});
         // The title ends with its fade out: a frame, a step of the fade.
         put(kTitle, {0x4eb9, 0x0000, kFrame, 0x0839, 0x0007, 0x0008, 0x5aea, 0x660e, 0x4eb9, 0x0000, kFade, 0x4a39, 0x0008,
                      0x6c52, 0x6ae2, 0x4e75});
-        // The notice: both hidden parts cut off.
+        // The notice: both hidden parts cut off; the scene select's buttons
+        // and fade in, the FBI's fade in, and the fade out of both.
         put(kNotice, {0x6000, kFbi - (kNotice + 2), 0x3039, 0x000e, 0x0002, 0x4640, 0x0c40, 0x0039, 0x6600,
-                      kFbi - (kNotice + 18), 0x4e75});
-        put(kFbi, {0x6000, kNoticeEnd - (kFbi + 2), 0x4e71, 0x4e71});
+                      kFbi - (kNotice + 18), 0x4eb9, 0x0000, kAttIn, 0x0839, 0x0004, 0x0008, 0x0019, 0x661c, 0x0839,
+                      0x0005, 0x0008, 0x0019, 0x67d6, 0x4e75});
+        put(kFbi, {0x6000, kNoticeEnd - (kFbi + 2), 0x4e71, 0x4e71, 0x4eb9, 0x0000, kAttIn, 0x4eb9, 0x0000, kFade});
+        // The fades (the attract mode's with jsr, the game's with bsr.w),
+        // their helpers counting their calls (at 80100...), the step there
+        // at once.
+        const auto bsr = [&](u32 at, u32 to) { return static_cast<u16>(to - (at + 2)); };
+        put(kFade, {0x0c39, 0x0001, 0x0008, 0x6c52, 0x650e, 0x670e, 0x0c39, 0x0003, 0x0008, 0x6c52, 0x6520, 0x673c, 0x4e75,
+                    0x33fc, 0x0000, 0x0008, 0x6c56, 0x33fc, 0x03ff, 0x0008, 0x6c58, 0x4eb9, 0x0000, kGrey, 0x5239, 0x0008,
+                    0x6c52, 0x4eb9, 0x0000, kStep, 0x4a39, 0x0008, 0x6c54, 0x674a, 0x303c, 0x0000, 0x4eb9, 0x0000, kBlack,
+                    0x5239, 0x0008, 0x6c52, 0x3039, 0x0008, 0x004e, 0x0240, 0x0001, 0x662e, 0x4eb9, 0x0000, kStep, 0x4a39,
+                    0x0008, 0x6c54, 0x6720, 0x4eb9, 0x0000, kClean, 0x13fc, 0x00ff, 0x0008, 0x6c52, 0x4e75});
+        put(kAttIn, {0x0c39, 0x0001, 0x0008, 0x6c52, 0x6500, 0x0094, 0x670e, 0x0c39, 0x0003, 0x0008, 0x6c52, 0x6538, 0x6762,
+                     0x4e75, 0x33fc, 0x0000, 0x0008, 0x6c56, 0x33fc, 0x03ff, 0x0008, 0x6c58, 0x4eb9, 0x0000, kCopy, 0x0c39,
+                     0x0004, 0x0008, 0x5aeb, 0x6608, 0x33fc, 0x0000, 0x0008, 0x683e, 0x4eb9, 0x0000, kGrey, 0x5239, 0x0008,
+                     0x6c52, 0x4eb9, 0x0000, kStep, 0x4a39, 0x0008, 0x6c54, 0x6740, 0x4eb9, 0x0000, kCopy, 0x0c39, 0x0004,
+                     0x0008, 0x5aeb, 0x6608, 0x33fc, 0x0000, 0x0008, 0x683e, 0x5239, 0x0008, 0x6c52, 0x3039, 0x0008, 0x004e,
+                     0x0240, 0x0003, 0x6616, 0x4eb9, 0x0000, kStep, 0x4a39, 0x0008, 0x6c54, 0x6708, 0x13fc, 0x00ff, 0x0008,
+                     0x6c52, 0x4e75});
+        put(kGameIn, {0x0c39, 0x0001, 0x0008, 0x6c5a, 0x6564, 0x670e, 0x0c39, 0x0003, 0x0008, 0x6c5a, 0x6522, 0x6736, 0x4e75,
+                      0x33fc, 0x0000, 0x0008, 0x6c56, 0x33fc, 0x03ff, 0x0008, 0x6c58, 0x6100, bsr(kGameIn + 42, kCopy),
+                      0x6100, bsr(kGameIn + 46, kGrey), 0x5239, 0x0008, 0x6c5a, 0x6100, bsr(kGameIn + 56, kStep), 0x4a39,
+                      0x0008, 0x6c54, 0x672a, 0x6100, bsr(kGameIn + 68, kCopy), 0x5239, 0x0008, 0x6c5a, 0x3039, 0x0008,
+                      0x004e, 0x0240, 0x0003, 0x6614, 0x6100, bsr(kGameIn + 90, kStep), 0x4a39, 0x0008, 0x6c54, 0x6708,
+                      0x13fc, 0x00ff, 0x0008, 0x6c5a, 0x4e75});
+        put(kGameOut, {0x0c39, 0x0001, 0x0008, 0x6c5a, 0x650e, 0x670e, 0x0c39, 0x0003, 0x0008, 0x6c5a, 0x651e, 0x6736, 0x4e75,
+                       0x33fc, 0x0000, 0x0008, 0x6c56, 0x33fc, 0x03ff, 0x0008, 0x6c58, 0x6100, bsr(kGameOut + 42, kGrey),
+                       0x5239, 0x0008, 0x6c5a, 0x6100, bsr(kGameOut + 52, kStep), 0x4a39, 0x0008, 0x6c54, 0x6740, 0x303c,
+                       0x0000, 0x6100, bsr(kGameOut + 68, kBlack), 0x5239, 0x0008, 0x6c5a, 0x6100, bsr(kGameOut + 78, kStep),
+                       0x4a39, 0x0008, 0x6c54, 0x6726, 0x5239, 0x0008, 0x0105, 0x13fc, 0x00ff, 0x0008, 0x6c5a, 0x4e75});
+        put(kCopy, {0x5239, 0x0008, 0x0100, 0x4e75});
+        put(kGrey, {0x5239, 0x0008, 0x0101, 0x4e75});
+        put(kBlack, {0x5239, 0x0008, 0x0102, 0x4e75});
+        put(kStep, {0x5239, 0x0008, 0x0103, 0x13fc, 0x00ff, 0x0008, 0x6c54, 0x4e75});
+        put(kClean, {0x5239, 0x0008, 0x0105, 0x4e75});
         put(kNoticeEnd, {0x4e75});
         // The demo: the pick (4 of them, by $85aea & 3), then the setup.
         put(kPick - 4, {0xff01, 0x00ff});  // the scenes' places - 1: 1-1, 2-1, 1-2, 1-1
@@ -960,6 +997,88 @@ int main() {
                   a.steps[2].name == "TAD logo" && a.steps[3].name == "Title" && a.steps[4].name == "Demo" &&
                   a.steps[4].routine == kPick && a.screens.size() == 5 && a.select == 0 && a.fbi == 0,
               "the attract mode's screens, the notice's parts off");
+        check(a.steps[0].fade_in == kHigh && a.steps[0].fade_out == kHigh + 6 && a.steps[3].fade_in == 0 &&
+                  a.steps[3].fade_out == kTitle + 16 && a.steps[1].fade_in == 0 && a.steps[1].fade_out == kFbi + 14 &&
+                  a.select_fade == kNotice + 20 && a.fbi_fade == kFbi + 8,
+              "each screen's fades: the notice's parts fade in on their own, out with it");
+        check(a.select_hold == 0x39 && a.select_next == 4 && a.select_back == 5, "the scene select's controls");
+
+        // The fades: as the game has them, then edited.
+        {
+            const std::vector<u8> unfaded = rom;
+            Fades fd = bloodbro::fades(rom);
+            const auto by = [&](const Fades &f, u32 routine) -> const FadeRoutine * {
+                for (const FadeRoutine &r : f.routines)
+                    if (r.routine == routine) return &r;
+                return nullptr;
+            };
+            const FadeRoutine *gi = by(fd, kGameIn), *go = by(fd, kGameOut), *ai = by(fd, kAttIn), *ao = by(fd, kFade);
+            check(fd.routines.size() == 4 && gi && go && ai && ao && gi->in && !go->in && ai->in && !ao->in &&
+                      gi->name == "Fade in" && ao->name == "Attract mode's fade out",
+                  "four fade routines, in and out");
+            check(gi && go && ai && ao && gi->game == Fade{true, 1, 4, false} && go->game == Fade{true, 1, 1, false} &&
+                      ai->game == Fade{true, 1, 4, false} && ao->game == Fade{true, 1, 2, false} && ao->fade == ao->game,
+                  "as the game fades: through grey, the last part once in 4, 1 or 2 frames");
+            check(ai && ao && ai->calls == std::vector<u32>{kHigh, kNotice + 20, kFbi + 8} &&
+                      ao->calls == std::vector<u32>{kHigh + 6, kTitle + 16, kFbi + 14} && fd.own.empty(),
+                  "their calls");
+            for (FadeRoutine &r : fd.routines) {
+                if (r.routine == kGameIn) r.fade = {false, 1, 8, false};
+                if (r.routine == kFade) r.fade.cut = true;
+            }
+            fd.own.push_back({kTitle + 16, kFade, {true, 2, 2, false}});
+            ScriptWrites out;
+            std::string error;
+            check(bloodbro::edit_fades(rom, fd, 0x4000, out, error), "fades edited");
+            for (const ScriptWrites::Write &w : out.writes) std::copy(w.bytes.begin(), w.bytes.end(), rom.begin() + w.address);
+            const Fades back = bloodbro::fades(rom);
+            const FadeRoutine *gi2 = by(back, kGameIn), *ao2 = by(back, kFade);
+            check(gi2 && ao2 && gi2->fade == Fade{false, 1, 8, false} && ao2->fade.cut && word(kGameIn) == 0x4ef9 &&
+                      word(kFade) == 0x4ef9 && back.own.size() == 1 && back.own[0].at == kTitle + 16 &&
+                      back.own[0].fade == Fade{true, 2, 2, false} && long_at(kTitle + 18) != kFade &&
+                      ao2->calls.size() == 3 && bloodbro::attract(rom).steps[3].fade_out == kTitle + 16,
+                  "read back: the routines jump to their copies, the title's call goes to its own");
+            // The copies, run: the helpers count their calls.
+            Memory mem;
+            mem.words(0, {0x0000, 0xf000, 0x0000, 0x0200});
+            std::copy(rom.begin() + 0x3000, rom.begin() + 0x6000, mem.m.begin() + 0x3000);
+            const auto call = [&](u32 routine, u32 state, u16 frame) {
+                mem.words(0x200, {0x4eb9, static_cast<u16>(routine >> 16), static_cast<u16>(routine), 0x4e72, 0x2700});
+                mem.write16(0x004e, frame);
+                mem.write8(0x6c54, 0);
+                m68k::Cpu cpu(mem);
+                cpu.reset();
+                for (int i = 0; i < 4000 && !cpu.regs().stopped; ++i) cpu.step();
+                return mem.m[state & 0xffff];
+            };
+            const auto counts = [&](int c, int g, int b, int st, int cl) {
+                return mem.m[0x100] == c && mem.m[0x101] == g && mem.m[0x102] == b && mem.m[0x103] == st && mem.m[0x105] == cl;
+            };
+            mem.write8(0x6c5a, 1);
+            check(call(kGameIn, 0x86c5a, 1) == 3 && counts(1, 0, 0, 0, 0), "in, not through grey: the colours, on to the last part");
+            check(call(kGameIn, 0x86c5a, 5) == 3 && counts(1, 0, 0, 0, 0), "... a step once in 8 frames: not this one");
+            check(call(kGameIn, 0x86c5a, 8) == 0xff && counts(1, 0, 0, 1, 0), "... this one: there, over");
+            std::fill(mem.m.begin() + 0x100, mem.m.begin() + 0x110, u8{0});
+            for (u32 i = 0; i < 0x800; ++i) mem.m[0x643e + i] = static_cast<u8>(i * 7 + 1);
+            mem.write8(0x6c52, 1);
+            check(call(kFade, 0x86c52, 1) == 0xff && counts(0, 0, 1, 1, 1) &&
+                      std::equal(mem.m.begin() + 0x643e, mem.m.begin() + 0x6c3e, mem.m.begin() + 0x6c5c),
+                  "out, cut: black at once, the clean up, over");
+            std::fill(mem.m.begin() + 0x100, mem.m.begin() + 0x110, u8{0});
+            const u32 own = long_at(kTitle + 18);
+            mem.write8(0x6c52, 1);
+            check(call(own, 0x86c52, 1) == 2 && counts(0, 1, 0, 0, 0), "the title's own: grey, a step once in 2 frames");
+            check(call(own, 0x86c52, 2) == 0xff && counts(0, 1, 1, 2, 1), "... grey there, black, there, over");
+            fd.own[0].fade.grey_every = 3;
+            check(!bloodbro::edit_fades(rom, fd, 0x4000, out, error), "a step of 3 frames: refused");
+            // As the game has them again.
+            Fades game = bloodbro::fades(rom);
+            for (FadeRoutine &r : game.routines) r.fade = r.game;
+            game.own.clear();
+            check(bloodbro::edit_fades(rom, game, 0x4000, out, error), "the game's fades again");
+            for (const ScriptWrites::Write &w : out.writes) std::copy(w.bytes.begin(), w.bytes.end(), rom.begin() + w.address);
+            check(rom == unfaded, "the program as it was");
+        }
 
         // Recording: from reset straight to a demo of 2-1 at Normal, after
         // a fade out as the screens end, the recorder in the playback's place.
@@ -1046,16 +1165,31 @@ int main() {
         rom = before;
         a.steps = {a.steps[3], a.steps[1], a.steps[4], a.steps[4]};
         a.select = a.fbi = 1;
+        a.select_hold = 0x44;
+        a.select_next = 6;
+        a.select_back = 4;
         check(bloodbro::edit_attract(rom, a, kFree, out, error), "the screens edited");
         apply(out);
         Attract b = bloodbro::attract(rom);
         check(b.steps.size() == 4 && b.steps[0].name == "Title" && b.steps[1].name == "Notice" && b.steps[2].name == "Demo" &&
                   b.steps[3].name == "Demo" && b.screens.size() == 5 && b.select == 1 && b.fbi == 1 && word(kEntry) == 0x4ef9 &&
-                  word(kNotice) == 0x4e71 && word(kFbi) == 0x4e71,
-              "read back: in a loop in the free space, the parts on");
+                  word(kNotice) == 0x4e71 && word(kFbi) == 0x4e71 && b.select_hold == 0x44 && b.select_next == 6 &&
+                  b.select_back == 4,
+              "read back: in a loop in the free space, the parts on, the scene select's controls");
+        {
+            Attract c = b;
+            c.select_hold = 0;
+            check(!bloodbro::edit_attract(rom, c, kFree, out, error), "nothing held: refused");
+            c = b;
+            c.select_next = 4;
+            check(!bloodbro::edit_attract(rom, c, kFree, out, error), "next and back the same: refused");
+        }
         check(bloodbro::record_patches(rom, 0, 3, 0x87800).size() == 4, "a demo recorded from the new loop's start");
         b.steps = b.screens;
         b.select = b.fbi = 0;
+        b.select_hold = 0x39;
+        b.select_next = 4;
+        b.select_back = 5;
         check(bloodbro::edit_attract(rom, b, kFree, out, error), "as the game has them");
         apply(out);
         check(rom == before, "the program as it was");

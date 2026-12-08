@@ -352,6 +352,13 @@ private:
     void screens_tab();
     void write_demos(const std::vector<DemoEdit> &demos, const std::string &done);
     void write_attract(const Attract &flow, const std::string &done);
+    // The Fades window: the game's fade routines, each as it fades now.
+    void fades_window();
+    const Fades &fades();  // read again as the document changes
+    bool fade_controls(Fade &f, bool in);
+    // A call's fade, a button that edits it (its own, or as its routine has it).
+    void fade_cell(u32 call);
+    void write_fades(const Fades &fades, const std::string &done);
     void start_recording();
     void stop_recording(bool add);
     // A byte of work RAM as the game has it now, to type a new value in:
@@ -497,6 +504,10 @@ private:
     std::vector<DemoInfo> demos_;
     Attract attract_;
     int demo_pick_ = -1, screen_pick_ = -1;
+    bool show_fades_ = false;
+    u64 fades_revision_ = ~0ull;
+    Fades fades_;
+    bool fade_preview_ = true;
     int record_scene_ = 0, record_difficulty_ = 3;  // what the next demo recorded plays
     // A demo being recorded: the game runs to it from reset, and the
     // timeline it took the place of is put back after.
@@ -1699,6 +1710,7 @@ void App::draw_ui() {
     if (show_database_) database_window();
     if (show_sounds_) sounds_window();
     if (show_attract_) attract_window();
+    if (show_fades_) fades_window();
     if (show_memory_) memory_window();
     if (show_library_) library_window();
     path_popup();
@@ -1754,7 +1766,7 @@ void App::dock_space() {
         ImGui::DockBuilderSplitNode(mid, ImGuiDir_Up, 0.55f, &tiles, &maps);
         ImGui::DockBuilderSplitNode(bottom, ImGuiDir_Left, 0.615f, &timeline, &side);
         const std::pair<const char *, ImGuiID> places[] = {
-            {"Game", game},         {"Tiles", tiles},  {"Tilemaps", maps},   {"Editor", right},  {"Scenes", right}, {"Database", right}, {"Sounds", right}, {"Attract", right},
+            {"Game", game},         {"Tiles", tiles},  {"Tilemaps", maps},   {"Editor", right},  {"Scenes", right}, {"Database", right}, {"Sounds", right}, {"Attract", right}, {"Fades", right},
             {"Timeline", timeline}, {"Enemy", side},   {"Sprites", side},    {"Palette", side},  {"Step library", side},
         };
         for (const auto &[name, node] : places) ImGui::DockBuilderDockWindow(name, node);
@@ -1874,6 +1886,7 @@ void App::menu_bar() {
             focus_database_ = true;
         ImGui::MenuItem("Sounds", nullptr, &show_sounds_);
         ImGui::MenuItem("Attract", nullptr, &show_attract_, !doc_.inspect().scenes().empty());
+        ImGui::MenuItem("Fades", nullptr, &show_fades_, !doc_.inspect().scenes().empty());
         ImGui::MenuItem("Memory", nullptr, &show_memory_);
         ImGui::MenuItem("Step library", nullptr, &show_library_, !doc_.inspect().scenes().empty());
         ImGui::Separator();
@@ -6409,33 +6422,85 @@ void App::demos_tab() {
 
 void App::screens_tab() {
     ImGui::TextWrapped("The screens of the attract mode, one after another till a coin goes in. The Demo screen plays "
-                       "the next demo of the list each time.");
+                       "the next demo of the list each time. Each fades in from black and out to it: a fade's button "
+                       "sets that screen's own.");
     std::vector<AttractStep> &steps = attract_.steps;
+    Attract flow = attract_;
+    std::string done;
     const ImGuiTableFlags flags = ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_ScrollY |
                                   ImGuiTableFlags_SizingFixedFit;
-    const float list_h = std::clamp(ImGui::GetFrameHeightWithSpacing() * (static_cast<float>(steps.size()) + 1.5f),
-                                    ImGui::GetFrameHeightWithSpacing() * 3, ImGui::GetContentRegionAvail().y * 0.5f);
-    if (ImGui::BeginTable("screens", 2, flags, ImVec2(0, list_h))) {
+    size_t rows = steps.size();
+    for (const AttractStep &s : steps)
+        if (s.name == "Notice") rows += (attract_.select >= 0) + (attract_.fbi >= 0);
+    const float list_h = std::clamp(ImGui::GetFrameHeightWithSpacing() * (static_cast<float>(rows) + 1.5f),
+                                    ImGui::GetFrameHeightWithSpacing() * 3, ImGui::GetContentRegionAvail().y * 0.6f);
+    if (ImGui::BeginTable("screens", 5, flags, ImVec2(0, list_h))) {
         ImGui::TableSetupScrollFreeze(0, 1);
         ImGui::TableSetupColumn("#");
         ImGui::TableSetupColumn("Screen", ImGuiTableColumnFlags_WidthStretch);
+        ImGui::TableSetupColumn("Fade in");
+        ImGui::TableSetupColumn("Fade out");
+        ImGui::TableSetupColumn("Hide");
         ImGui::TableHeadersRow();
+        const auto fade_or_none = [&](u32 call, const char *none) {
+            if (call) fade_cell(call);
+            else ImGui::TextDisabled("%s", none);
+        };
         for (size_t k = 0; k < steps.size(); ++k) {
+            const AttractStep &st = steps[k];
             ImGui::PushID(static_cast<int>(k));
             ImGui::TableNextRow();
             index_cell(k);
             ImGui::TableNextColumn();
-            if (ImGui::Selectable(steps[k].name.c_str(), screen_pick_ == static_cast<int>(k), ImGuiSelectableFlags_SpanAllColumns))
+            if (ImGui::Selectable(st.name.c_str(), screen_pick_ == static_cast<int>(k)))
                 screen_pick_ = static_cast<int>(k);
-            if (steps[k].name == "Notice" && attract_.select <= 0 && attract_.fbi <= 0)
-                ImGui::SetItemTooltip("Shows nothing as the game has it: its parts are off (below).");
+            const bool notice = st.name == "Notice";
+            if (notice && attract_.select <= 0 && attract_.fbi <= 0)
+                ImGui::SetItemTooltip("Shows nothing as the game has it: both its parts are hidden.");
+            ImGui::TableNextColumn();
+            fade_or_none(st.fade_in, notice ? "its parts'" : "-");
+            ImGui::TableNextColumn();
+            fade_or_none(st.fade_out, "-");
+            if (notice) {
+                // Its hidden parts: rows of their own, Hide on as the game has them.
+                const auto part = [&](const char *name, int on, u32 fade, const char *about, bool select) {
+                    if (on < 0) return;
+                    ImGui::PushID(name);
+                    ImGui::TableNextRow();
+                    ImGui::TableNextColumn();
+                    ImGui::TableNextColumn();
+                    ImGui::Indent(14 * scale_);
+                    if (on) ImGui::TextUnformatted(name);
+                    else ImGui::TextDisabled("%s", name);
+                    ImGui::SetItemTooltip("%s", about);
+                    ImGui::Unindent(14 * scale_);
+                    ImGui::TableNextColumn();
+                    fade_or_none(fade, "-");
+                    ImGui::TableNextColumn();
+                    ImGui::TextDisabled("the Notice's");
+                    ImGui::TableNextColumn();
+                    bool hide = on == 0;
+                    if (ImGui::Checkbox("##hide", &hide)) {
+                        (select ? flow.select : flow.fbi) = hide ? 0 : 1;
+                        done = std::string(name) + (hide ? " is hidden again." : " shows.");
+                    }
+                    ImGui::SetItemTooltip("Left in the game, but cut off: hidden as the game has it.");
+                    ImGui::PopID();
+                };
+                part("Scene select", attract_.select, attract_.select_fade,
+                     "The coin counts (power on time, income, starts, joins, continues) and \"Scene ?\", when the "
+                     "controls set below are held as the Notice screen begins. Tap the next button for the next scene, "
+                     "the back button for the one before (counted from 1), still holding a direction; let go of all "
+                     "to leave: the next game begins there.",
+                     true);
+                part("FBI notice", attract_.fbi, attract_.fbi_fade,
+                     "\"Winners don't use drugs\", after the scene select (if it came).", false);
+            }
             ImGui::PopID();
         }
         ImGui::EndTable();
     }
     const int pick = screen_pick_ >= 0 && screen_pick_ < static_cast<int>(steps.size()) ? screen_pick_ : -1;
-    Attract flow = attract_;
-    std::string done;
     if (pick >= 0) {
         const std::string name = steps[static_cast<size_t>(pick)].name;
         ImGui::BeginDisabled(pick == 0);
@@ -6494,28 +6559,280 @@ void App::screens_tab() {
         ImGui::EndDisabled();
     }
 
-    if (attract_.select >= 0 || attract_.fbi >= 0) ImGui::SeparatorText("The Notice screen's hidden parts");
-    if (attract_.select >= 0) {
-        bool on = attract_.select > 0;
-        if (ImGui::Checkbox("Scene select", &on)) {
-            flow.select = on;
-            done = on ? "The scene select is on." : "The scene select is off.";
+    // The scene select's controls.
+    if (attract_.select_hold >= 0) {
+        ImGui::SeparatorText("Scene select's controls");
+        static constexpr const char *kBits[] = {"Up", "Down", "Left", "Right", "Button 1", "Button 2", "Button 3", "Bit 7"};
+        for (int player = 0; player < 2; ++player) {
+            ImGui::PushID(player);
+            ImGui::AlignTextToFramePadding();
+            ImGui::Text("Player %d holds", player + 1);
+            for (int b = 0; b < 7; ++b) {
+                ImGui::SameLine();
+                const int bit = 1 << (b + 8 * player);
+                bool on = (attract_.select_hold & bit) != 0;
+                if (ImGui::Checkbox(kBits[b], &on)) {
+                    const int hold = on ? attract_.select_hold | bit : attract_.select_hold & ~bit;
+                    if (!hold) {
+                        message("The scene select needs something held.");
+                    } else {
+                        flow.select_hold = hold;
+                        done = "The scene select's controls changed.";
+                    }
+                }
+            }
+            ImGui::PopID();
         }
-        ImGui::SetItemTooltip("Left in the game, but cut off. On: hold up, right and both buttons of player 1 as the Notice "
-                              "screen begins. The coin counts come (power on time, income, starts, joins, continues), "
-                              "with \"Scene ?\": tap button 1 for the next scene, button 2 for the one before (counted "
-                              "from 1), still holding a direction. Let go of all to leave; the next game begins there.");
-    }
-    if (attract_.fbi >= 0) {
-        if (attract_.select >= 0) ImGui::SameLine();
-        bool on = attract_.fbi > 0;
-        if (ImGui::Checkbox("FBI notice", &on)) {
-            flow.fbi = on;
-            done = on ? "The Notice screen shows the FBI's \"Winners don't use drugs\"." : "The FBI notice is off.";
+        ImGui::SetItemTooltip("Held as the Notice screen begins, and nothing else (the game sees all the controls at once).");
+        if (attract_.select_next >= 0) {
+            ImGui::SetNextItemWidth(110 * scale_);
+            int next = attract_.select_next;
+            if (ImGui::Combo("Next scene", &next, kBits, 8) && next != attract_.select_next) {
+                if (next == attract_.select_back) {
+                    message("The back button is that one: pick another.");
+                } else {
+                    flow.select_next = next;
+                    done = std::string("Player 1's ") + kBits[next] + " goes to the next scene.";
+                }
+            }
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(110 * scale_);
+            int back = attract_.select_back;
+            if (ImGui::Combo("Scene before", &back, kBits, 8) && back != attract_.select_back) {
+                if (back == attract_.select_next) {
+                    message("The next button is that one: pick another.");
+                } else {
+                    flow.select_back = back;
+                    done = std::string("Player 1's ") + kBits[back] + " goes to the scene before.";
+                }
+            }
+            ImGui::SetItemTooltip("Player 1's, as it's pressed.");
         }
-        ImGui::SetItemTooltip("\"Winners don't use drugs\": left in the game, but cut off. On, the Notice screen shows it.");
+        if (attract_.select <= 0) ImGui::TextDisabled("The scene select is hidden: untick its Hide above to use these.");
     }
     if (!done.empty()) write_attract(flow, done);
+}
+
+const Fades &App::fades() {
+    if (fades_revision_ != doc_.revision()) {
+        fades_revision_ = doc_.revision();
+        fades_ = doc_.inspect().fades();
+    }
+    return fades_;
+}
+
+constexpr const char *kFadeEvery[] = {"every frame", "every 2 frames", "every 4 frames", "every 8 frames", "every 16 frames"};
+
+static int fade_every_index(int every) {
+    int i = 0;
+    while (i < 4 && (1 << i) < every) ++i;
+    return i;
+}
+
+// The most frames it takes: 15 steps a part at most (4 bits a channel).
+static int fade_frames(const Fade &f) { return f.cut ? 1 : (f.grey ? 15 * f.grey_every : 0) + 15 * f.every; }
+
+static std::string fade_summary(const Fade &f) {
+    if (f.cut) return "cut";
+    char buf[48];
+    std::snprintf(buf, sizeof buf, "%s%d f", f.grey ? "grey, " : "", fade_frames(f));
+    return buf;
+}
+
+bool App::fade_controls(Fade &f, bool in) {
+    bool changed = false;
+    changed |= ImGui::Checkbox("Cut", &f.cut);
+    ImGui::SetItemTooltip(in ? "No fade: the colours at once." : "No fade: black at once.");
+    ImGui::BeginDisabled(f.cut);
+    changed |= ImGui::Checkbox("Through grey", &f.grey);
+    ImGui::SetItemTooltip(in ? "From black to grey (each colour as bright as its brightest channel), then to the colours."
+                             : "From the colours to grey (each colour as bright as its brightest channel), then to black.");
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!f.grey);
+    int ge = fade_every_index(f.grey_every);
+    ImGui::SetNextItemWidth(120 * scale_);
+    if (ImGui::Combo("##grey", &ge, kFadeEvery, 5)) {
+        f.grey_every = 1 << ge;
+        changed = true;
+    }
+    ImGui::SetItemTooltip("A step of the grey part: each channel 1 nearer.");
+    ImGui::EndDisabled();
+    int ev = fade_every_index(f.every);
+    ImGui::SetNextItemWidth(120 * scale_);
+    if (ImGui::Combo(in ? "to the colours" : "to black", &ev, kFadeEvery, 5)) {
+        f.every = 1 << ev;
+        changed = true;
+    }
+    ImGui::SetItemTooltip("A step: each channel 1 nearer (15 steps at most).");
+    ImGui::EndDisabled();
+    ImGui::TextDisabled("%d frames at most (%.2f s)", fade_frames(f), fade_frames(f) / doc_.game().video().refresh_hz);
+    return changed;
+}
+
+void App::fade_cell(u32 call) {
+    const Fades &fd = fades();
+    const FadeRoutine *routine = nullptr;
+    for (const FadeRoutine &r : fd.routines)
+        if (std::find(r.calls.begin(), r.calls.end(), call) != r.calls.end()) routine = &r;
+    const Fade *now = fd.of(call);
+    if (!routine || !now) {
+        ImGui::TextDisabled("?");
+        return;
+    }
+    const bool own = std::any_of(fd.own.begin(), fd.own.end(), [&](const FadeCall &c) { return c.at == call; });
+    ImGui::PushID(static_cast<int>(call));
+    const std::string label = fade_summary(*now) + (own ? " *" : "");
+    if (ImGui::SmallButton(label.c_str())) ImGui::OpenPopup("fade");
+    ImGui::SetItemTooltip("%s%s (call at %05x). Click to change this screen's.", routine->name.c_str(),
+                          own ? ", a fade of its own" : ", as the routine fades", call);
+    if (ImGui::BeginPopup("fade")) {
+        ImGui::TextUnformatted(routine->name.c_str());
+        Fade f = *now;
+        std::string done;
+        if (fade_controls(f, routine->in)) done = "This screen's " + std::string(routine->in ? "fade in" : "fade out") + " changed.";
+        ImGui::BeginDisabled(!own);
+        if (ImGui::Button("As the routine fades")) {
+            f = routine->fade;
+            done = "This screen fades as the routine does.";
+        }
+        ImGui::EndDisabled();
+        ImGui::SetItemTooltip("No fade of its own: as Fades has the routine.");
+        if (!done.empty()) {
+            Fades want = fd;
+            std::erase_if(want.own, [&](const FadeCall &c) { return c.at == call; });
+            if (!(f == routine->fade)) want.own.push_back({call, routine->routine, f});
+            write_fades(want, done);
+        }
+        ImGui::EndPopup();
+    }
+    ImGui::PopID();
+}
+
+void App::fades_window() {
+    if (!ImGui::Begin("Fades", &show_fades_)) {
+        ImGui::End();
+        return;
+    }
+    const Fades fd = fades();
+    if (fd.routines.empty()) {
+        ImGui::TextWrapped("The fades are known for Blood Bros. for now.");
+        ImGui::End();
+        return;
+    }
+    ImGui::TextWrapped("The game's fades of the palette, from black to the colours and from them to black. A step "
+                       "moves each channel of each colour 1 nearer: 15 steps at most. As the game has them, they go "
+                       "through grey first. A screen of the attract mode can have a fade of its own (Attract, Screens).");
+    std::string done;
+    Fades want = fd;
+    const double hz = doc_.game().video().refresh_hz;
+    for (size_t k = 0; k < fd.routines.size(); ++k) {
+        const FadeRoutine &r = fd.routines[k];
+        ImGui::PushID(static_cast<int>(k));
+        ImGui::SeparatorText(r.name.c_str());
+        size_t own = 0;
+        for (const FadeCall &c : fd.own) own += c.routine == r.routine;
+        ImGui::TextDisabled("%05x, called from %zu places%s", r.routine, r.calls.size(),
+                            own ? (", " + std::to_string(own) + " with fades of their own").c_str() : "");
+        if (ImGui::IsItemHovered() && !r.calls.empty()) {
+            std::string list;
+            for (const u32 c : r.calls) {
+                char buf[12];
+                std::snprintf(buf, sizeof buf, "%s%05x", list.empty() ? "" : " ", c);
+                list += buf;
+            }
+            ImGui::SetTooltip("%s", list.c_str());
+        }
+        Fade f = r.fade;
+        if (fade_controls(f, r.in)) {
+            want.routines[k].fade = f;
+            done = r.name + " changed.";
+        }
+        ImGui::SameLine();
+        ImGui::BeginDisabled(r.fade == r.game);
+        if (ImGui::Button("As the game has it")) {
+            want.routines[k].fade = r.game;
+            done = r.name + " is the game's again.";
+        }
+        ImGui::EndDisabled();
+        // How it looks: the colours on Game now, faded as it fades.
+        if (fade_preview_) {
+            const std::vector<u16> words = doc_.inspect().palette_words();
+            std::vector<u16> colours;
+            for (const u16 w : words) {
+                if ((w & 0xfff) && std::find(colours.begin(), colours.end(), w & 0xfff) == colours.end()) colours.push_back(w & 0xfff);
+                if (colours.size() >= 48) break;
+            }
+            if (!colours.empty()) {
+                // in: black (a beat), the fade, the colours (a beat); out the other way.
+                const int len = fade_frames(r.fade), beat = 30;
+                const int t = static_cast<int>(ImGui::GetTime() * hz) % (len + 2 * beat);
+                const int at = std::clamp(t - beat, 0, len);
+                std::vector<u16> shown(colours.size(), 0), target(colours.size());
+                const auto grey = [](u16 c) {
+                    const u16 m = std::max({static_cast<u16>(c & 15), static_cast<u16>(c >> 4 & 15), static_cast<u16>(c >> 8 & 15)});
+                    return static_cast<u16>(m | m << 4 | m << 8);
+                };
+                const auto step = [](std::vector<u16> &v, const std::vector<u16> &to) {
+                    bool moved = false;
+                    for (size_t i = 0; i < v.size(); ++i)
+                        for (int sh = 0; sh < 12; sh += 4) {
+                            const int a = v[i] >> sh & 15, b = to[i] >> sh & 15;
+                            if (a == b) continue;
+                            v[i] = static_cast<u16>((v[i] & ~(15 << sh)) | ((a + (b > a ? 1 : -1)) << sh));
+                            moved = true;
+                        }
+                    return moved;
+                };
+                if (!r.in) shown = colours;
+                if (r.fade.cut) {
+                    if (at > 0) shown = r.in ? colours : std::vector<u16>(colours.size(), 0);
+                } else {
+                    int frame = 0;
+                    bool part2 = !r.fade.grey;
+                    for (size_t i = 0; i < colours.size(); ++i) target[i] = part2 ? (r.in ? colours[i] : 0) : grey(colours[i]);
+                    while (frame < at) {
+                        ++frame;
+                        const int every = part2 ? r.fade.every : r.fade.grey_every;
+                        if (frame % every) continue;
+                        if (!step(shown, target)) {
+                            if (part2) break;
+                            part2 = true;
+                            for (size_t i = 0; i < colours.size(); ++i) target[i] = r.in ? colours[i] : 0;
+                        }
+                    }
+                }
+                ImDrawList *dl = ImGui::GetWindowDrawList();
+                const float sw = 10 * scale_;
+                const ImVec2 o = ImGui::GetCursorScreenPos();
+                for (size_t i = 0; i < shown.size(); ++i) {
+                    const u16 c = shown[i];
+                    const ImU32 col = IM_COL32((c & 15) * 17, (c >> 4 & 15) * 17, (c >> 8 & 15) * 17, 255);
+                    dl->AddRectFilled(ImVec2(o.x + sw * static_cast<float>(i), o.y), ImVec2(o.x + sw * static_cast<float>(i + 1), o.y + sw), col);
+                }
+                ImGui::Dummy(ImVec2(sw * static_cast<float>(shown.size()), sw));
+            }
+        }
+        ImGui::PopID();
+    }
+    ImGui::Separator();
+    ImGui::Checkbox("Show how they look", &fade_preview_);
+    ImGui::SetItemTooltip("Each fade on the colours Game has now, over and over.");
+    if (!done.empty()) write_fades(want, done);
+    ImGui::End();
+}
+
+void App::write_fades(const Fades &want, const std::string &done) {
+    ScriptWrites out;
+    std::string error;
+    if (!doc_.inspect().edit_fades(want, free_from(), out, error)) {
+        message(error);
+        return;
+    }
+    doc_.begin_edit();
+    for (const ScriptWrites::Write &w : out.writes) doc_.write_bytes("maincpu", w.address, w.bytes);
+    doc_.end_edit();
+    if (doc_.take_bytes_changed()) rom_changed(0);
+    message(done);
 }
 
 void App::write_demos(const std::vector<DemoEdit> &demos, const std::string &done) {

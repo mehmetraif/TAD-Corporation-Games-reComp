@@ -129,6 +129,10 @@ public:
     bool edit_attract(const Attract &flow, u32 free_from, ScriptWrites &out, std::string &error) const override {
         return bloodbro::edit_attract(rom(), flow, free_from, out, error);
     }
+    Fades fades() const override { return bloodbro::fades(rom()); }
+    bool edit_fades(const Fades &fades, u32 free_from, ScriptWrites &out, std::string &error) const override {
+        return bloodbro::edit_fades(rom(), fades, free_from, out, error);
+    }
 
     static constexpr u32 kMainClock = 10'000'000;   // 20 MHz / 2
     static constexpr u32 kSoundClock = 3'579'545;   // 7.15909 MHz / 2: Z80, YM3812

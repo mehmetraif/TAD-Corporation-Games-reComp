@@ -78,6 +78,7 @@ games' own graphics. `scripts/editor-screenshots.sh` takes them again.
 | Scenes | Blood Bros. only: the game's scenes, where new games begin, and each scene's enemy script and objects. See below. |
 | Database | Blood Bros. only: what each level brings, found by playing it, with each thing moving as it does in the game. See below. |
 | Attract | Blood Bros. only: the attract mode's demos, recording new ones, and its screens (Windows menu). See below. |
+| Fades | Blood Bros. only: the game's fades of the palette, in and out (Windows menu). See below. |
 | Sounds | Blood Bros. only: every sound the sound program has, which of them the game asks for, and the OKI's samples; each plays and goes out as a WAV. See below. |
 | Memory | The main CPU's work RAM as the game has it now, 16 bytes a row (Windows menu). The places the editor knows are tinted; hover over a byte for its name and what it's for, or pick one from the list. Click a byte and type a value: see *RAM edits* below. |
 
@@ -514,17 +515,46 @@ longer fit.
 **Screens.** The screens in their order: *High scores*, *Notice*, *TAD
 logo*, *Title* and *Demo* (the next demo of the list each time).
 Move them, *Duplicate* one (two *Demo* screens: two demos in a row),
-*Delete* one or add one back; *As the game has them* puts them back. The
-*Notice* screen shows nothing as the game has it: its two parts are cut
-off, and can be turned on:
+*Delete* one or add one back; *As the game has them* puts them back.
+
+Each screen fades in from black and out to it: the *Fade in* and *Fade
+out* columns show how (through grey or not, and how many frames at most;
+*cut*: at once). A fade's button changes that screen's alone (a fade of
+its own, marked `*`); *As the routine fades* gives it back the one the
+Fades window sets for all.
+
+The *Notice* screen shows nothing as the game has it: its two parts are
+cut off. They are rows of their own under it, *Hide* ticked; untick it to
+turn one on. Each fades in on its own; they fade out with the Notice.
 
 - *Scene select*: hold up, right and both buttons of player 1 as the
   screen begins. The coin counts come up (power on time, income, starts,
   joins and continues for one and two players, the DIP switches) with
   "Scene ?": tap button 1 for the next scene and button 2 for the one
   before (counted from 1), still holding a direction. Let go of all to
-  leave; the next game begins at that scene.
+  leave; the next game begins at that scene. *Scene select's controls*
+  under the list changes what's held (any controls of either player,
+  nothing else held with them) and which of player 1's buttons or
+  directions go to the next scene and back.
 - *FBI notice*: the FBI's "Winners don't use drugs".
+
+## Fades
+
+Blood Bros. fades its palette in from black and out to it with four
+routines: the game's (between scenes, at game over...) and the attract
+mode's own pair. Whatever fades calls one once a frame until it's over.
+A step moves each channel of each colour 1 nearer (4 bits a channel: 15
+steps at most). As the game has them, they go through grey first: in,
+from black to grey (each colour as bright as its brightest channel) then
+to the colours; out, from the colours to grey then to black.
+
+The **Fades** window (Windows menu) has each routine, where it's called
+from, and how it fades: *Through grey* or not, a step of each part every
+1, 2, 4, 8 or 16 frames, or *Cut* (no fade: the colours, or black, at
+once). Under each, a strip of the colours on Game fades as it would.
+*As the game has it* puts one back. A changed routine jumps to a copy of
+itself in the free space that fades as asked; a screen of the attract
+mode with a fade of its own (Attract, Screens) calls a copy of its own.
 
 ## Sounds
 

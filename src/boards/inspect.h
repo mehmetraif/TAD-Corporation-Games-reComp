@@ -440,11 +440,54 @@ struct DemoEdit {
     std::vector<u8> inputs;  // ... these: (input, frames) words with the end
 };
 
+// A fade of the palette (Inspect::fades()): from black to the colours (in)
+// or from them to black (out), a step at a time: each channel of each
+// colour 1 nearer (4 bits a channel: 15 steps at most). As the game has
+// them, through grey first (each colour as bright as its brightest channel).
+struct Fade {
+    bool grey = true;    // through grey first
+    int grey_every = 1;  // frames a step of the grey part takes: 1, 2, 4, 8 or 16
+    int every = 1;       // ... of the rest (to the colours, or to black)
+    bool cut = false;    // no fade: the colours (or black) at once
+    bool operator==(const Fade &) const = default;
+};
+// One of the game's fade routines: what calls it calls it once a frame till
+// it's over.
+struct FadeRoutine {
+    u32 routine = 0;
+    std::string name;       // "Fade in"...
+    bool in = true;         // in from black, or out to it
+    Fade fade, game;        // as it is now, as the game has it
+    std::vector<u32> calls; // the calls of it (jsr), with fades of their own or not
+};
+// A call of a fade routine with a fade of its own.
+struct FadeCall {
+    u32 at = 0;       // the jsr
+    u32 routine = 0;  // FadeRoutine::routine
+    Fade fade;
+    bool operator==(const FadeCall &) const = default;
+};
+struct Fades {
+    std::vector<FadeRoutine> routines;  // empty: not found
+    std::vector<FadeCall> own;          // the calls with fades of their own
+    // The fade of the call at `at` (of FadeRoutine routines[k]): its own,
+    // or its routine's.
+    const Fade *of(u32 at) const {
+        for (const FadeCall &c : own)
+            if (c.at == at) return &c.fade;
+        for (const FadeRoutine &r : routines)
+            for (u32 c : r.calls)
+                if (c == at) return &r.fade;
+        return nullptr;
+    }
+};
+
 // A screen of the attract mode, in the order they come (Inspect::attract()).
 struct AttractStep {
     int screen = 0;    // as the game has it in RAM while it shows (its number)
     u32 routine = 0;   // what shows it
     std::string name;  // "High scores"...
+    u32 fade_in = 0, fade_out = 0;  // its calls of the fades (Fades), 0: none
 };
 struct Attract {
     std::vector<AttractStep> steps;    // empty: not found
@@ -452,8 +495,16 @@ struct Attract {
     // The notice screen's hidden parts: -1 not found, 0 off (as the game
     // has them), 1 on. The scene select comes with the coin counts when
     // player 1 holds up, right and both buttons as the screen begins; the
-    // FBI's "Winners don't use drugs" shows after.
+    // FBI's "Winners don't use drugs" shows after. Each fades in with a
+    // call of its own (0: none); they fade out with the notice's.
     int select = -1, fbi = -1;
+    u32 select_fade = 0, fbi_fade = 0;
+    // The scene select's controls: what's held as the notice begins (the
+    // controls' word, inverted: player 1 in the low byte, 2 in the high;
+    // up 1, down 2, left 4, right 8, button 1 10, 2 20, 3 40), and the bit
+    // of player 1's byte whose press goes to the next scene, and to the one
+    // before. -1: not found.
+    int select_hold = -1, select_next = -1, select_back = -1;
 };
 
 // The sound board on its own, from its reset: it plays what it is asked for
@@ -665,6 +716,15 @@ public:
     virtual bool edit_attract(const Attract &flow, u32 free_from, ScriptWrites &out, std::string &error) const {
         (void)flow, (void)free_from, (void)out;
         error = "This game's attract mode isn't known.";
+        return false;
+    }
+    // The fades of the palette, and the writes that make them `fades`:
+    // each routine's fade, and the calls with fades of their own (through
+    // copies of the routine in free space, from `free_from`).
+    virtual Fades fades() const { return {}; }
+    virtual bool edit_fades(const Fades &fades, u32 free_from, ScriptWrites &out, std::string &error) const {
+        (void)fades, (void)free_from, (void)out;
+        error = "This game's fades aren't known.";
         return false;
     }
 };
