@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 
 namespace tad::bloodbro {
@@ -245,6 +246,7 @@ std::vector<SpawnStep> steps_of(std::span<const u8> p, const Code &code, u32 scr
             } else if (op < 0xf1) {
                 st.kind = SpawnStep::Kind::Goto;
                 st.target = long_at(p, a + 2);
+                st.jump = {a + 2, 4, static_cast<int>(st.target)};
                 st.text = "go to";
                 work.push_back(st.target);
                 on = false;
@@ -259,6 +261,7 @@ std::vector<SpawnStep> steps_of(std::span<const u8> p, const Code &code, u32 scr
                 const u32 object = long_at(p, a + 2);
                 if (op == 0xf2 || op == 0xf3) {
                     st.target = long_at(p, a + 6);
+                    st.jump = {a + 6, 4, static_cast<int>(st.target)};
                     st.object = object - 1;  // its flags, at +1
                     st.reads = {object};
                     size = 10;
@@ -266,6 +269,8 @@ std::vector<SpawnStep> steps_of(std::span<const u8> p, const Code &code, u32 scr
                                   st.object);
                 } else {
                     st.target = object;
+                    st.jump = {a + 2, 4, static_cast<int>(st.target)};
+                    if (op != 0xf5) st.value = rom_byte(p, a + 1);
                     switch (op) {
                     case 0xf4:
                         std::snprintf(buf, sizeof buf, "if the rank is under %d", n);
@@ -617,6 +622,30 @@ bool edit_script(std::span<const u8> p, int scene, const ScriptEdit &edit, u32 f
         }
     }
 
+    // The steps as they'll be: as the edit lays them out, or as they are.
+    std::map<u32, size_t> index;  // a step's address -> its place in `steps`
+    for (size_t i = 0; i < steps.size(); ++i) index[steps[i].at] = i;
+    std::vector<ScriptItem> items = edit.order;
+    if (items.empty())
+        for (const SpawnStep &st : steps) items.push_back({st.at, {}, 0});
+    {
+        std::set<u32> seen;
+        for (const ScriptItem &it : items) {
+            if (it.at && (!index.count(it.at) || !seen.insert(it.at).second)) {
+                error = "A step of the new order isn't one of the script's, or is in it twice.";
+                return false;
+            }
+            if (it.at) continue;
+            // A new step: its size as its first byte says (the list above steps_of()).
+            const u8 op = it.bytes.empty() ? 0xff : it.bytes[0];
+            const size_t want = op == 0 || op == 0xf1 ? 2 : op == 0xf2 || op == 0xf3 ? 10 : 6;
+            if (it.bytes.size() != want) {
+                error = "A new step isn't as the game's steps are.";
+                return false;
+            }
+        }
+    }
+
     std::vector<u8> code;        // the script as it'll be, from where it goes
     std::map<u32, size_t> to;    // a step's address now -> where it'll be in `code`
     std::vector<std::pair<size_t, u32>> links;    // a long in `code` that points at a step (its address now)
@@ -647,9 +676,26 @@ bool edit_script(std::span<const u8> p, int scene, const ScriptEdit &edit, u32 f
         put32(moves);
         return m;
     };
-    for (size_t i = 0; i < steps.size(); ++i) {
+    std::vector<size_t> added;
+    bool falls = false;  // the step written last goes on to the one after it
+    for (const ScriptItem &item : items) {
+        if (!item.at) {
+            const u8 op = item.bytes[0];
+            added.push_back(code.size());
+            code.insert(code.end(), item.bytes.begin(), item.bytes.end());
+            // An If or a go to: where it goes, the step after it unless
+            // it says.
+            if (op >= 0x80 && op != 0xf1) {
+                if (item.target) links.push_back({code.size() - 4, item.target});
+                else owns.push_back({code.size() - 4, code.size()});
+            }
+            falls = op != 0 && !(op >= 0x80 && op <= 0xf0);
+            continue;
+        }
+        const size_t i = index[item.at];
         const SpawnStep &st = steps[i];
         to[st.at] = code.size();
+        falls = st.kind != K::Goto && st.kind != K::End;
         if (st.kind != K::Spawn) {
             code.insert(code.end(), p.begin() + st.at, p.begin() + st.at + size[i]);
             if (st.kind == K::End) code[code.size() - 1] = 0;
@@ -676,6 +722,24 @@ bool edit_script(std::span<const u8> p, int scene, const ScriptEdit &edit, u32 f
             own_moves.push_back({m, copy_moves.size()});
             copy_moves.push_back(std::move(mv));
         }
+    }
+
+    // The last step doesn't run on into what follows: a stop after it. The
+    // steps taken out: what went to one goes to the step after it.
+    const auto stop = [&] {
+        code.push_back(0);
+        code.push_back(0);
+        return code.size() - 2;
+    };
+    if (falls) stop();
+    std::optional<size_t> after;
+    for (size_t i = steps.size(); i-- > 0;) {
+        if (const auto it = to.find(steps[i].at); it != to.end()) {
+            after = it->second;
+            continue;
+        }
+        if (!after) after = stop();
+        to[steps[i].at] = *after;
     }
 
     std::vector<u8> rom(p.begin(), p.end());
@@ -705,15 +769,18 @@ bool edit_script(std::span<const u8> p, int scene, const ScriptEdit &edit, u32 f
         if (const auto it = to.find(step); it != to.end()) set32(code, at, *base + static_cast<u32>(it->second));
     for (const auto &[at, place_in_code] : owns) set32(code, at, *base + static_cast<u32>(place_in_code));
     std::copy(code.begin(), code.end(), rom.begin() + *base);
-    // What sets the script (move.l #step, $859e4) of a step that moved.
+    // What sets the script (move.l #step, $859e4) of a step that moved;
+    // in a new order, the scene's begins with its first step.
     for (size_t a = 0; a + 10 <= rom.size(); a += 2) {
         if (word_at(rom, a) != 0x23fc || long_at(rom, a + 6) != ram::kScript) continue;
-        if (const auto it = to.find(long_at(rom, a + 2)); it != to.end())
+        if (!edit.order.empty() && long_at(rom, a + 2) == sc.script) set32(rom, a + 2, *base);
+        else if (const auto it = to.find(long_at(rom, a + 2)); it != to.end())
             set32(rom, a + 2, *base + static_cast<u32>(it->second));
     }
 
     for (const auto &[at, place_in_code] : to) out.moved.push_back({at, *base + static_cast<u32>(place_in_code)});
     for (const size_t c : copies) out.copies.push_back(*base + static_cast<u32>(c));
+    for (const size_t a : added) out.added.push_back(*base + static_cast<u32>(a));
     changes(p, rom, out);
     return true;
 }

@@ -245,6 +245,35 @@ hidden spawn is a wait, then a jump over the spawn (`80 48`, a jump the
 game's own scripts don't use), then the spawn as it was. Hidden spawns'
 marks on the game are grey.
 
+**Order and time.** The list is the script's order: the game runs it top
+to bottom, each step waiting its *Then wait* frames, except where a step
+jumps. *At* is where the step is in the program ROM, not a time; *Time* is
+when it ran as the timeline played the scene the first time (from the
+scene's start, read from where the script was at the end of each frame;
+click it to go there), and `-` a step that didn't run then (its condition
+went the other way, or the timeline stops before it). Drag a step to
+another place in the list (dropped on a row's upper half it goes before
+it, on its lower half after it), or drag the steps picked with it; *Up*,
+*Down* and *Take out* move or remove the steps picked (what went to a step
+taken out goes to the step after it). The script is written again in the
+new order, in the free space, the scene beginning with the step at the
+top; jumps keep going to the steps they went to, wherever those went, and
+a stop comes after a last step that would run on. A step nothing gets to
+any more (after a stop, say) leaves the list. One undo step. Times show
+again for the new order once the game runs through the scene.
+
+**Step library** (*Step library...*, or *Windows*): what the scripts are
+made of, to drag into the list: a wait, *go to* and *stop*; each kind of
+If (the rank, two players, the enemies left, the players' dynamite, at
+random, the frame count; with the numbers the game uses first, and the
+objects of the scene on screen: when one is broken, when its bit 1 is
+clear); the enemies of the scene, and of every scene by type, each with
+its moves (where it comes in, how it goes) and its wait. Double-click one
+to put it after the step picked. A new If or go to goes on to the step
+after it: pick where it goes with the arrow after its target on its row,
+which also changes an old one's, in place. An If's number is an input on
+its row too.
+
 **Objects.** What a scene's setup routine puts on screen as it begins: the
 things that can be shot to pieces (and a few that can't), each with its
 box (centre, half width and height, on the picture) and the hits it takes.

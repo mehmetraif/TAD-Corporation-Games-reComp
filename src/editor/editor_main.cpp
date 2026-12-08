@@ -24,6 +24,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -396,6 +397,14 @@ private:
     bool is_source_rom(const fs::path &path) const;
     bool ask_quit_ = false, quit_now_ = false;
     std::optional<fs::path> pending_open_;  // a set to open, once the edits are saved or let go
+    // The step library: what can go into a scene's enemy script, dragged
+    // into the Enemies tab.
+    bool show_library_ = false, focus_library_ = false;
+    int library_wait_ = 60;            // the frames a new wait waits
+    std::vector<u32> drag_steps_;      // the steps dragged in the Enemies tab
+    std::optional<ScriptItem> library_insert_;  // double-clicked: after the step picked
+    int enemies_scene_ = -1;           // the scene the Enemies tab shows
+    void library_window();
     std::optional<fs::path> open_next_;     // a set to open: run() ends with it
     void status_bar();
 
@@ -446,7 +455,7 @@ private:
     // A number of the program ROM in a table: drag it, or click it and type;
     // one undo step for each. Changed from the dump, it's tinted, and a
     // right-click puts the dump's back. True: *out is the new value.
-    bool rom_input(const char *id, const RomValue &v, int shown_dy, int *out, bool hex = false);
+    bool rom_input(const char *id, const RomValue &v, int shown_dy, int *out, bool hex = false, float width = -FLT_MIN);
     bool field_input(const char *id, const RomValue &v, SlotField::Shown shown, int *out);
     bool dumped_value(const RomValue &v, int *was) const;
     void edit_gesture();  // after an input: its edits undo as one step
@@ -1661,6 +1670,7 @@ void App::draw_ui() {
     if (show_database_) database_window();
     if (show_sounds_) sounds_window();
     if (show_memory_) memory_window();
+    if (show_library_) library_window();
     path_popup();
     mod_popup();
     quit_popup();
@@ -1715,7 +1725,7 @@ void App::dock_space() {
         ImGui::DockBuilderSplitNode(bottom, ImGuiDir_Left, 0.615f, &timeline, &side);
         const std::pair<const char *, ImGuiID> places[] = {
             {"Game", game},         {"Tiles", tiles},  {"Tilemaps", maps},   {"Editor", right},  {"Scenes", right}, {"Database", right}, {"Sounds", right},
-            {"Timeline", timeline}, {"Enemy", side},   {"Sprites", side},    {"Palette", side},
+            {"Timeline", timeline}, {"Enemy", side},   {"Sprites", side},    {"Palette", side},  {"Step library", side},
         };
         for (const auto &[name, node] : places) ImGui::DockBuilderDockWindow(name, node);
         ImGui::DockBuilderFinish(id);
@@ -1834,6 +1844,7 @@ void App::menu_bar() {
             focus_database_ = true;
         ImGui::MenuItem("Sounds", nullptr, &show_sounds_);
         ImGui::MenuItem("Memory", nullptr, &show_memory_);
+        ImGui::MenuItem("Step library", nullptr, &show_library_, !doc_.inspect().scenes().empty());
         ImGui::Separator();
         if (ImGui::MenuItem("Reset layout")) reset_layout_ = true;
         ImGui::EndMenu();
@@ -3929,13 +3940,13 @@ void App::edit_gesture() {
     if (ImGui::IsItemDeactivated()) end_edit_soon_ = true;
 }
 
-bool App::rom_input(const char *id, const RomValue &v, int shown_dy, int *out, bool hex) {
+bool App::rom_input(const char *id, const RomValue &v, int shown_dy, int *out, bool hex, float width) {
     if (!v) return false;
     int was = v.value;
     const bool changed = dumped_value(v, &was) && was != v.value;
     if (changed) ImGui::PushStyleColor(ImGuiCol_FrameBg, IM_COL32(112, 78, 24, 255));
     int value = v.value + shown_dy;
-    ImGui::SetNextItemWidth(-FLT_MIN);
+    ImGui::SetNextItemWidth(width);
     bool edited = hex ? ImGui::InputScalar(id, ImGuiDataType_S32, &value, nullptr, nullptr, "%02X",
                                            ImGuiInputTextFlags_CharsHexadecimal)
                       : ImGui::DragInt(id, &value, 0.25f);
@@ -4001,7 +4012,39 @@ bool App::field_input(const char *id, const RomValue &v, SlotField::Shown shown,
 
 // A scene's enemy script, step by step: what comes, after how long, and
 // where. The numbers change the program ROM in place.
+// A step dragged from the step library: its bytes, as ScriptItem has them.
+struct NewStepPayload {
+    u8 size = 0;
+    u8 bytes[10] = {};
+};
+
+// The script's steps as they'll be when `moving` (steps of it, in the
+// list's order) go before row `before` of `steps` (steps.size(): at the
+// end) with `news` after them, and `out` are taken out.
+static ScriptEdit laid_out(const std::vector<SpawnStep> &steps, const std::vector<u32> &moving,
+                           const std::vector<ScriptItem> &news, size_t before, const std::vector<u32> &out = {}) {
+    const auto has = [](const std::vector<u32> &v, u32 a) { return std::find(v.begin(), v.end(), a) != v.end(); };
+    ScriptEdit e;
+    for (size_t r = 0; r <= steps.size(); ++r) {
+        if (r == before) {
+            for (u32 a : moving) e.order.push_back({a, {}, 0});
+            for (const ScriptItem &n : news) e.order.push_back(n);
+        }
+        if (r < steps.size() && !has(moving, steps[r].at) && !has(out, steps[r].at)) e.order.push_back({steps[r].at, {}, 0});
+    }
+    return e;
+}
+
+// Whether an edit's order is the script as it is.
+static bool same_order(const std::vector<SpawnStep> &steps, const ScriptEdit &e) {
+    if (e.order.size() != steps.size()) return false;
+    for (size_t i = 0; i < steps.size(); ++i)
+        if (e.order[i].at != steps[i].at) return false;
+    return true;
+}
+
 void App::enemies_tab(const std::vector<SceneInfo> &scenes, const GameState &g, int scene) {
+    enemies_scene_ = scene;
     if (scene < 0) {
         ImGui::TextDisabled("No scene on screen: pick one in the Scenes tab.");
         return;
@@ -4015,11 +4058,11 @@ void App::enemies_tab(const std::vector<SceneInfo> &scenes, const GameState &g, 
     const std::vector<SpawnStep> &steps = sc.steps;
     const std::vector<RamName> names = doc_.inspect().ram_names();
     const auto in_sel = [&](u32 at) { return std::find(step_sel_.begin(), step_sel_.end(), at) != step_sel_.end(); };
-    ImGui::TextWrapped("The game runs these steps from %05x as the scene begins: an enemy, then the frames until the "
-                       "next step (fewer with two players or few enemies left). X and Y are where it comes in, on the "
-                       "picture. Drag a number, or click it and type. Edits change the program ROM in place "
-                       "(PCB-compatible). The arrows on the left go from a step that jumps to where it goes: blue "
-                       "always, green when its condition holds.", sc.script);
+    ImGui::TextWrapped("The game runs these steps from %05x as the scene begins, top to bottom: an enemy, then the "
+                       "frames until the next step (fewer with two players or few enemies left). X and Y are where it "
+                       "comes in, on the picture. Drag a number, or click it and type. Edits change the program ROM "
+                       "in place (PCB-compatible). The arrows on the left go from a step that jumps to where it goes: "
+                       "blue always, green when its condition holds.", sc.script);
     // The spawns picked (Ctrl+click picks more, Shift+click a run), in the
     // script's order, and what to do with them, once the table is drawn.
     std::vector<u32> picked;
@@ -4065,6 +4108,50 @@ void App::enemies_tab(const std::vector<SceneInfo> &scenes, const GameState &g, 
     ImGui::SetItemTooltip("Hide, Show and Copy write the script again, whole, in the program ROM's free space (its "
                           "0xff bytes) and point the scene at it, so it runs on the PCB too. One undo step.");
 
+    // The order: the steps picked (of every kind, in the list's order) up,
+    // down, or taken out.
+    std::vector<u32> sel_rows, rows;
+    for (const SpawnStep &st : steps) {
+        rows.push_back(st.at);
+        if (in_sel(st.at)) sel_rows.push_back(st.at);
+    }
+    const auto in_order = [&](const std::vector<u32> &order) {
+        ScriptEdit e;
+        for (u32 a : order) e.order.push_back({a, {}, 0});
+        return e;
+    };
+    ImGui::BeginDisabled(sel_rows.empty() || in_sel(rows.front()));
+    if (ImGui::Button("Up")) {
+        for (size_t r = 1; r < rows.size(); ++r)
+            if (in_sel(rows[r]) && !in_sel(rows[r - 1])) std::swap(rows[r], rows[r - 1]);
+        edit = in_order(rows);
+    }
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    ImGui::BeginDisabled(sel_rows.empty() || in_sel(rows.back()));
+    if (ImGui::Button("Down")) {
+        for (size_t r = rows.size() - 1; r-- > 0;)
+            if (in_sel(rows[r]) && !in_sel(rows[r + 1])) std::swap(rows[r], rows[r + 1]);
+        edit = in_order(rows);
+    }
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    ImGui::BeginDisabled(sel_rows.empty() || sel_rows.size() == steps.size());
+    if (ImGui::Button("Take out")) edit = laid_out(steps, {}, {}, steps.size(), sel_rows);
+    ImGui::EndDisabled();
+    ImGui::SetItemTooltip("The steps picked go: what went to one goes to the step after it.");
+    ImGui::SameLine();
+    if (ImGui::Button("Step library...")) {
+        show_library_ = true;
+        focus_library_ = true;
+    }
+    ImGui::SetItemTooltip("Enemies, waits, conditions, go to and stop, from every scene: drag one into this list.");
+    ImGui::SameLine();
+    ImGui::TextDisabled("Drag steps to move them (Ctrl+click picks more).");
+    ImGui::SetItemTooltip("Up, Down, Take out and a drag write the script again in the new order, in the free space "
+                          "(PCB-compatible), the scene starting with the step at the top; one undo step. A step "
+                          "nothing gets to any more (after a stop, say) leaves the list.");
+
     // Playing the script a step at a time, on the scene on screen.
     const bool here = g.scene == scene && g.script;
     std::map<u32, int> row_of;
@@ -4099,6 +4186,49 @@ void App::enemies_tab(const std::vector<SceneInfo> &scenes, const GameState &g, 
             const auto r = row_of.find(g.script);
             if (r != row_of.end()) ImGui::TextDisabled("Next: step %d (%05x), in %d frames", r->second + 1, g.script, g.script_wait);
             else ImGui::TextDisabled("Next: %05x, in %d frames", g.script, g.script_wait);
+        }
+    }
+
+    // A step double-clicked in the step library: after the step picked.
+    if (library_insert_) {
+        const auto r = row_of.find(hot_step_);
+        edit = laid_out(steps, {}, {*library_insert_}, r == row_of.end() ? steps.size() : static_cast<size_t>(r->second) + 1);
+        library_insert_.reset();
+    }
+
+    // When each step ran, as the timeline played the scene (the first time):
+    // where the script is at the end of each frame says which it ran.
+    const double hz = doc_.game().video().refresh_hz;
+    std::unordered_map<u32, int> ran_at;
+    int scene_from = 0, scene_to = 0;
+    if (scene_frames(scene, &scene_from, &scene_to)) {
+        std::vector<u32> path;
+        // The steps from `at` that run in a frame and leave the script at `to`.
+        std::function<bool(u32, u32, int)> walk = [&](u32 at, u32 to, int depth) {
+            const auto r = row_of.find(at);
+            if (depth > 64 || r == row_of.end()) return false;
+            const size_t i = static_cast<size_t>(r->second);
+            const SpawnStep &st = steps[i];
+            const u32 next = i + 1 < steps.size() ? steps[i + 1].at : 0;
+            const auto on = [&](u32 n) { return n == to || walk(n, to, depth + 1); };
+            path.push_back(at);
+            bool ok = false;
+            switch (st.kind) {
+            case K::Spawn: ok = st.wait.value > 0 ? next == to : on(next); break;
+            case K::Wait: ok = next == to; break;
+            case K::Goto: ok = on(st.target); break;
+            case K::If: ok = on(st.target) || on(next); break;
+            case K::End: break;
+            }
+            if (!ok) path.pop_back();
+            return ok;
+        };
+        for (int f = scene_from + 1; f < scene_to; ++f) {
+            const FrameState *a = timeline_.state_at(f - 1), *b = timeline_.state_at(f);
+            if (!a || !b || a->script == b->script || !row_of.count(a->script)) continue;
+            path.clear();
+            if (walk(a->script, b->script, 0))
+                for (u32 at : path) ran_at.emplace(at, f);
         }
     }
 
@@ -4149,23 +4279,32 @@ void App::enemies_tab(const std::vector<SceneInfo> &scenes, const GameState &g, 
             scroll_to_step_ = true;
         }
     }
-    if (!ImGui::BeginTable("steps", 9, flags)) return;
+    if (!ImGui::BeginTable("steps", 10, flags)) {
+        if (edit) change_script(scene, *edit);
+        return;
+    }
     ImGui::TableSetupScrollFreeze(0, 1);
     ImGui::TableSetupColumn("#");
     ImGui::TableSetupColumn("##jumps", ImGuiTableColumnFlags_WidthFixed, gutter);
     ImGui::TableSetupColumn("Shown");
     ImGui::TableSetupColumn("At");
+    ImGui::TableSetupColumn("Time");
     ImGui::TableSetupColumn("Step", ImGuiTableColumnFlags_WidthStretch);
     ImGui::TableSetupColumn("Type", ImGuiTableColumnFlags_WidthFixed, 44 * scale_);
     ImGui::TableSetupColumn("Then wait", ImGuiTableColumnFlags_WidthFixed, 64 * scale_);
     ImGui::TableSetupColumn("X", ImGuiTableColumnFlags_WidthFixed, 52 * scale_);
     ImGui::TableSetupColumn("Y", ImGuiTableColumnFlags_WidthFixed, 52 * scale_);
     ImGui::TableNextRow(ImGuiTableRowFlags_Headers);
-    for (int c = 0; c < 9; ++c) {
+    for (int c = 0; c < 10; ++c) {
         ImGui::TableSetColumnIndex(c);
         ImGui::TableHeader(ImGui::TableGetColumnName(c));
         if (c == 2) ImGui::SetItemTooltip("Clear it to hide the enemy: the game waits as it would, and sends it in no more.");
-        if (c == 6)
+        if (c == 3) ImGui::SetItemTooltip("Where the step is in the program ROM: its place in the script, not a time.");
+        if (c == 4)
+            ImGui::SetItemTooltip("When it ran as the timeline played the scene (the first time), from the scene's start. "
+                                  "Click it to go there. -: it didn't run (its condition went the other way, or the "
+                                  "timeline stops before it).");
+        if (c == 7)
             ImGui::SetItemTooltip("Frames from this enemy to the next step: to make an enemy come sooner, lower the wait "
                                   "of the step before it.");
     }
@@ -4205,6 +4344,37 @@ void App::enemies_tab(const std::vector<SceneInfo> &scenes, const GameState &g, 
                 // Its sprites, in the sprite editor: what it is.
                 if (on && st.kind == K::Spawn) open_spawn_sprites(scene, st);
             }
+        }
+        // Dragged: the step, or the steps picked with it, to another place.
+        if (ImGui::BeginDragDropSource()) {
+            drag_steps_ = in_sel(st.at) && sel_rows.size() > 1 ? sel_rows : std::vector<u32>{st.at};
+            ImGui::SetDragDropPayload("TAD_STEPS", &scene, sizeof scene);
+            if (drag_steps_.size() > 1) ImGui::Text("%zu steps", drag_steps_.size());
+            else ImGui::Text("step %zu: %s", i + 1, st.text.c_str());
+            ImGui::EndDragDropSource();
+        }
+        // ... or a new one, from the step library: dropped on a step, before
+        // it, or after it in its lower half.
+        if (ImGui::BeginDragDropTarget()) {
+            const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+            const bool lower = ImGui::GetIO().MousePos.y > (a.y + b.y) / 2;
+            const size_t before = i + (lower ? 1 : 0);
+            const ImGuiDragDropFlags f = ImGuiDragDropFlags_AcceptBeforeDelivery | ImGuiDragDropFlags_AcceptNoDrawDefaultRect;
+            const ImGuiPayload *moved = ImGui::AcceptDragDropPayload("TAD_STEPS", f);
+            const ImGuiPayload *added = moved ? nullptr : ImGui::AcceptDragDropPayload("TAD_NEW_STEP", f);
+            if (moved || added) {
+                const float y = lower ? b.y : a.y;
+                const ImVec2 table_min = ImGui::GetWindowPos();
+                ImGui::GetForegroundDrawList()->AddLine(ImVec2(table_min.x, y), ImVec2(table_min.x + ImGui::GetWindowWidth(), y),
+                                                        IM_COL32(255, 210, 60, 255), 2.5f * scale_);
+            }
+            if (moved && moved->IsDelivery() && *static_cast<const int *>(moved->Data) == scene)
+                if (ScriptEdit e = laid_out(steps, drag_steps_, {}, before); !same_order(steps, e)) edit = std::move(e);
+            if (added && added->IsDelivery()) {
+                const NewStepPayload &n = *static_cast<const NewStepPayload *>(added->Data);
+                edit = laid_out(steps, {}, {ScriptItem{0, std::vector<u8>(n.bytes, n.bytes + n.size), 0}}, before);
+            }
+            ImGui::EndDragDropTarget();
         }
         // Right-click: what to do with it (with the others picked, if it's
         // one of them).
@@ -4265,6 +4435,20 @@ void App::enemies_tab(const std::vector<SceneInfo> &scenes, const GameState &g, 
         ImGui::Text("%05x", st.at);
         ImGui::TableNextColumn();
         ImGui::AlignTextToFramePadding();
+        if (const auto r = ran_at.find(st.at); r != ran_at.end()) {
+            const std::string when = frame_time(r->second - scene_from, hz);
+            if (ImGui::TextLink(when.c_str())) {
+                paused_ = true;
+                go_to(r->second + 1);
+                tl_show_now_ = true;
+            }
+            ImGui::SetItemTooltip("It ran at frame %d of the timeline, %s after the scene began (frame %d). Click: go there.",
+                                  r->second, when.c_str(), scene_from);
+        } else {
+            ImGui::TextDisabled("-");
+        }
+        ImGui::TableNextColumn();
+        ImGui::AlignTextToFramePadding();
         if (st.kind == K::Spawn) {
             ImGui::Text("enemy, its moves at %05x", st.moves);
             if (st.shared > 1) {
@@ -4284,7 +4468,20 @@ void App::enemies_tab(const std::vector<SceneInfo> &scenes, const GameState &g, 
             char hex[8];
             std::snprintf(hex, sizeof hex, "%05x", record);
             const size_t cut = record ? st.text.find(hex) : std::string::npos;
-            if (cut == std::string::npos) {
+            // Its number, to change, where the text says it.
+            const bool in_hex = st.text.find('&') != std::string::npos;
+            char num[8];
+            std::snprintf(num, sizeof num, in_hex ? "%02x" : "%d", st.value.value);
+            const size_t value_at = st.value ? st.text.find(num) : std::string::npos;
+            if (cut == std::string::npos && value_at != std::string::npos) {
+                ImGui::TextUnformatted(st.text.c_str(), st.text.c_str() + value_at);
+                ImGui::SameLine(0, 3 * scale_);
+                int v = 0;
+                if (rom_input("##value", st.value, 0, &v, in_hex, 40 * scale_)) set_rom(st.value, v, scene);
+                ImGui::SetItemTooltip("Its number: drag it, or click and type (written in place).");
+                ImGui::SameLine(0, 3 * scale_);
+                ImGui::TextUnformatted(st.text.c_str() + value_at + std::strlen(num));
+            } else if (cut == std::string::npos) {
                 ImGui::TextUnformatted(st.text.c_str());
                 if (st.object) ImGui::SetItemTooltip("The game keeps that object at %05x.", st.object);
             } else {
@@ -4309,6 +4506,20 @@ void App::enemies_tab(const std::vector<SceneInfo> &scenes, const GameState &g, 
                 if (go) {
                     scroll_at_ = flash_at_ = st.target;
                     flash_until_ = SDL_GetTicks() + 1200;
+                }
+                // ... or another.
+                if (st.jump) {
+                    ImGui::SameLine(0, 2 * scale_);
+                    if (ImGui::BeginCombo("##goes", nullptr, ImGuiComboFlags_NoPreview | ImGuiComboFlags_HeightLarge)) {
+                        for (size_t k = 0; k < steps.size(); ++k) {
+                            char label[160];
+                            std::snprintf(label, sizeof label, "%zu  %05x  %s", k + 1, steps[k].at, steps[k].text.c_str());
+                            if (ImGui::Selectable(label, steps[k].at == st.target))
+                                set_rom(st.jump, static_cast<int>(steps[k].at), scene);
+                        }
+                        ImGui::EndCombo();
+                    }
+                    ImGui::SetItemTooltip("Where it goes: pick another step (written in place).");
                 }
             }
             // What it tests, as the game has it now, to change (the scene
@@ -4398,6 +4609,141 @@ void App::enemies_tab(const std::vector<SceneInfo> &scenes, const GameState &g, 
     if (edit) change_script(scene, *edit);
 }
 
+// What the scenes' enemy scripts are made of, to drag into the Enemies
+// tab: every enemy of every scene (its type and moves: where it comes in
+// and how it goes), a wait, each kind of If, go to and stop.
+void App::library_window() {
+    if (focus_library_) {
+        ImGui::SetNextWindowFocus();
+        focus_library_ = false;
+    }
+    // Where the layout doesn't have it yet: with the Enemy window.
+    if (const ImGuiWindow *w = ImGui::FindWindowByName("Enemy"); w && w->DockId)
+        ImGui::SetNextWindowDockID(w->DockId, ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(380 * scale_, 480 * scale_), ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin("Step library", &show_library_)) {
+        ImGui::End();
+        return;
+    }
+    const std::vector<SceneInfo> &scenes = doc_.inspect().scenes();
+    const std::span<const u8> rom = doc_.region("maincpu");
+    ImGui::TextWrapped("What the scenes' enemy scripts are made of. Drag one into the Enemies tab (Scenes window) to "
+                       "put it there, or double-click it to put it after the step picked. A new If or go to goes on "
+                       "to the step after it: pick where it goes on its row.");
+    int id = 0;
+    const auto item = [&](const std::string &label, std::vector<u8> bytes, const char *tip) {
+        ImGui::PushID(id++);
+        ImGui::Selectable(label.c_str(), false, ImGuiSelectableFlags_AllowDoubleClick);
+        if (tip) ImGui::SetItemTooltip("%s", tip);
+        if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
+            library_insert_ = ScriptItem{0, bytes, 0};
+        if (ImGui::BeginDragDropSource()) {
+            NewStepPayload n;
+            n.size = static_cast<u8>(std::min<size_t>(bytes.size(), sizeof n.bytes));
+            std::copy(bytes.begin(), bytes.begin() + n.size, n.bytes);
+            ImGui::SetDragDropPayload("TAD_NEW_STEP", &n, sizeof n);
+            ImGui::TextUnformatted(label.c_str());
+            ImGui::EndDragDropSource();
+        }
+        ImGui::PopID();
+    };
+    const auto with_long = [](std::vector<u8> v, u32 l) {
+        for (int sh = 24; sh >= 0; sh -= 8) v.push_back(static_cast<u8>(l >> sh));
+        return v;
+    };
+
+    if (ImGui::CollapsingHeader("Waits and flow", ImGuiTreeNodeFlags_DefaultOpen)) {
+        ImGui::SetNextItemWidth(90 * scale_);
+        ImGui::DragInt("frames", &library_wait_, 0.5f, 1, 255);
+        ImGui::SameLine();
+        item("wait " + std::to_string(library_wait_) + " frames", {0xf1, static_cast<u8>(library_wait_)},
+             "The script waits this many frames before its next step.");
+        item("go to", with_long({0xf0, 0xff}, 0), "On to another step: pick which on its row.");
+        item("stop", {0x00, 0x00}, "The script ends: no more enemies come in.");
+    }
+    if (ImGui::CollapsingHeader("Conditions", ImGuiTreeNodeFlags_DefaultOpen)) {
+        // Their numbers as the game uses them first (else as below).
+        std::map<u8, u8> used;
+        for (const SceneInfo &sc : scenes)
+            for (const SpawnStep &st : sc.steps)
+                if (st.kind == SpawnStep::Kind::If && st.at < rom.size() && st.value) used.emplace(rom[st.at], static_cast<u8>(st.value.value));
+        const auto n_of = [&](u8 op, u8 fallback) { return used.count(op) ? used[op] : fallback; };
+        const struct {
+            u8 op, n;
+            const char *text, *tip;
+        } kinds[] = {
+            {0xf4, n_of(0xf4, 4), "if the rank is under %d, go to", "The rank grows as the game goes on (and with the difficulty)."},
+            {0xf5, 0, "unless two play, go to", "Two players: on to the next step; one: it goes."},
+            {0xf6, n_of(0xf6, 5), "if more than %d enemies are left, go to", "The enemies of the scene's gauge left to beat."},
+            {0xf7, n_of(0xf7, 0), "if the players have more than %d dynamite, go to", "Their dynamite, together."},
+            {0xf8, n_of(0xf8, 0), "at random (bit %d of the random byte), go to", "Half the time, as the game's random byte goes."},
+            {0xf9, n_of(0xf9, 0x40), "if the frame count & %02x, go to", "As the frames go: a bit of the frame count."},
+        };
+        for (const auto &k : kinds) {
+            char label[96];
+            std::snprintf(label, sizeof label, k.text, k.n);
+            item(label, with_long({k.op, k.n}, 0), k.tip);
+        }
+        // The objects of the scene the Enemies tab shows.
+        if (enemies_scene_ >= 0 && enemies_scene_ < static_cast<int>(scenes.size()))
+            for (const SceneObject &o : scenes[static_cast<size_t>(enemies_scene_)].objects) {
+                if (!o.slot) continue;
+                char label[96];
+                std::snprintf(label, sizeof label, "if object %05x broke, go to", o.record);
+                item(label, with_long(with_long({0xf2, 0}, o.slot + 1), 0), "An object of this scene: when it's shot to pieces.");
+                std::snprintf(label, sizeof label, "if object %05x's bit 1 is clear, go to", o.record);
+                item(label, with_long(with_long({0xf3, 0}, o.slot + 1), 0), "An object of this scene: until it's done.");
+            }
+    }
+    // The enemies: by type, then by their moves (where they come in, how
+    // they go); those of the scene the Enemies tab shows first.
+    struct Kind {
+        int wait = 0, x = 0, y = 0;
+        bool at = false;
+        std::string scenes;
+    };
+    std::map<int, std::map<u32, Kind>> types;
+    for (const SceneInfo &sc : scenes)
+        for (const SpawnStep &st : sc.steps) {
+            if (st.kind != SpawnStep::Kind::Spawn) continue;
+            Kind &k = types[st.type.value][st.moves];
+            if (k.scenes.empty()) {
+                k.wait = st.wait.value;
+                k.at = st.x && st.y;
+                k.x = st.x.value;
+                k.y = st.y.value + st.screen_dy;
+            }
+            if (k.scenes.find(sc.name) == std::string::npos) k.scenes += (k.scenes.empty() ? "" : " ") + sc.name;
+        }
+    const auto enemy = [&](int type, u32 moves, const Kind &k, bool where) {
+        char label[160];
+        const std::string in = where ? "  (" + k.scenes + ")" : "";
+        if (k.at) std::snprintf(label, sizeof label, "enemy %02x at %d,%d, then %d frames%s", type, k.x, k.y, k.wait, in.c_str());
+        else std::snprintf(label, sizeof label, "enemy %02x, moves %05x, then %d frames%s", type, moves, k.wait, in.c_str());
+        item(label, with_long({static_cast<u8>(type), static_cast<u8>(k.wait)}, moves),
+             "An enemy of this type with these moves (where it comes in, and how it goes), as in the scenes after it.");
+    };
+    if (enemies_scene_ >= 0 && enemies_scene_ < static_cast<int>(scenes.size())) {
+        const SceneInfo &sc = scenes[static_cast<size_t>(enemies_scene_)];
+        if (ImGui::CollapsingHeader(("Enemies of " + sc.name + "###scene enemies").c_str(), ImGuiTreeNodeFlags_DefaultOpen)) {
+            std::set<std::pair<int, u32>> seen;
+            for (const SpawnStep &st : sc.steps)
+                if (st.kind == SpawnStep::Kind::Spawn && seen.insert({st.type.value, st.moves}).second)
+                    enemy(st.type.value, st.moves, types[st.type.value][st.moves], false);
+        }
+    }
+    if (ImGui::CollapsingHeader("Enemies of every scene")) {
+        for (const auto &[type, kinds] : types) {
+            char head[48];
+            std::snprintf(head, sizeof head, "enemy %02x (%zu)", type, kinds.size());
+            if (!ImGui::TreeNode(head)) continue;
+            for (const auto &[moves, k] : kinds) enemy(type, moves, k, true);
+            ImGui::TreePop();
+        }
+    }
+    ImGui::End();
+}
+
 // Hides, shows or copies spawns (Inspect::edit_script()): the script goes
 // into the program ROM's free space, which is where the dump has the 0xff
 // bytes it ends with; the picks follow the steps there.
@@ -4416,7 +4762,10 @@ void App::change_script(int scene, const ScriptEdit &edit) {
             if (from == a) return to;
         return a;
     };
-    if (!out.copies.empty()) {
+    if (!out.added.empty()) {
+        step_sel_ = out.added;
+        hot_step_ = out.added.front();
+    } else if (!out.copies.empty()) {
         step_sel_ = out.copies;
         hot_step_ = out.copies.front();
     } else {

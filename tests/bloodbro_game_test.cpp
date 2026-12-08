@@ -622,6 +622,43 @@ int main() {
         std::string error;
         check(!bloodbro::edit_script(rom, 0, {}, static_cast<u32>(rom.size()), out, error) && !error.empty(),
               "no free space: nothing written, and why");
+
+        // A new order: the wait first, then a new enemy 21 (with the 15's
+        // moves), the rest as it was, a new If (more than 3 left: on to the
+        // step after it) before the last; the hidden spawn and the go to
+        // taken out.
+        if (st.size() == 8) {
+            const std::vector<SpawnStep> was = st;
+            const u32 m = was[4].moves;
+            ScriptEdit e;
+            e.order = {{was[3].at, {}, 0},
+                       {0, {0x21, 30, static_cast<u8>(m >> 24), static_cast<u8>(m >> 16), static_cast<u8>(m >> 8), static_cast<u8>(m)}, 0},
+                       {was[0].at, {}, 0},
+                       {was[2].at, {}, 0},
+                       {was[4].at, {}, 0},
+                       {0, {0xf6, 3, 0, 0, 0, 0}, 0},
+                       {was[6].at, {}, 0},
+                       {was[7].at, {}, 0}};
+            st = apply(e, out);
+            const u32 start = bloodbro::find_scenes(rom)[0].script;
+            check(st.size() == 8 && st[0].at == start && st[0].kind == K::Wait && st[0].wait.value == 60,
+                  "the scene begins with the step put first");
+            if (st.size() == 8) {
+                check(st[1].kind == K::Spawn && st[1].type.value == 0x21 && st[1].wait.value == 30 && st[1].moves == m &&
+                          st[2].type.value == 0x11 && st[4].type.value == 0x15,
+                      "the new enemy, then the steps in their new order");
+                check(st[3].kind == K::If && st[3].target == st[6].at && st[6].kind == K::If && st[6].target == st[2].at,
+                      "the steps go where those they went to went");
+                check(st[5].kind == K::If && st[5].value.value == 3 && st[5].target == st[6].at && st[7].kind == K::End,
+                      "the new If goes on to the step after it");
+                check(out.added == std::vector<u32>{st[1].at, st[5].at}, "where the new steps are");
+            }
+            // One step left, which runs on: a stop comes after it.
+            st = apply({{}, {}, {}, {{st.size() == 8 ? st[4].at : 0, {}, 0}}}, out);
+            check(st.size() == 2 && st[0].type.value == 0x15 && st[1].kind == K::End, "a stop after a last step that runs on");
+            check(!bloodbro::edit_script(rom, 0, {{}, {}, {}, {{0, {0x21, 30}, 0}}}, kFree, out, error) && !error.empty(),
+                  "a new step cut short isn't written");
+        }
     }
 
     {

@@ -159,6 +159,8 @@ struct SpawnStep {
     int shared = 1;      // spawns of the scene that start with these moves
     std::vector<int> alike;
     u32 target = 0;      // Goto, If: the step it goes to (`text` ends "go to")
+    RomValue jump;       // ... where the program ROM has it (a long)
+    RomValue value;      // If: the number it tests with (the rank, the enemies left...), if it has one
     u32 object = 0;      // If: the work RAM slot of the object it looks at
     std::vector<u32> reads;  // If: the work RAM bytes it tests (Inspect::ram_names() says what they are)
     // Spawn: the editor hid it (Inspect::edit_script()): the game waits as
@@ -205,11 +207,22 @@ struct SceneInfo {
     std::vector<SceneFall> falls;  // ... and what that makes fall
 };
 
+// A step of a scene's enemy script as an edit lays it out
+// (ScriptEdit::order): one of the script's (SpawnStep::at), or a new one.
+struct ScriptItem {
+    u32 at = 0;               // a step of the script; 0: a new one
+    std::vector<u8> bytes;    // a new step, as it is written (an If or a go to ends with where it goes, which...)
+    u32 target = 0;           // ... is this step of the script (its address); 0: the step after it
+};
+
 // A change to a scene's enemy script that doesn't fit where it is
 // (Inspect::edit_script()): the spawns (SpawnStep::at) to hide, to show
-// again, and to copy (the copy comes in with it, a little to the right).
+// again, and to copy (the copy comes in with it, a little to the right);
+// and the steps in a new order, with new ones among them and those left
+// out taken away (none: as they are, in address order).
 struct ScriptEdit {
     std::vector<u32> hide, show, copy;
+    std::vector<ScriptItem> order = {};
 };
 
 // What Inspect::edit_script() writes to the program ROM (the region
@@ -222,6 +235,7 @@ struct ScriptWrites {
     std::vector<Write> writes;
     std::vector<std::pair<u32, u32>> moved;  // a step's address before, after
     std::vector<u32> copies;                 // the copies' steps
+    std::vector<u32> added;                  // the new steps (ScriptEdit::order), in its order
 };
 
 // Something on screen that can hit or be hit, as the game has it in work RAM
