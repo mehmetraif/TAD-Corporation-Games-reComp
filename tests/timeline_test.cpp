@@ -119,6 +119,12 @@ int main(int argc, char **argv) {
             same = again[i].slot == lives[i].slot && again[i].type == lives[i].type && again[i].first == lives[i].first &&
                    again[i].last == lives[i].last && again[i].step == lives[i].step;
         expect(same, "the enemies' lives, the same after going back and forth");
+        if (st.kills) {
+            bool shot = false;
+            for (const editor::EnemyLife &l : again)
+                shot = shot || (l.hits.size() == 1 && l.died > l.hits[0]);
+            expect(shot, "an enemy hit, then shot down (SlotTable::hits, kills)");
+        }
         expect(t.ran_to() == frames, "the frames run");
         std::printf("  %zu enemy lives\n", lives.size());
     }

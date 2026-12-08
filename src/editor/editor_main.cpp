@@ -602,6 +602,10 @@ private:
     float tl_zoom_ = 3.0f;    // pixels a frame (before the display's scale)
     bool tl_p2_ = false;      // player 2's lanes, also when empty
     bool tl_enemies_open_ = true;  // a row for each enemy under the enemies row
+    // The enemies' rows hidden: by the step that sent them in (0xff000000 |
+    // type for those of no step known).
+    std::set<u32> tl_hidden_;
+    u32 tl_menu_key_ = 0;  // the row the right-click menu is about
     int tl_new_length_ = 8;   // frames a new press holds
     int tl_drag_ = 0;         // a press dragged: 1 moved, 2 made longer or shorter
     Press tl_press_;
@@ -3363,6 +3367,22 @@ void App::timeline_window() {
     const std::vector<EnemyLife> lives = enemy_tables.empty() ? std::vector<EnemyLife>{} : t.enemy_lives();
     const int ran = t.ran_to();
     auto life_end = [&](const EnemyLife &l) { return l.last >= 0 ? l.last : ran; };
+    auto lane_key = [](const EnemyLife &l) { return l.step ? l.step : 0xff000000u | static_cast<u32>(l.type); };
+    // What each enemy fired and left, where the trace of a scene saw it
+    // (SlotLife::parent): by its slot and the frame it came in, the frames
+    // and the tables.
+    std::map<std::pair<int, int>, std::vector<std::pair<int, int>>> left_of;
+    if (!traced_.tracing)
+        for (const SlotLife &c : traced_.lives)
+            if (c.parent >= 0 && c.parent < static_cast<int>(traced_.lives.size())) {
+                const SlotLife &p = traced_.lives[static_cast<size_t>(c.parent)];
+                if (p.table == 0 && c.table != 0) left_of[{p.slot, p.first}].push_back({c.first, c.table});
+            }
+    auto left_by_life = [&](const EnemyLife &l) -> const std::vector<std::pair<int, int>> * {
+        for (int d = -1; d <= 1; ++d)
+            if (const auto it = left_of.find({l.slot, l.first + d}); it != left_of.end()) return &it->second;
+        return nullptr;
+    };
 
     const float s = scale_;
     const float label_w = 64 * s, ruler_h = 18 * s, phase_h = 16 * s, thumb_h = Timeline::kThumbH * s,
@@ -3379,7 +3399,7 @@ void App::timeline_window() {
         const int v0 = static_cast<int>(std::floor(sx / px)),
                   v1 = static_cast<int>((sx + ImGui::GetContentRegionAvail().x - label_w) / px) + 1;
         for (const EnemyLife &l : lives)
-            if (life_end(l) > v0 && l.first <= v1) rows_of.push_back(&l);
+            if (life_end(l) > v0 && l.first <= v1 && !tl_hidden_.count(lane_key(l))) rows_of.push_back(&l);
     }
     const size_t enemy_rows = enemy_tables.empty() ? 0 : 1 + rows_of.size();
     const float content_h = y_off_lanes + (lanes.size() + enemy_rows) * lane_h + 4 * s;
@@ -3602,7 +3622,29 @@ void App::timeline_window() {
             if (e < first || l.first > last) continue;
             const float x0 = fx(l.first), x1 = std::max(fx(e), x0 + 2 * s);
             const ImVec2 p0(x0, y + 2 * s), p1(x1, y + lane_h - 2 * s);
-            dl->AddRectFilled(p0, p1, type_colour(l.type, l.last >= 0 ? 230 : 140), 2 * s);
+            // Its progress: whole till it was shot down, dim after (as it
+            // dies), a tick for each hit, a cross where it was shot down.
+            const float xd = l.died >= 0 ? std::clamp(fx(l.died), x0, x1) : x1;
+            dl->AddRectFilled(p0, ImVec2(xd, p1.y), type_colour(l.type, l.last >= 0 ? 230 : 140), 2 * s);
+            if (xd < x1) dl->AddRectFilled(ImVec2(xd, p0.y), p1, type_colour(l.type, 70), 2 * s);
+            for (const int h : l.hits)
+                if (const float hx = fx(h); hx >= x0 && hx <= x1)
+                    dl->AddLine(ImVec2(hx, p0.y), ImVec2(hx, p1.y), IM_COL32(255, 255, 255, 220), 1.5f * s);
+            if (l.died >= 0) {
+                const float c = (p1.y - p0.y) * 0.5f, cy = (p0.y + p1.y) * 0.5f;
+                dl->AddLine(ImVec2(xd - c, cy - c), ImVec2(xd + c, cy + c), IM_COL32(255, 60, 50, 255), 2 * s);
+                dl->AddLine(ImVec2(xd - c, cy + c), ImVec2(xd + c, cy - c), IM_COL32(255, 60, 50, 255), 2 * s);
+            }
+            // What it fired (a triangle) and left (a square), as the trace saw.
+            if (const auto *left = left_by_life(l))
+                for (const auto &[cf, table] : *left) {
+                    const float cx = fx(cf), r = 2.5f * s;
+                    if (table == 1)
+                        dl->AddTriangleFilled(ImVec2(cx - r, p1.y - 2 * r), ImVec2(cx + r, p1.y - 2 * r), ImVec2(cx, p1.y),
+                                              IM_COL32(255, 230, 80, 255));
+                    else
+                        dl->AddRectFilled(ImVec2(cx - r, p1.y - 2 * r), ImVec2(cx + r, p1.y), IM_COL32(120, 230, 255, 255));
+                }
             if (l.step && l.step == hot_step_) dl->AddRect(p0, p1, IM_COL32(255, 255, 255, 255), 2 * s, 0, 2 * s);
             char name[8];
             std::snprintf(name, sizeof name, "%02x", l.type);
@@ -3652,9 +3694,38 @@ void App::timeline_window() {
     const int mf = frame_at(m.x);
     const bool on_enemies = enemy_rows && m.y >= y_enemies && m.y < y_enemies + lane_h;
     if (hovered && on_enemies && m.x < left) {
-        ImGui::SetTooltip("%zu enemies came in, as far as the game ran\nclick: %s", lives.size(),
-                          tl_enemies_open_ ? "close" : "a row for each");
+        ImGui::SetTooltip("%zu enemies came in, as far as the game ran\nclick: %s%s", lives.size(),
+                          tl_enemies_open_ ? "close" : "a row for each",
+                          tl_hidden_.empty() ? "" : "\nright-click: show the rows hidden");
         if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) tl_enemies_open_ = !tl_enemies_open_;
+    }
+    // Right-click an enemy's row: hide it (and the others its step sent),
+    // or all but it; on the enemies row, show them all again.
+    if (hovered && enemy_rows && m.y >= y_enemies && ImGui::IsMouseClicked(ImGuiMouseButton_Right) && !tl_drag_) {
+        const size_t r = static_cast<size_t>((m.y - y_enemies) / lane_h);
+        if (r == 0 && !tl_hidden_.empty()) {
+            tl_menu_key_ = 0;
+            ImGui::OpenPopup("enemy rows");
+        } else if (r >= 1 && r - 1 < rows_of.size()) {
+            tl_menu_key_ = lane_key(*rows_of[r - 1]);
+            ImGui::OpenPopup("enemy rows");
+        }
+    }
+    if (ImGui::BeginPopup("enemy rows")) {
+        if (tl_menu_key_) {
+            const bool by_step = !(tl_menu_key_ & 0xff000000u);
+            char what[64];
+            if (by_step) std::snprintf(what, sizeof what, "Hide the rows of step %05x", tl_menu_key_);
+            else std::snprintf(what, sizeof what, "Hide the rows of type %02x (no step)", tl_menu_key_ & 0xff);
+            if (ImGui::MenuItem(what)) tl_hidden_.insert(tl_menu_key_);
+            if (ImGui::MenuItem("Hide all the others"))
+                for (const EnemyLife &l : lives)
+                    if (lane_key(l) != tl_menu_key_) tl_hidden_.insert(lane_key(l));
+        }
+        char all[48];
+        std::snprintf(all, sizeof all, "Show all (%zu hidden)", tl_hidden_.size());
+        if (ImGui::MenuItem(all, nullptr, false, !tl_hidden_.empty())) tl_hidden_.clear();
+        ImGui::EndPopup();
     }
     if (hovered && m.x >= left && mf >= 0) {
         if (m.y < y_lanes) {
@@ -3719,8 +3790,29 @@ void App::timeline_window() {
                 const int e = life_end(l);
                 char from[48] = "";
                 if (l.step) std::snprintf(from, sizeof from, "\nsent in by step %05x", l.step);
-                ImGui::SetTooltip("enemy %02x in slot %d: frames %d to %d (%s)%s%s\nclick: go to where it came in", l.type, l.slot,
-                                  l.first, e - 1, frame_time(e - l.first, hz).c_str(), l.last < 0 ? ", still in" : "", from);
+                std::string how;
+                char b[96];
+                if (!l.hits.empty()) {
+                    how += "\nhit at frame";
+                    for (size_t k = 0; k < l.hits.size(); ++k) how += (k ? ", " : l.hits.size() > 1 ? "s " : " ") + std::to_string(l.hits[k]);
+                }
+                if (l.died >= 0) {
+                    std::snprintf(b, sizeof b, "\nshot down at frame %d, %s in", l.died, frame_time(l.died - l.first, hz).c_str());
+                    how += b;
+                } else if (l.last >= 0) {
+                    how += "\nleft, not shot down";
+                }
+                if (const auto *left = left_by_life(l)) {
+                    int fired = 0;
+                    for (const auto &[cf, table] : *left) fired += table == 1;
+                    std::snprintf(b, sizeof b, "\nthe trace saw it fire %d and leave %d", fired,
+                                  static_cast<int>(left->size()) - fired);
+                    how += b;
+                }
+                ImGui::SetTooltip("enemy %02x in slot %d: frames %d to %d (%s)%s%s%s\nclick: go to where it came in; "
+                                  "right-click: hide",
+                                  l.type, l.slot, l.first, e - 1, frame_time(e - l.first, hz).c_str(),
+                                  l.last < 0 ? ", still in" : "", from, how.c_str());
                 if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
                     go(l.first + 1);
                     if (l.step) {

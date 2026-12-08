@@ -66,6 +66,8 @@ struct EnemyLife {
     int first = 0;  // the frame it came in
     int last = -1;  // the frame it went; -1: still in, as far as the frames ran
     u32 step = 0;   // the step of the scene's enemy script that sent it in (0: none known)
+    int died = -1;  // the frame it was shot down (SlotTable::kills; -1: it wasn't)
+    std::vector<int> hits;  // the frames it was hit in (SlotTable::hits went down), before that
 };
 
 // What the board said of a frame when it ran.
@@ -279,6 +281,9 @@ private:
     int ran_to_ = 0;
     // Frame -> the enemy slots whose type changed in it: slot, the new type.
     std::map<int, std::vector<std::pair<u8, u8>>> slot_changes_;
+    // Frame -> the enemy slots hit in it (kHit) or shot down (kKilled).
+    enum : u8 { kHit = 1, kKilled = 2 };
+    std::map<int, std::vector<std::pair<u8, u8>>> slot_events_;
     int old_from_ = std::numeric_limits<int>::max();
 };
 

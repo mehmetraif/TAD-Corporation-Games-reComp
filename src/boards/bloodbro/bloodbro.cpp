@@ -480,20 +480,39 @@ std::vector<SpriteInfo> Board::sprites() const {
 }
 
 std::vector<SlotTable> Board::slot_tables() const {
+    const auto table = [](const char *name, u32 base, int count) {
+        SlotTable t;
+        t.name = name;
+        t.base = base;
+        t.stride = ram::kSlotSize;
+        t.count = count;
+        return t;
+    };
     // +30: the move, the first read from its moves.
     // An enemy's type is 01-4f (the loop at 184ee).
-    SlotTable enemies{"Enemies", ram::kEnemySlots, ram::kSlotSize, ram::kEnemyCount, 0x30, 0x50};
+    SlotTable enemies = table("Enemies", ram::kEnemySlots, ram::kEnemyCount);
+    enemies.origin = 0x30;
+    enemies.types = 0x50;
+    // Shot down (1a786-1a88c): the kill count 85c22 goes up (0 to 2, round)
+    // and the move becomes 16 (from 12-16), 1b (a shot) or 1c (dynamite);
+    // then 14f5e gives its points. A hit (1a758) takes the shot's +4c off
+    // its +4c and sets +05, the flashes left, to 3.
+    enemies.kills = 0x85c22;
+    enemies.move = 0x30;
+    enemies.dying = {0x16, 0x1b, 0x1c};
+    enemies.hits = 0x4c;
+    enemies.flash = 0x05;
     // What enemies fire and throw, and what's left as they go (a blast):
     // types 04-40, run by the handler table at 18814 (a long each).
-    SlotTable fired{"Fired and thrown", 0x800a0, ram::kSlotSize, 20};
+    SlotTable fired = table("Fired and thrown", 0x800a0, 20);
     fired.types = 0x44;
     fired.type_step = 4;
     // What drops and falls (run at 15022, whatever its type).
-    SlotTable falling{"Falling", 0x815a0, ram::kSlotSize, 8};
+    SlotTable falling = table("Falling", 0x815a0, 8);
     // What a scene's setup puts on screen to be shot to pieces (broken:
     // +1 bit 2; the type stays): 92 slots up to 84540, the first 40 drawn
     // as sprites (the loop at d86), those after them tile objects.
-    SlotTable objects{"Scene objects", 0x822c0, ram::kSlotSize, 92};
+    SlotTable objects = table("Scene objects", 0x822c0, 92);
     return {enemies, fired, falling, objects};
 }
 

@@ -203,7 +203,9 @@ score of the player at 085c1c; then by its type (01514e): 1 and 2 a gun (+54 of
 the player's slot; +5e, its time, gets 0x18 more, 0x14 for item 2 while
 085c26 bit 4 is set, and counts down every 32 frames at 015e66; the gun picks
 the shot sound at 017184), 3 a dynamite (+4d, up to 99), 4 a life (+4c); 5
-and 6 nothing more. An enemy shot down gives its +40 the same way.
+and 6 nothing more. An enemy shot down gives its +40 the same way: a shot that
+hits it (01a74a) takes the shot's +4c off the enemy's +4c and sets its +05
+(flashes left) to 3, or, with 1 or fewer hits left, shoots it down (01a786).
 
 ## Enemies
 
@@ -490,6 +492,7 @@ button skips it.
 | 085b04, 085b44 | the top line's text; the high score table |
 | 085be4, 085bf6 | player 1's and player 2's score (BCD) and name entry, 0x12 bytes each |
 | 085c18, 085c1c | the points being given (a long of BCD digits) and the player they go to: 014f5e adds them to its score |
+| 085c22 | kills, 0 to 2 round: an enemy shot down adds 1 (01a7c4, 01a874) as its move becomes 16 (from 12-16), 1b (a shot) or 1c (dynamite) |
 | 085c20, 085c21 | the enemy gauge: full, left |
 | 085c24 | the first scene: a new game begins at the one after it (0xff: 1-1) |
 | 085c26 | scene flags: 6 the gauge is empty, 4 and 7 the boss's gauge |

@@ -112,6 +112,21 @@ std::vector<EnemyLife> Timeline::enemy_lives() const {
             open[slot] = out.size();
             out.push_back(l);
         }
+    // Hits and kills, to the life in their slot then.
+    std::map<int, std::vector<size_t>> by_slot;
+    for (size_t i = 0; i < out.size(); ++i) by_slot[out[i].slot].push_back(i);
+    for (const auto &[f, events] : slot_events_)
+        for (const auto &[slot, kind] : events) {
+            const auto it = by_slot.find(slot);
+            if (it == by_slot.end()) continue;
+            for (const size_t i : it->second) {
+                EnemyLife &l = out[i];
+                if (f < l.first || (l.last >= 0 && f >= l.last)) continue;
+                if (kind == kKilled && l.died < 0) l.died = f;
+                else if (kind == kHit && l.died < 0) l.hits.push_back(f);
+                break;
+            }
+        }
     return out;
 }
 
@@ -127,11 +142,21 @@ u32 Timeline::spawn_step(u32 slot, int f) const {
 void Timeline::run(const Inputs &in) {
     Inspect *board = game_.inspect();
     if (board) board->before_frame();
-    // The enemy slots' types before the frame, to see which change in it.
-    std::array<u8, 256> types{};
+    // The enemy slots' types before the frame, to see which change in it;
+    // their moves and hits left, and the kill count, to see which are hit
+    // or shot down.
+    std::array<u8, 256> types{}, moves{}, hits{}, flashes{};
+    int kills = -1;
+    const auto slot_at = [&](int i) { return enemies_.base + enemies_.stride * static_cast<u32>(i); };
     if (board && enemies_.count) {
         const RamView ram = board->work_ram();
-        for (int i = 0; i < enemies_.count; ++i) types[static_cast<size_t>(i)] = ram.byte(enemies_.base + enemies_.stride * static_cast<u32>(i));
+        for (int i = 0; i < enemies_.count; ++i) {
+            types[static_cast<size_t>(i)] = ram.byte(slot_at(i));
+            if (enemies_.move >= 0) moves[static_cast<size_t>(i)] = ram.byte(slot_at(i) + static_cast<u32>(enemies_.move));
+            if (enemies_.hits >= 0) hits[static_cast<size_t>(i)] = ram.byte(slot_at(i) + static_cast<u32>(enemies_.hits));
+            if (enemies_.flash >= 0) flashes[static_cast<size_t>(i)] = ram.byte(slot_at(i) + static_cast<u32>(enemies_.flash));
+        }
+        if (enemies_.kills) kills = ram.byte(enemies_.kills);
     }
     game_.run_frame(in);
     if (board) {
@@ -147,6 +172,25 @@ void Timeline::run(const Inputs &in) {
                 changed.emplace_back(static_cast<u8>(i), now);
         if (changed.empty()) slot_changes_.erase(current_);
         else slot_changes_[current_] = std::move(changed);
+        std::vector<std::pair<u8, u8>> events;
+        const bool killed = kills >= 0 && ram.byte(enemies_.kills) != kills;
+        for (int i = 0; i < enemies_.count; ++i) {
+            const size_t k = static_cast<size_t>(i);
+            const u8 type = ram.byte(slot_at(i));
+            if (!type || type >= enemies_.types) continue;
+            if (killed && enemies_.move >= 0) {
+                const u8 move = ram.byte(slot_at(i) + static_cast<u32>(enemies_.move));
+                if (move != moves[k] && std::find(enemies_.dying.begin(), enemies_.dying.end(), move) != enemies_.dying.end()) {
+                    events.emplace_back(static_cast<u8>(i), kKilled);
+                    continue;
+                }
+            }
+            if (type == types[k] && enemies_.hits >= 0 && ram.byte(slot_at(i) + static_cast<u32>(enemies_.hits)) < hits[k] &&
+                (enemies_.flash < 0 || ram.byte(slot_at(i) + static_cast<u32>(enemies_.flash)) > flashes[k]))
+                events.emplace_back(static_cast<u8>(i), kHit);
+        }
+        if (events.empty()) slot_events_.erase(current_);
+        else slot_events_[current_] = std::move(events);
     }
     // The players can't be hit: their shields' bits kept set, and their
     // time kept up, while they're about (as frontend::Agent does).
@@ -303,6 +347,7 @@ void Timeline::invalidate_from(int f) {
     if (frame_states_.size() > static_cast<size_t>(std::max(f, 0))) frame_states_.resize(static_cast<size_t>(std::max(f, 0)));
     births_.erase(births_.lower_bound(std::max(f, 0)), births_.end());
     slot_changes_.erase(slot_changes_.lower_bound(std::max(f, 0)), slot_changes_.end());
+    slot_events_.erase(slot_events_.lower_bound(std::max(f, 0)), slot_events_.end());
     ran_to_ = std::min(ran_to_, std::max(f, 0));
     section_pictures_.erase(section_pictures_.lower_bound(std::max(f - kSectionPicture, 0)), section_pictures_.end());
     if (current_ > f) stale_ = true;

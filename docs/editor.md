@@ -147,8 +147,16 @@ show them (hover over the frame number to see how many there are).
   bar for its frames, how long it was in and the step of the scene's
   enemy script that sent it; click it to go to where it came in and pick
   that step in the Enemies tab. A bar still open at its right end (paler)
-  is an enemy still in as far as the game has run. Only the frames run
-  since the last edit are known: run on to see the rest.
+  is an enemy still in as far as the game has run. A bar shows how it
+  went: a white tick where it was hit, a red cross where it was shot down
+  (the kill count at 085c22 went up as it took a dying move, 16, 1b or
+  1c) and paler after it, as it dies; one with no cross left. Where the
+  trace of a scene (the Enemy window's) saw it fire, a yellow triangle
+  marks each shot and a blue square each thing it left. Right-click a row
+  to hide it, with the others its step sent in (or, sent by no step, the
+  others of its type), or all the others; right-click the enemies row to
+  show them all again. Only the frames run since the last edit are
+  known: run on to see the rest.
 - **Record from here** throws away the inputs after now: play on and
   you're recording. It asks first: the timeline's edits have no undo yet.
 - **Save** and **Load** write and read the inputs as a `.tadtimeline` text

@@ -58,6 +58,18 @@ std::vector<u8> main_program() {
         0x13fc, 0x0011, 0x0008, 0x18a0,          // move.b #$11,($818a0).l: enemy slot 0, type 11
         0x13fc, 0x0001, 0x0008, 0x18d1,          // move.b #1,($818d1).l: its +31
         0x13fc, 0x0004, 0x0008, 0x00a0,          // move.b #4,($800a0).l: fired slot 0, type 04
+        // ... and is hit, then shot down (for timeline_test): 3 hits
+        // left; in frame 12 one fewer, and it flashes; in frame 14 the kill
+        // count goes up as it takes a dying move.
+        0x13fc, 0x0003, 0x0008, 0x18ec,          // move.b #3,($818ec).l: its +4c
+        0x0c79, 0x000c, 0x0008, 0x0000,          // cmpi.w #12,($80000).l
+        0x65f6,                                  // bcs.s *-8
+        0x13fc, 0x0002, 0x0008, 0x18ec,          // move.b #2,($818ec).l
+        0x13fc, 0x0003, 0x0008, 0x18a5,          // move.b #3,($818a5).l: its +05
+        0x0c79, 0x000e, 0x0008, 0x0000,          // cmpi.w #14,($80000).l
+        0x65f6,                                  // bcs.s *-8
+        0x13fc, 0x001b, 0x0008, 0x18d0,          // move.b #$1b,($818d0).l: its +30
+        0x5239, 0x0008, 0x5c22,                  // addq.b #1,($85c22).l
         0x60fe,                                  // bra.s *
     });
     put16(rom, 0x600, {

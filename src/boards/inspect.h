@@ -300,6 +300,15 @@ struct SlotTable {
     int types = 256;
     // Its types are multiples of this (a type indexes a table of longs, say).
     int type_step = 1;
+    // How the game shows a thing of it shot down, for the timeline to see
+    // frame by frame: a byte of work RAM that changes in the frame it is
+    // (0: none known), and the slot's move byte taking one of `dying`.
+    u32 kills = 0;
+    int move = -1;
+    std::vector<u8> dying;
+    // The slot's byte of hits left (-1: none): a hit takes from it, and
+    // puts the byte `flash` up (to count down as it flashes; -1: none).
+    int hits = -1, flash = -1;
 };
 
 // A slot table for the editor's database of the game's things: what its
