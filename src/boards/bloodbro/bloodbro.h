@@ -151,9 +151,9 @@ public:
     bool edit_high_scores(const std::vector<HighScore> &entries, ScriptWrites &out, std::string &error) const override {
         return bloodbro::edit_high_scores(rom(), entries, out, error);
     }
-    std::optional<bool> six_players() const override { return bloodbro::six_players(rom()); }
-    bool set_six_players(bool on, u32 free_from, ScriptWrites &out, std::string &error) const override {
-        return bloodbro::set_six_players(rom(), on, free_from, out, error);
+    std::optional<int> players() const override { return bloodbro::players(rom()); }
+    bool set_players(int count, u32 free_from, ScriptWrites &out, std::string &error) const override {
+        return bloodbro::set_players(rom(), count, free_from, out, error);
     }
     std::vector<DebugTool> debug_tools() const override { return bloodbro::debug_tools(rom()); }
     bool set_debug_tools(const std::vector<bool> &on, u32 free_from, ScriptWrites &out, std::string &error) const override {

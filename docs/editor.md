@@ -998,13 +998,15 @@ while it's on, and the menu bar shows *(native)*. Turning it on or off is an
 edit and undoes like one; it goes off only while the room past the PCB's
 is empty (0xff) again.
 
-### Six players
+### Four or six players
 
-*File, Six players* (in native mode) makes Blood Bros. a game for six:
-players 1, 3 and 5 on player 1's side (cowboys), 2, 4 and 6 on player
-2's (Indians), each joining with its own Start. The HUD is all on top: a
-block of 1UP's size for each, 1UP, 2UP and 3P on the top line and 4P, 5P
-and 6P on the one under it (no hi score). A player in a continue shows
+*File, Players* (in native mode) makes Blood Bros. a game for 2 (its
+own), 4 or 6: players 1, 3 and 5 on player 1's side (cowboys), 2, 4 and
+6 on player 2's (Indians), each joining with its own Start while there's
+a credit (one count of credits for all, coins from any slot). The HUD is
+all on top: a block of 1UP's size for each, with six 1UP, 2UP and 3P on
+the top line and 4P, 5P and 6P on the one under it, with four 1UP and
+2UP where they were and 3P and 4P under them (no hi score). A player in a continue shows
 CONT and its count, one who isn't in START (or COIN) and the credits, by
 turns. Players 3 to 6 have their lives after this one and their dynamite
 on the next line, each after its number (a ball and a stick, as on the

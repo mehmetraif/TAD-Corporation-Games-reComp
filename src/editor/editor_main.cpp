@@ -2113,25 +2113,32 @@ void App::menu_bar() {
                 ImGui::SetTooltip("%s", tip.c_str());
             }
         }
-        // Three pairs of players, in native mode's room.
-        if (const std::optional<bool> six = doc_.inspect().six_players()) {
-            bool on = *six;
-            if (ImGui::MenuItem("Six players", nullptr, &on, native || *six)) {
-                ScriptWrites out;
-                std::string error;
-                if (!doc_.inspect().set_six_players(on, free_from(), out, error)) {
-                    message(error);
-                } else {
-                    doc_.begin_edit();
-                    for (const ScriptWrites::Write &w : out.writes) doc_.write_bytes("maincpu", w.address, w.bytes);
-                    doc_.end_edit();
-                    if (doc_.take_bytes_changed()) rom_changed(0);
-                    message(on ? "Six players: 1, 3 and 5 on player 1's side, 2, 4 and 6 on player 2's"
-                               : "Six players out: the program's two again");
+        // Two or three pairs of players, in native mode's room.
+        if (const std::optional<int> players = doc_.inspect().players()) {
+            if (ImGui::BeginMenu("Players", native || *players > 2)) {
+                for (const int count : {2, 4, 6}) {
+                    const std::string label = count == 2 ? "2 (the game's own)" : std::to_string(count);
+                    if (ImGui::MenuItem(label.c_str(), nullptr, *players == count, count == 2 || native) &&
+                        count != *players) {
+                        ScriptWrites out;
+                        std::string error;
+                        if (!doc_.inspect().set_players(count, free_from(), out, error)) {
+                            message(error);
+                        } else {
+                            doc_.begin_edit();
+                            for (const ScriptWrites::Write &w : out.writes) doc_.write_bytes("maincpu", w.address, w.bytes);
+                            doc_.end_edit();
+                            if (doc_.take_bytes_changed()) rom_changed(0);
+                            message(count == 6   ? "Six players: 1, 3 and 5 on player 1's side, 2, 4 and 6 on player 2's"
+                                    : count == 4 ? "Four players: 1 and 3 on player 1's side, 2 and 4 on player 2's"
+                                                 : "Two players: the program's own again");
+                        }
+                    }
                 }
+                ImGui::EndMenu();
             }
-            ImGui::SetItemTooltip("Players 1, 3 and 5 on player 1's side, 2, 4 and 6 on player 2's, each with a\n"
-                                  "score on the HUD (all on top, two lines of three). Needs native mode.");
+            ImGui::SetItemTooltip("Four or six: players 1, 3 and 5 on player 1's side, 2, 4 and 6 on player 2's,\n"
+                                  "each with a score on the HUD, all on top. Needs native mode.");
         }
         ImGui::Separator();
         if (ImGui::MenuItem("Mod name and version...")) {

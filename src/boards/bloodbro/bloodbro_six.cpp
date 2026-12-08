@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Native mode's six players: three pairs, each the program's own two
-// players, a cowboy and an Indian (players 1, 3 and 5 are player 1 to the
-// program, 2, 4 and 6 player 2). The board keeps a pair's RAM in a bank of
+// Native mode's four or six players: two or three pairs, each the
+// program's own two players, a cowboy and an Indian (players 1, 3 and 5
+// are player 1 to the program, 2, 4 and 6 player 2). The board keeps a pair's RAM in a bank of
 // its own (Board::kPairPort); the code here, put in the program's native
 // room, runs the program's routines for players once for each pair, and has
 // its tests of who hit what look at all of them. Every place is found in the
@@ -27,7 +27,8 @@ constexpr u32 kPlayer1 = 0x80820, kPlayer2 = 0x80ee0, kPlayersEnd = 0x815a0;
 constexpr u32 kHitBy = 0x85c1c;  // the player the points go to (14f5e)
 constexpr u32 kHudTop = 0x8d880;  // the text layer's top line (1UP, TOP, 2UP)
 
-// The block: kSixMagic, the patches' count (a word) and the block's size
+// The block: kSixMagic, the players' count and the patches' (a byte each;
+// a count of 0 is six, from before there were four) and the block's size
 // (a long), then each patch (where, how long, then the bytes it had), then
 // the code.
 constexpr std::array<u8, 6> kSixMagic = {'T', 'A', 'D', 'S', 'I', 'X'};
@@ -141,6 +142,7 @@ struct Patch {
 
 struct Block {
     u32 block = 0, end = 0;
+    int players = 6;
     std::vector<Patch> patches;
 };
 
@@ -150,7 +152,8 @@ std::optional<Block> six_block(std::span<const u8> p) {
     Block b;
     b.block = static_cast<u32>(m - p.begin());
     if (b.block & 1 || b.block + kSixHead > p.size()) return std::nullopt;
-    const u16 n = word_at(p, b.block + 6);
+    const u16 n = p[b.block + 7];
+    if (p[b.block + 6]) b.players = p[b.block + 6];
     b.end = b.block + long_at(p, b.block + 8);
     if (b.end > p.size() || b.block + kSixHead + kSixPatch * n > b.end) return std::nullopt;
     for (u16 i = 0; i < n; ++i) {
@@ -323,7 +326,7 @@ std::optional<Places> find_places(std::span<const u8> p, std::string &error) {
 }
 
 // Builds the hooks at `origin`, and the patches that go to them.
-std::vector<u8> build(std::span<const u8> p, const Places &s, u32 origin, std::vector<Patch> &patches) {
+std::vector<u8> build(std::span<const u8> p, const Places &s, int pairs, u32 origin, std::vector<Patch> &patches) {
     Asm a(origin);
     patches.clear();
     const auto patch = [&](u32 at, std::vector<u8> now) {
@@ -367,7 +370,7 @@ std::vector<u8> build(std::span<const u8> p, const Places &s, u32 origin, std::v
         a.if_others(alone);
         a.push_pair();
         a.push_all();
-        for (int k = 0; k < 3; ++k) {
+        for (int k = 0; k < pairs; ++k) {
             const int next = a.label();
             if (k) {
                 a.if_live(k, next);
@@ -387,7 +390,7 @@ std::vector<u8> build(std::span<const u8> p, const Places &s, u32 origin, std::v
         if (until_hit) a.flags(0);
         a.rts();
         if (until_hit) {
-            for (int k = 0; k < 3; ++k) {
+            for (int k = 0; k < pairs; ++k) {
                 a.bind(hit[static_cast<size_t>(k)]);
                 if (k) {
                     a.to_window(k, kHitBy);
@@ -441,7 +444,7 @@ std::vector<u8> build(std::span<const u8> p, const Places &s, u32 origin, std::v
         a.w(0x0839), a.w(6), a.l(0x85c26), a.branch(0x6600, out);  // btst #6, $85c26: not while the gauge empties
         a.jsr(copy);
         a.push_pair();
-        for (int k = 1; k < 3; ++k) {
+        for (int k = 1; k < pairs; ++k) {
             a.pick(k);
             a.jsr(s.starts);
             a.w(0x1639), a.l(ram::kGameFlags);  // move.b $80058, d3
@@ -486,7 +489,7 @@ std::vector<u8> build(std::span<const u8> p, const Places &s, u32 origin, std::v
         a.w(0x1839), a.l(ram::kGameFlags);  // move.b $80058, d4
         a.w(0x1a39), a.l(kPlayer1 + 0x30);  // move.b $80850, d5: player 1's move
         down();
-        for (int k = 1; k < 3; ++k) {
+        for (int k = 1; k < pairs; ++k) {
             const int skip = a.label(), as_was = a.label(), moves = a.label(), keep3 = a.label();
             a.if_live(k, skip);
             a.pick(k);
@@ -529,7 +532,7 @@ std::vector<u8> build(std::span<const u8> p, const Places &s, u32 origin, std::v
         const u32 hook = a.here();
         a.jsr(names);
         a.push_pair();
-        for (int k = 1; k < 3; ++k) {
+        for (int k = 1; k < pairs; ++k) {
             const int skip = a.label();
             a.if_live(k, skip);
             a.pick(k);
@@ -544,7 +547,7 @@ std::vector<u8> build(std::span<const u8> p, const Places &s, u32 origin, std::v
     // The loop goes on while anyone's in, or entering a name, in any pair.
     for (const u32 offset : {0u, 1u}) {
         const u32 hook = a.here();
-        for (int k = 0; k < 3; ++k)
+        for (int k = 0; k < pairs; ++k)
             for (const u32 player : {kPlayer1, kPlayer2}) {
                 a.w(k || player != kPlayer1 ? 0x8039 : 0x1039);  // move.b / or.b ..., d0
                 a.l(player + offset + kWindowOffset + static_cast<u32>(k) * kPairWindowSize);
@@ -558,7 +561,7 @@ std::vector<u8> build(std::span<const u8> p, const Places &s, u32 origin, std::v
         const int alone = a.label();
         a.if_others(alone);
         a.push_pair();
-        for (int k = 1; k < 3; ++k) {
+        for (int k = 1; k < pairs; ++k) {
             const int loop = a.label(), empty = a.label(), skip = a.label();
             a.if_live(k, skip);
             a.pick(k);
@@ -585,7 +588,7 @@ std::vector<u8> build(std::span<const u8> p, const Places &s, u32 origin, std::v
         a.push_pair();
         a.pick(0);
         a.jsr(copy);
-        for (int k = 1; k < 3; ++k) {
+        for (int k = 1; k < pairs; ++k) {
             const int skip = a.label();
             a.if_live(k, skip);
             a.pick(k);
@@ -662,17 +665,20 @@ std::vector<u8> build(std::span<const u8> p, const Places &s, u32 origin, std::v
         a.rts();
         for (const u32 w : s.waiting) call(w, hook);
     }
-    // The HUD: six blocks the size of 1UP's (its two letters and eight
-    // digits), all on top: 1UP, 2UP and 3P on the text layer's top line
-    // (2UP where the hi score was, 3P where 2UP was), 4P, 5P and 6P on the
-    // line under it. The program's own TOP, 1UP and 2UP don't draw (each
-    // returns at once): the blocks have every player's letters and score.
+    // The HUD: a block the size of 1UP's (its two letters and eight digits)
+    // for each player, all on top. With six, 1UP, 2UP and 3P on the text
+    // layer's top line (2UP where the hi score was, 3P where 2UP was), 4P,
+    // 5P and 6P on the line under it; with four, 1UP and 2UP where they
+    // were, 3P and 4P under them. The program's own TOP, 1UP and 2UP don't
+    // draw (each returns at once): the blocks have every player's letters
+    // and score.
     // In a continue, CONT and its count; waiting, START (a credit or free
     // play) or COIN, and the credits, by turns. Players 3 to 6 have their
     // lives and dynamite as well, on the line under the blocks, each as its
     // number, the ball, the lives after this one, the stick (the bottom
     // left of the dynamite's four) and its count, in the game's own HUD
-    // letters (players 1 and 2 keep theirs in the corners).
+    // letters (players 1 and 2 keep theirs in the corners): with six, 3 to
+    // 6 eight letters apart; with four, 3 and 4 under their blocks.
     for (const u32 t : s.hud_texts) patch(t, be({0x4e75}));
     {
         const int digits = a.label();
@@ -681,12 +687,15 @@ std::vector<u8> build(std::span<const u8> p, const Places &s, u32 origin, std::v
         const auto text = [&](const char *t) {
             for (; *t; ++t) a.w(0x32fc), a.w(*t == ' ' ? 0u : static_cast<u32>(*t));  // move.w #c, (a1)+
         };
-        constexpr u32 kBlocks = kHudTop + 0x40, kStocks = kHudTop + 2 * 0x40;
-        for (int n = 0; n < 6; ++n) {
+        constexpr u32 kStocks = kHudTop + 2 * 0x40;
+        const int across = pairs == 3 ? 3 : 2;           // blocks on a line
+        const u32 apart = pairs == 3 ? 22 : 44;           // 11 or 22 letters
+        const u32 stocks_apart = pairs == 3 ? 16 : 44;    // 8 or 22 letters
+        for (int n = 0; n < 2 * pairs; ++n) {
             const int k = n / 2, j = n % 2;
             const u32 obj = (j ? kPlayer2 : kPlayer1) + kWindowOffset + static_cast<u32>(k) * kPairWindowSize;
             const u32 colour = j ? 0x2000 : 0x1000;
-            const u32 at = (n < 3 ? kHudTop : kBlocks) + static_cast<u32>(n % 3) * 22;
+            const u32 at = kHudTop + static_cast<u32>(n / across) * 0x40 + static_cast<u32>(n % across) * apart;
             const int out = a.label(), play = a.label(), start = a.label(), credits = a.label(), blank = a.label(),
                       next = a.label();
             a.w(0x43f9), a.l(at);  // lea block, a1
@@ -726,9 +735,9 @@ std::vector<u8> build(std::span<const u8> p, const Places &s, u32 origin, std::v
             a.bind(blank);
             text("        ");
             a.bind(next);
-            if (n >= 2) {  // its lives and dynamite: 3 at 0, 4 at 8, 5 at 16, 6 at 24
+            if (n >= 2) {  // its lives and dynamite
                 const int none = a.label(), done = a.label();
-                a.w(0x43f9), a.l(kStocks + static_cast<u32>(n - 2) * 16);        // lea stock, a1
+                a.w(0x43f9), a.l(kStocks + static_cast<u32>(n - 2) * stocks_apart);  // lea stock, a1
                 a.w(0x4a39), a.l(obj), a.branch(0x6700, none);                     // tst.b in
                 a.w(0x0c39), a.w(0x28), a.l(obj + 0x30), a.branch(0x6700, none);  // cmpi.b #$28, move
                 a.w(0x32fc), a.w(colour | static_cast<u32>('1' + n));            // its number
@@ -768,20 +777,32 @@ std::vector<u8> build(std::span<const u8> p, const Places &s, u32 origin, std::v
 
 }  // namespace
 
-bool six_players(std::span<const u8> program) { return six_block(program).has_value(); }
+int players(std::span<const u8> program) {
+    const std::optional<Block> b = six_block(program);
+    return b ? b->players : 2;
+}
 
-bool set_six_players(std::span<const u8> p, bool on, u32 free_from, ScriptWrites &out, std::string &error) {
+bool set_players(std::span<const u8> p, int count, u32 free_from, ScriptWrites &out, std::string &error) {
     out = {};
+    if (count != 2 && count != 4 && count != 6) {
+        error = "Players: 2, 4 or 6.";
+        return false;
+    }
     std::vector<u8> rom = without_six(p);
-    if (on) {
+    if (count > 2) {
         if (p.size() <= kNativeProgram) {
-            error = "Six players needs native mode (File > Native mode).";
+            error = "Four or six players need native mode (File > Native mode).";
             return false;
         }
         const std::optional<Places> s = find_places(rom, error);
         if (!s) return false;
         std::vector<Patch> patches;
-        const size_t code = build(rom, *s, 0, patches).size();
+        const int pairs = count / 2;
+        const size_t code = build(rom, *s, pairs, 0, patches).size();
+        if (patches.size() > 0xff) {
+            error = "Too many places to change.";
+            return false;
+        }
         const u32 size = kSixHead + kSixPatch * static_cast<u32>(patches.size()) + static_cast<u32>(code);
         const std::optional<u32> block = free_from ? free_place(rom, std::max(free_from, kNativeProgram), size) : std::nullopt;
         if (!block) {
@@ -789,12 +810,13 @@ bool set_six_players(std::span<const u8> p, bool on, u32 free_from, ScriptWrites
             return false;
         }
         const u32 origin = *block + kSixHead + kSixPatch * static_cast<u32>(patches.size());
-        const std::vector<u8> hooks = build(rom, *s, origin, patches);
+        const std::vector<u8> hooks = build(rom, *s, pairs, origin, patches);
         const auto put = [&](u32 at, u32 v, int bytes) {
             for (int i = 0; i < bytes; ++i) rom[at + static_cast<u32>(i)] = static_cast<u8>(v >> (8 * (bytes - 1 - i)));
         };
         std::copy(kSixMagic.begin(), kSixMagic.end(), rom.begin() + *block);
-        put(*block + 6, static_cast<u32>(patches.size()), 2);
+        put(*block + 6, static_cast<u32>(count), 1);
+        put(*block + 7, static_cast<u32>(patches.size()), 1);
         put(*block + 8, size, 4);
         for (size_t i = 0; i < patches.size(); ++i) {
             const Patch &h = patches[i];

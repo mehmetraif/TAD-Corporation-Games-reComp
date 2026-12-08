@@ -324,12 +324,13 @@ void native(const fs::path &roms, const fs::path &tmp) {
     check(!doc.native() && doc.native_room().size() == 2, "off when opened; room in two regions");
     std::string error;
     ScriptWrites six;
-    check(doc.inspect().six_players() == false && !doc.inspect().set_six_players(true, 0x80000, six, error) &&
-              error.find("native mode") != std::string::npos && six.writes.empty(),
-          "six players: none, and not without native mode");
+    check(doc.inspect().players() == 2 && !doc.inspect().set_players(6, 0x80000, six, error) &&
+              error.find("native mode") != std::string::npos && six.writes.empty() &&
+              !doc.inspect().set_players(3, 0x80000, six, error),
+          "players: two, not six without native mode, never three");
     check(doc.set_native(true, error) && doc.native() && doc.modified(), "on: an edit");
-    check(!doc.inspect().set_six_players(true, 0x100000, six, error) && six.writes.empty(),
-          "six players: refused where the program's places aren't");
+    check(!doc.inspect().set_players(4, 0x100000, six, error) && six.writes.empty(),
+          "four players: refused where the program's places aren't");
     std::printf("      (%s)\n", error.c_str());
     check(doc.region("maincpu").size() == 0x200000 && doc.region("sprites").size() == 0x200000 &&
               doc.region("maincpu")[0x1fffff] == 0xff,
