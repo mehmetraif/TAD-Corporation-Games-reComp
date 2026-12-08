@@ -24,6 +24,12 @@ std::vector<SlotLife> trace_slots(Game &game, Timeline &timeline, int from, int 
         lo = std::min(lo, t.base);
         hi = std::max(hi, t.base + t.stride * static_cast<u32>(t.count));
     }
+    const u32 points = ins->points_given();
+    if (points) {
+        lo = std::min(lo, points);
+        hi = std::max(hi, points + 4);
+    }
+    u8 given[4] = {};  // the points as written so far
 
     const int back = timeline.current();
     while (!timeline.seek_toward(from, Timeline::kInterval))
@@ -35,12 +41,13 @@ std::vector<SlotLife> trace_slots(Game &game, Timeline &timeline, int from, int 
     std::vector<u32> move_now;  // by life: where its origin field last took a value from
     long last = -1;             // the life written last
     int last_frame = -1;
-    auto begin = [&](int t, int slot, int type) {
+    auto begin = [&](int t, int slot, int type, u32 made_at) {
         SlotLife l;
         l.table = t;
         l.slot = slot;
         l.type = type;
         l.first = frame;
+        l.made_at = made_at;
         if (last >= 0 && last_frame == frame) {
             const SlotLife &p = lives[static_cast<size_t>(last)];
             if (p.table != t || p.slot != slot) {
@@ -59,6 +66,18 @@ std::vector<SlotLife> trace_slots(Game &game, Timeline &timeline, int from, int 
         open.erase(it);
     };
     ins->trace_writes(lo, hi, [&](const TracedWrite &w) {
+        if (points && w.address + static_cast<u32>(w.size) > points && w.address < points + 4) {
+            for (int i = 0; i < w.size; ++i)
+                if (const u32 a = w.address + static_cast<u32>(i); a >= points && a < points + 4)
+                    given[a - points] = static_cast<u8>(w.value >> (8 * (w.size - 1 - i)));
+            // The long is all there with its last byte: they're given (to
+            // what was written last).
+            if (w.address + static_cast<u32>(w.size) == points + 4 && last >= 0 && last_frame == frame) {
+                SlotLife &l = lives[static_cast<size_t>(last)];
+                l.points.push_back({frame - l.first, static_cast<u32>(given[0]) << 24 | given[1] << 16 | given[2] << 8 | given[3]});
+            }
+            return;
+        }
         for (size_t ti = 0; ti < tables.size(); ++ti) {
             const SlotTable &t = tables[ti];
             if (w.address < t.base || w.address >= t.base + t.stride * static_cast<u32>(t.count)) continue;
@@ -72,7 +91,7 @@ std::vector<SlotLife> trace_slots(Game &game, Timeline &timeline, int from, int 
                     end(tn, slot);
                 } else if (it == open.end() || lives[it->second].type != type) {
                     end(tn, slot);
-                    begin(tn, slot, type);
+                    begin(tn, slot, type, w.returns_to);
                 }
             }
             auto it = open.find({tn, slot});

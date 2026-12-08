@@ -405,7 +405,13 @@ private:
     void take_trace();
     void stop_traces();
     const SlotLife *traced_life(const SpawnStep &st) const;
-    void fired_tab(const SlotLife &life, const std::vector<int> &fired, const std::vector<SlotTable> &tables);
+    std::optional<TracedField> traced_row(const SlotLife &l, int offset);
+    u32 spawn_of_life(const SlotLife &l) const;
+    bool scripted(const SlotLife &l, int scene);
+    std::vector<int> left_by(int life, int scene);
+    void traced_fields(const char *id, const SlotLife &shown, int scene, float height);
+    void left_tab(const SlotLife &life, const std::vector<int> &left, int scene);
+    void object_left(const SceneObject &o, int scene);
     std::vector<SpriteInfo> screen_sprites_of(const LivePicture &e) const;
     void open_spawn_sprites(int scene, const SpawnStep &st);
     u32 open_after_trace_ = 0;  // a step whose enemy opens once the trace is in
@@ -500,7 +506,7 @@ private:
     // one undo step for each. Changed from the dump, it's tinted, and a
     // right-click puts the dump's back. True: *out is the new value.
     bool rom_input(const char *id, const RomValue &v, int shown_dy, int *out, bool hex = false, float width = -FLT_MIN);
-    bool field_input(const char *id, const RomValue &v, SlotField::Shown shown, int *out);
+    bool field_input(const char *id, const RomValue &v, SlotField::Shown shown, int *out, float width = -FLT_MIN);
     bool dumped_value(const RomValue &v, int *was) const;
     void edit_gesture();  // after an input: its edits undo as one step
     bool end_edit_soon_ = false;
@@ -782,7 +788,7 @@ private:
     std::unique_ptr<TraceJob> trace_job_;
     std::vector<std::unique_ptr<TraceJob>> old_traces_;  // stopped, ending
     bool rom_fields_only_ = true;
-    int fired_pick_ = -1;  // in traced_.lives: what the Enemy window shows of what its enemy fired
+    int fired_pick_ = -1;  // in traced_.lives: the thing picked of what an enemy or object fired and left
     Texture fired_tex_;
     Texture preview_tex_;
     std::vector<u32> preview_px_;
@@ -4229,6 +4235,14 @@ int bcd_to_int(u32 v) {
     for (int shift = 28; shift >= 0; shift -= 4) n = n * 10 + static_cast<int>(std::min<u32>((v >> shift) & 15, 9));
     return n;
 }
+
+// The points a life gave, all told (BCD digits to a number).
+int points_of(const SlotLife &l) {
+    int n = 0;
+    for (const auto &[when, bcd] : l.points) n += bcd_to_int(bcd);
+    return n;
+}
+
 u32 int_to_bcd(int n) {
     u32 v = 0;
     n = std::clamp(n, 0, 99999999);
@@ -4294,12 +4308,12 @@ bool App::rom_input(const char *id, const RomValue &v, int shown_dy, int *out, b
     return true;
 }
 
-bool App::field_input(const char *id, const RomValue &v, SlotField::Shown shown, int *out) {
-    if (shown == SlotField::Shown::Number && v.size < 4) return rom_input(id, v, 0, out);
+bool App::field_input(const char *id, const RomValue &v, SlotField::Shown shown, int *out, float width) {
+    if (shown == SlotField::Shown::Number && v.size < 4) return rom_input(id, v, 0, out, false, width);
     int was = v.value;
     const bool changed = dumped_value(v, &was) && was != v.value;
     if (changed) ImGui::PushStyleColor(ImGuiCol_FrameBg, IM_COL32(112, 78, 24, 255));
-    ImGui::SetNextItemWidth(-FLT_MIN);
+    ImGui::SetNextItemWidth(width);
     bool edited = false;
     int value = v.value;
     switch (shown) {
@@ -5207,7 +5221,13 @@ void App::objects_tab(const std::vector<SceneInfo> &scenes, int scene) {
             scroll_to_object_ = true;
         }
     }
-    if (!ImGui::BeginTable("objects", 9, flags)) return;
+    // The object picked: under the table, what it left as it was shot to
+    // pieces (traced, as for the Enemy window).
+    const SceneObject *hot = nullptr;
+    for (const SceneObject &o : sc.objects)
+        if (o.record == hot_object_ && !o.hidden) hot = &o;
+    if (hot && traced_.scene != scene) trace_scene(scene);
+    if (!ImGui::BeginTable("objects", 9, flags, ImVec2(0, hot ? ImGui::GetContentRegionAvail().y * 0.4f : 0))) return;
     ImGui::TableSetupScrollFreeze(0, 1);
     ImGui::TableSetupColumn("#");
     ImGui::TableSetupColumn("Shown");
@@ -5303,7 +5323,100 @@ void App::objects_tab(const std::vector<SceneInfo> &scenes, int scene) {
         ImGui::PopID();
     }
     ImGui::EndTable();
+    if (hot) object_left(*hot, scene);
     if (change) hide_objects(scene, change->first, change->second);
+}
+
+// What a scene object gives as it's shot, as its record and its hit script
+// have it (to edit), then what it left as it was shot to pieces
+// (left_tab()), and the points it gave, as the trace of its scene saw them.
+void App::object_left(const SceneObject &o, int scene) {
+    ImGui::SeparatorText("When it's shot");
+    if (o.points) {
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted("Points when shot to pieces");
+        ImGui::SameLine();
+        int v = 0;
+        if (field_input("##points", o.points, SlotField::Shown::Bcd, &v, ImGui::GetFontSize() * 7)) set_rom(o.points, v, scene);
+        ImGui::SetItemTooltip("The long of its record at %06X (BCD digits), copied to its slot's +40.", o.points.address);
+    }
+    const std::vector<BonusReward> rewards = doc_.inspect().object_drops();
+    const auto reward_name = [&](int r) {
+        if (r < 0 || r >= static_cast<int>(rewards.size())) return std::string("?");
+        const BonusReward &w = rewards[static_cast<size_t>(r)];
+        char b[64];
+        if (w.points) std::snprintf(b, sizeof b, "%d: %d points", r, w.points);
+        else std::snprintf(b, sizeof b, "%d: item %02x, %s", r, w.item, w.what.c_str());
+        return std::string(b);
+    };
+    int sharing = 0;
+    if (o.script)
+        for (const SceneInfo &s : doc_.inspect().scenes())
+            for (const SceneObject &other : s.objects) sharing += other.script == o.script;
+    if (o.hp && o.drops.empty()) ImGui::TextDisabled("It drops nothing.");
+    for (size_t i = 0; i < o.drops.size(); ++i) {
+        const ObjectDrop &d = o.drops[i];
+        ImGui::PushID(static_cast<int>(i));
+        ImGui::AlignTextToFramePadding();
+        ImGui::Text("At hit %d it drops", d.hit);
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 16);
+        if (ImGui::BeginCombo("##drop", reward_name(d.which.value).c_str())) {
+            for (int r = 0; r < static_cast<int>(rewards.size()); ++r)
+                if (ImGui::Selectable(reward_name(r).c_str(), r == d.which.value) && r != d.which.value) set_rom(d.which, r, scene);
+            ImGui::EndCombo();
+        }
+        ImGui::SetItemTooltip("The word of its hit script at %06X (the script at %06X%s): the game's table of drops "
+                              "at 5ef6 has the routine that makes it.",
+                              d.which.address, o.script,
+                              sharing > 1 ? (", which " + std::to_string(sharing - 1) + " other objects run too").c_str() : "");
+        if (d.which.value >= 0 && d.which.value < static_cast<int>(rewards.size())) {
+            const BonusReward &w = rewards[static_cast<size_t>(d.which.value)];
+            if (w.points_rom) {
+                ImGui::SameLine();
+                int v = 0;
+                if (field_input("##worth", w.points_rom, SlotField::Shown::Bcd, &v, ImGui::GetFontSize() * 7))
+                    set_rom(w.points_rom, v, scene);
+                ImGui::SetItemTooltip("Its points, picked up: the routine %06X has them at %06X. Every drop and bonus "
+                                      "can reward of this routine gives them.", w.routine, w.points_rom.address);
+            }
+        }
+        ImGui::PopID();
+    }
+    if (traced_.tracing) {
+        ImGui::TextDisabled("Tracing the scene's frames on a copy of the game...");
+        return;
+    }
+    if (traced_.from == traced_.to) {
+        ImGui::TextWrapped("The scene isn't on the timeline yet: play to it, and it's traced.");
+        return;
+    }
+    const std::vector<SlotTable> tables = doc_.inspect().slot_tables();
+    int table = -1, slot = -1;
+    for (size_t t = 0; t < tables.size(); ++t)
+        if (tables[t].stride && o.slot >= tables[t].base && o.slot < tables[t].base + tables[t].stride * static_cast<u32>(tables[t].count)) {
+            table = static_cast<int>(t);
+            slot = static_cast<int>((o.slot - tables[t].base) / tables[t].stride);
+        }
+    // Its life: the first in its slot (the setup's).
+    int me = -1;
+    for (size_t i = 0; i < traced_.lives.size() && me < 0; ++i)
+        if (traced_.lives[i].table == table && traced_.lives[i].slot == slot) me = static_cast<int>(i);
+    if (me < 0) {
+        ImGui::TextWrapped("The trace of the scene (frames %d to %d) didn't see it.", traced_.from, traced_.to - 1);
+        return;
+    }
+    const SlotLife &l = traced_.lives[static_cast<size_t>(me)];
+    if (o.hp) ImGui::Text("Each stage of it takes %d hits (Hits above).", o.hp.value);
+    if (!l.points.empty()) {
+        if (o.hp) ImGui::SameLine();
+        ImGui::Text("It gave %d points, %d frames in.", points_of(l), l.points.front().first);
+    }
+    ImGui::SameLine();
+    if (ImGui::SmallButton(traced_.stale ? "Trace again (the ROM changed)" : "Trace again")) trace_scene(scene);
+    ImGui::SetItemTooltip("Runs the scene's frames of the timeline again (frames %d to %d), watching what the game puts "
+                          "in its slots. What an object leaves shows once the timeline shoots it.", traced_.from, traced_.to - 1);
+    left_tab(l, left_by(me, scene), scene);
 }
 
 void App::add_scene(int scene, bool empty) {
@@ -6419,167 +6532,24 @@ void App::enemy_window() {
     }
     if (life->last >= 0) ImGui::Text("gone at frame %d (%d frames later)", life->last, life->last - life->first);
     else ImGui::TextUnformatted("still on when the scene ended");
+    if (!life->points.empty()) {
+        ImGui::Text("gave %d points, %d frames in", points_of(*life), life->points.front().first);
+        ImGui::SetItemTooltip("To the player who shot it down: its points (+40 in Its numbers).");
+    }
     ImGui::Checkbox("Only what the ROM sets", &rom_fields_only_);
     ImGui::EndGroup();
 
-    // Its fields. A long the game writes in halves is one row.
-    const std::span<const u8> rom = doc_.region("maincpu");
-    auto rom_value = [&](u32 at, int size) {
-        if (at + static_cast<u32>(size) > rom.size()) return 0;
-        u32 v = 0;
-        for (int i = 0; i < size; ++i) v = v << 8 | rom[at + static_cast<u32>(i)];
-        return size == 1 ? static_cast<int>(v) : size == 2 ? static_cast<int>(static_cast<s16>(v)) : static_cast<int>(v);
-    };
-    // Life `l`'s field at `offset` as one row (nullopt: not written). It came
-    // from the ROM if both halves came from there, side by side.
-    auto row_of = [&](const SlotLife &l, int offset) -> std::optional<TracedField> {
-        const TracedField *hi = l.field(offset);
-        if (!hi) return std::nullopt;
-        TracedField f = *hi;
-        const TracedField *lo = l.field(offset + 2);
-        if (ins.slot_field(l.table, offset).size != 4 || !lo || hi->size != 2 || lo->size != 2) return f;
-        f.size = 4;
-        f.value = hi->value << 16 | lo->value;
-        f.immediate = hi->immediate || lo->immediate;
-        f.later.insert(lo->later.begin(), lo->later.end());
-        f.found = hi->found && lo->found && hi->rom + 2 == lo->rom;
-        return f;
-    };
-    const std::vector<SlotTable> tables = ins.slot_tables();
-    auto table_of = [&](const SlotLife &l) -> const SlotTable * {
-        return l.table >= 0 && l.table < static_cast<int>(tables.size()) ? &tables[static_cast<size_t>(l.table)] : nullptr;
-    };
-    // The spawn a life is of: its moves (an enemy's), or the moves of what
-    // fired it.
-    auto spawn_of_life = [&](const SlotLife &l) {
-        if (l.table == 0 || l.parent < 0 || l.parent >= static_cast<int>(traced_.lives.size())) return l.origin;
-        return traced_.lives[static_cast<size_t>(l.parent)].origin;
-    };
-    // A life's fields as a table.
-    auto fields_table = [&](const char *id, const SlotLife &shown, float height) {
-        const ImGuiTableFlags flags = ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_ScrollY |
-                                      ImGuiTableFlags_SizingFixedFit;
-        if (!ImGui::BeginTable(id, 5, flags, ImVec2(0, height))) return;
-        ImGui::TableSetupScrollFreeze(0, 1);
-        ImGui::TableSetupColumn("Field");
-        ImGui::TableSetupColumn("What", ImGuiTableColumnFlags_WidthStretch);
-        ImGui::TableSetupColumn("Value", ImGuiTableColumnFlags_WidthFixed, 80 * scale_);
-        ImGui::TableSetupColumn("From");
-        ImGui::TableSetupColumn("Shared");
-        ImGui::TableHeadersRow();
-        const SlotTable *table = table_of(shown);
-        for (const TracedField &half : shown.fields) {
-            // The low half of a long has its row with the high one.
-            if (half.offset >= 2)
-                if (const std::optional<TracedField> hi = row_of(shown, half.offset - 2); hi && hi->size == 4) continue;
-            const SlotField what = ins.slot_field(shown.table, half.offset);
-            const TracedField f = *row_of(shown, half.offset);
-            if (rom_fields_only_ && !f.found) continue;
-            ImGui::TableNextRow();
-            ImGui::PushID(f.offset);
-            // Text cells line up with the input fields of the row.
-            ImGui::TableNextColumn();
-            ImGui::AlignTextToFramePadding();
-            ImGui::Text("+%02x", f.offset);
-            ImGui::TableNextColumn();
-            ImGui::AlignTextToFramePadding();
-            if (what.name) {
-                ImGui::TextUnformatted(what.name);
-                if (what.about) ImGui::SetItemTooltip("%s", what.about);
-            } else {
-                ImGui::TextDisabled("not known");
-                ImGui::SetItemTooltip("What the game keeps here isn't worked out yet.");
-            }
-            ImGui::TableNextColumn();
-            if (f.found && f.offset == 0 && f.size == 1 && table && table->type_step > 1) {
-                // A type that indexes a table: only its types, or the game
-                // reads a handler that isn't there.
-                const RomValue v{f.rom, 1, rom_value(f.rom, 1)};
-                char now[8];
-                std::snprintf(now, sizeof now, "%02X", v.value);
-                ImGui::SetNextItemWidth(-FLT_MIN);
-                if (ImGui::BeginCombo("##type", now)) {
-                    for (int ty = table->type_step; ty < table->types; ty += table->type_step) {
-                        char item[8];
-                        std::snprintf(item, sizeof item, "%02X", ty);
-                        if (ImGui::Selectable(item, ty == v.value) && ty != v.value) set_rom(v, ty, scene);
-                    }
-                    ImGui::EndCombo();
-                }
-            } else if (f.found) {
-                const RomValue v{f.rom, f.size, rom_value(f.rom, f.size)};
-                int n = 0;
-                if (field_input("##v", v, what.shown, &n)) set_rom(v, n, scene);
-            } else {
-                ImGui::AlignTextToFramePadding();
-                ImGui::TextUnformatted(field_text(f.value, f.size, what.shown).c_str());
-            }
-            ImGui::TableNextColumn();
-            ImGui::AlignTextToFramePadding();
-            if (f.found) {
-                ImGui::Text(f.immediate ? "code %05x" : "ROM %05x", f.rom);
-                ImGui::SetItemTooltip(f.immediate ? "An instruction's operand: everything that runs it gets this value."
-                                                  : "A table, a list or the enemy's moves in the program ROM.");
-            } else {
-                ImGui::TextDisabled("worked out");
-                ImGui::SetItemTooltip("The game worked it out (or copied it from RAM): no one place in the ROM holds it.");
-            }
-            if (!f.later.empty()) {
-                ImGui::SameLine();
-                ImGui::TextDisabled("+%zu", f.later.size());
-                if (ImGui::BeginItemTooltip()) {
-                    ImGui::TextUnformatted("Later in its life, it took values from:");
-                    for (const auto &[at, when] : f.later) ImGui::Text("%05x, %d frames in", at, when);
-                    ImGui::EndTooltip();
-                }
-            }
-            ImGui::TableNextColumn();
-            ImGui::AlignTextToFramePadding();
-            if (f.found) {
-                // Spawns of the scene (by their moves) whose same field came from the same place.
-                std::vector<u32> owners;
-                for (const SlotLife &l : traced_.lives) {
-                    if (l.table != shown.table) continue;
-                    const std::optional<TracedField> o = row_of(l, f.offset);
-                    const u32 owner = spawn_of_life(l);
-                    if (o && o->found && o->rom == f.rom && std::find(owners.begin(), owners.end(), owner) == owners.end())
-                        owners.push_back(owner);
-                }
-                if (owners.size() > 1) {
-                    ImGui::Text("x%zu", owners.size());
-                    ImGui::SetItemTooltip("%zu spawns of this scene read it: a change changes them all (and maybe more elsewhere).",
-                                          owners.size());
-                }
-            }
-            ImGui::PopID();
-        }
-        ImGui::EndTable();
-    };
-
     // What it fired and left: the lives of other tables it put in their slots.
-    const int me = static_cast<int>(life - traced_.lives.data());
-    std::vector<int> fired;
-    for (size_t i = 0; i < traced_.lives.size(); ++i)
-        if (traced_.lives[i].parent == me && traced_.lives[i].table != 0) fired.push_back(static_cast<int>(i));
-    if (std::find(fired.begin(), fired.end(), fired_pick_) == fired.end()) fired_pick_ = fired.empty() ? -1 : fired.front();
+    const std::vector<int> left = left_by(static_cast<int>(life - traced_.lives.data()), scene);
     if (ImGui::BeginTabBar("enemy")) {
         if (ImGui::BeginTabItem("Its numbers")) {
-            fields_table("fields", *life, 0);
+            traced_fields("fields", *life, scene, 0);
             ImGui::EndTabItem();
         }
         char label[64];
-        std::snprintf(label, sizeof label, "What it fires and leaves (%zu)###fired", fired.size());
+        std::snprintf(label, sizeof label, "What it fires and leaves (%zu)###fired", left.size());
         if (ImGui::BeginTabItem(label)) {
-            fired_tab(*life, fired, tables);
-            if (fired_pick_ >= 0) {
-                const SlotLife &c = traced_.lives[static_cast<size_t>(fired_pick_)];
-                const TracedField *cf = c.field(0x08), *ca = c.field(0x06), *cc = c.field(0x07);
-                u32 cattr = 0;
-                if (ca) cattr = ca->size == 2 ? ca->value : ca->value << 8;
-                if (cc && (!ca || ca->size == 1)) cattr |= cc->value;
-                if (cf) sprites_preview(ins.frame_sprites(cf->value, cattr), 2.0f, &fired_tex_);
-                fields_table("fired fields", c, 0);
-            }
+            left_tab(*life, left, scene);
             ImGui::EndTabItem();
         }
         ImGui::EndTabBar();
@@ -6587,14 +6557,177 @@ void App::enemy_window() {
     ImGui::End();
 }
 
-// The things an enemy fired and left (lives whose parent it is), the
-// times it did, and the move it ran each time; a row picks one
-// (fired_pick_) for its fields under it.
-void App::fired_tab(const SlotLife &life, const std::vector<int> &fired, const std::vector<SlotTable> &tables) {
-    if (fired.empty()) {
-        ImGui::TextWrapped("It fired and left nothing over the frames traced.");
+// Life `l`'s field at `offset` as one row (nullopt: not written). A long
+// the game writes in halves is one row: it came from the ROM if both halves
+// came from there, side by side.
+std::optional<TracedField> App::traced_row(const SlotLife &l, int offset) {
+    const TracedField *hi = l.field(offset);
+    if (!hi) return std::nullopt;
+    TracedField f = *hi;
+    const TracedField *lo = l.field(offset + 2);
+    if (doc_.inspect().slot_field(l.table, offset).size != 4 || !lo || hi->size != 2 || lo->size != 2) return f;
+    f.size = 4;
+    f.value = hi->value << 16 | lo->value;
+    f.immediate = hi->immediate || lo->immediate;
+    f.later.insert(lo->later.begin(), lo->later.end());
+    f.found = hi->found && lo->found && hi->rom + 2 == lo->rom;
+    return f;
+}
+
+// The spawn a life is of: its moves (an enemy's), or the moves of what
+// fired it.
+u32 App::spawn_of_life(const SlotLife &l) const {
+    if (l.table == 0 || l.parent < 0 || l.parent >= static_cast<int>(traced_.lives.size())) return l.origin;
+    return traced_.lives[static_cast<size_t>(l.parent)].origin;
+}
+
+// An enemy the scene's script sent: its type is one of the script's.
+bool App::scripted(const SlotLife &l, int scene) {
+    const std::vector<SceneInfo> &scenes = doc_.inspect().scenes();
+    const TracedField *type = l.field(0);
+    if (l.table != 0 || !type || !type->found || scene < 0 || scene >= static_cast<int>(scenes.size())) return false;
+    for (const SpawnStep &st : scenes[static_cast<size_t>(scene)].steps)
+        if (st.kind == SpawnStep::Kind::Spawn && st.type.address == type->rom) return true;
+    return false;
+}
+
+// What life `i` fired and left (as the trace tells, SlotLife::parent): in
+// other tables than its own (its own: a setup putting one after another),
+// but not what the script sent.
+std::vector<int> App::left_by(int i, int scene) {
+    std::vector<int> out;
+    if (i < 0 || i >= static_cast<int>(traced_.lives.size())) return out;
+    const SlotLife &p = traced_.lives[static_cast<size_t>(i)];
+    for (size_t k = 0; k < traced_.lives.size(); ++k) {
+        const SlotLife &l = traced_.lives[k];
+        if (l.parent == i && l.table != p.table && !scripted(l, scene)) out.push_back(static_cast<int>(k));
+    }
+    return out;
+}
+
+// A traced life's fields as a table: each value and where in the ROM it
+// came from (edited there).
+void App::traced_fields(const char *id, const SlotLife &shown, int scene, float height) {
+    Inspect &ins = doc_.inspect();
+    const std::span<const u8> rom = doc_.region("maincpu");
+    auto rom_value = [&](u32 at, int size) {
+        if (at + static_cast<u32>(size) > rom.size()) return 0;
+        u32 v = 0;
+        for (int i = 0; i < size; ++i) v = v << 8 | rom[at + static_cast<u32>(i)];
+        return size == 1 ? static_cast<int>(v) : size == 2 ? static_cast<int>(static_cast<s16>(v)) : static_cast<int>(v);
+    };
+    const std::vector<SlotTable> tables = ins.slot_tables();
+    const SlotTable *table =
+        shown.table >= 0 && shown.table < static_cast<int>(tables.size()) ? &tables[static_cast<size_t>(shown.table)] : nullptr;
+    const ImGuiTableFlags flags = ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_ScrollY |
+                                  ImGuiTableFlags_SizingFixedFit;
+    if (!ImGui::BeginTable(id, 5, flags, ImVec2(0, height))) return;
+    ImGui::TableSetupScrollFreeze(0, 1);
+    ImGui::TableSetupColumn("Field");
+    ImGui::TableSetupColumn("What", ImGuiTableColumnFlags_WidthStretch);
+    ImGui::TableSetupColumn("Value", ImGuiTableColumnFlags_WidthFixed, 80 * scale_);
+    ImGui::TableSetupColumn("From");
+    ImGui::TableSetupColumn("Shared");
+    ImGui::TableHeadersRow();
+    for (const TracedField &half : shown.fields) {
+        // The low half of a long has its row with the high one.
+        if (half.offset >= 2)
+            if (const std::optional<TracedField> hi = traced_row(shown, half.offset - 2); hi && hi->size == 4) continue;
+        const SlotField what = ins.slot_field(shown.table, half.offset);
+        const TracedField f = *traced_row(shown, half.offset);
+        if (rom_fields_only_ && !f.found) continue;
+        ImGui::TableNextRow();
+        ImGui::PushID(f.offset);
+        // Text cells line up with the input fields of the row.
+        ImGui::TableNextColumn();
+        ImGui::AlignTextToFramePadding();
+        ImGui::Text("+%02x", f.offset);
+        ImGui::TableNextColumn();
+        ImGui::AlignTextToFramePadding();
+        if (what.name) {
+            ImGui::TextUnformatted(what.name);
+            if (what.about) ImGui::SetItemTooltip("%s", what.about);
+        } else {
+            ImGui::TextDisabled("not known");
+            ImGui::SetItemTooltip("What the game keeps here isn't worked out yet.");
+        }
+        ImGui::TableNextColumn();
+        if (f.found && f.offset == 0 && f.size == 1 && table && table->type_step > 1) {
+            // A type that indexes a table: only its types, or the game reads
+            // a handler that isn't there.
+            const RomValue v{f.rom, 1, rom_value(f.rom, 1)};
+            char now[8];
+            std::snprintf(now, sizeof now, "%02X", v.value);
+            ImGui::SetNextItemWidth(-FLT_MIN);
+            if (ImGui::BeginCombo("##type", now)) {
+                for (int ty = table->type_step; ty < table->types; ty += table->type_step) {
+                    char item[8];
+                    std::snprintf(item, sizeof item, "%02X", ty);
+                    if (ImGui::Selectable(item, ty == v.value) && ty != v.value) set_rom(v, ty, scene);
+                }
+                ImGui::EndCombo();
+            }
+        } else if (f.found) {
+            const RomValue v{f.rom, f.size, rom_value(f.rom, f.size)};
+            int n = 0;
+            if (field_input("##v", v, what.shown, &n)) set_rom(v, n, scene);
+        } else {
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextUnformatted(field_text(f.value, f.size, what.shown).c_str());
+        }
+        ImGui::TableNextColumn();
+        ImGui::AlignTextToFramePadding();
+        if (f.found) {
+            ImGui::Text(f.immediate ? "code %05x" : "ROM %05x", f.rom);
+            ImGui::SetItemTooltip(f.immediate ? "An instruction's operand: everything that runs it gets this value."
+                                              : "A table, a list or the enemy's moves in the program ROM.");
+        } else {
+            ImGui::TextDisabled("worked out");
+            ImGui::SetItemTooltip("The game worked it out (or copied it from RAM): no one place in the ROM holds it.");
+        }
+        if (!f.later.empty()) {
+            ImGui::SameLine();
+            ImGui::TextDisabled("+%zu", f.later.size());
+            if (ImGui::BeginItemTooltip()) {
+                ImGui::TextUnformatted("Later in its life, it took values from:");
+                for (const auto &[at, when] : f.later) ImGui::Text("%05x, %d frames in", at, when);
+                ImGui::EndTooltip();
+            }
+        }
+        ImGui::TableNextColumn();
+        ImGui::AlignTextToFramePadding();
+        if (f.found) {
+            // Spawns of the scene (by their moves) whose same field came from the same place.
+            std::vector<u32> owners;
+            for (const SlotLife &l : traced_.lives) {
+                if (l.table != shown.table) continue;
+                const std::optional<TracedField> o = traced_row(l, f.offset);
+                const u32 owner = spawn_of_life(l);
+                if (o && o->found && o->rom == f.rom && std::find(owners.begin(), owners.end(), owner) == owners.end())
+                    owners.push_back(owner);
+            }
+            if (owners.size() > 1) {
+                ImGui::Text("x%zu", owners.size());
+                ImGui::SetItemTooltip("%zu spawns of this scene read it: a change changes them all (and maybe more elsewhere).",
+                                      owners.size());
+            }
+        }
+        ImGui::PopID();
+    }
+    ImGui::EndTable();
+}
+
+// What a traced life fired and left (`left`, left_by()): how many of each,
+// when, the move it ran each time, the points each gave; a row picks one
+// (fired_pick_) for its look and numbers under it.
+void App::left_tab(const SlotLife &life, const std::vector<int> &left, int scene) {
+    if (left.empty()) {
+        ImGui::TextWrapped("Nothing came from it (fired, thrown or dropped) over the frames traced.");
         return;
     }
+    if (std::find(left.begin(), left.end(), fired_pick_) == left.end()) fired_pick_ = left.front();
+    Inspect &ins = doc_.inspect();
+    const std::vector<SlotTable> tables = ins.slot_tables();
     const std::span<const u8> rom = doc_.region("maincpu");
     auto name_of = [&](const SlotLife &l) {
         return l.table >= 0 && l.table < static_cast<int>(tables.size()) ? tables[static_cast<size_t>(l.table)].name
@@ -6602,19 +6735,15 @@ void App::fired_tab(const SlotLife &life, const std::vector<int> &fired, const s
     };
     // By what (table and type): how many, and the frames between them.
     std::map<std::pair<int, int>, std::vector<int>> kinds;
-    for (int i : fired) {
+    for (int i : left) {
         const SlotLife &l = traced_.lives[static_cast<size_t>(i)];
         kinds[{l.table, l.type}].push_back(l.first - life.first);
     }
     for (const auto &[kind, when] : kinds) {
-        const SlotLife *one = nullptr;
-        for (int i : fired)
-            if (traced_.lives[static_cast<size_t>(i)].table == kind.first && traced_.lives[static_cast<size_t>(i)].type == kind.second)
-                one = &traced_.lives[static_cast<size_t>(i)];
-        std::string line = std::to_string(when.size()) + " x " + name_of(*one);
+        const std::string table = kind.first < static_cast<int>(tables.size()) ? tables[static_cast<size_t>(kind.first)].name : "?";
         char buf[96];
-        std::snprintf(buf, sizeof buf, " %02x: first %d frames in", kind.second, when.front());
-        line += buf;
+        std::snprintf(buf, sizeof buf, "%zu x %s %02x: first %d frames in", when.size(), table.c_str(), kind.second, when.front());
+        std::string line = buf;
         if (when.size() > 1) {
             int lo = INT32_MAX, hi = 0;
             for (size_t k = 1; k < when.size(); ++k) {
@@ -6630,42 +6759,61 @@ void App::fired_tab(const SlotLife &life, const std::vector<int> &fired, const s
                           "in it (+33 in Its numbers).");
     const ImGuiTableFlags flags = ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_ScrollY |
                                   ImGuiTableFlags_SizingFixedFit;
-    const float rows = std::min<float>(static_cast<float>(fired.size()), 5.0f) + 1.2f;
-    if (!ImGui::BeginTable("fired", 4, flags, ImVec2(0, rows * ImGui::GetFrameHeightWithSpacing()))) return;
-    ImGui::TableSetupScrollFreeze(0, 1);
-    ImGui::TableSetupColumn("In");
-    ImGui::TableSetupColumn("What", ImGuiTableColumnFlags_WidthStretch);
-    ImGui::TableSetupColumn("Its move then");
-    ImGui::TableSetupColumn("Gone");
-    ImGui::TableHeadersRow();
-    for (int i : fired) {
-        const SlotLife &l = traced_.lives[static_cast<size_t>(i)];
-        ImGui::TableNextRow();
-        ImGui::PushID(i);
-        ImGui::TableNextColumn();
-        char in[24];
-        std::snprintf(in, sizeof in, "+%d", l.first - life.first);
-        if (ImGui::Selectable(in, fired_pick_ == i, ImGuiSelectableFlags_SpanAllColumns)) fired_pick_ = i;
-        if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
-            go_to(l.first + 1);
-            tl_show_now_ = true;
+    const float rows = std::min<float>(static_cast<float>(left.size()), 5.0f) + 1.2f;
+    if (ImGui::BeginTable("left", 5, flags, ImVec2(0, rows * ImGui::GetFrameHeightWithSpacing()))) {
+        ImGui::TableSetupScrollFreeze(0, 1);
+        ImGui::TableSetupColumn("In");
+        ImGui::TableSetupColumn("What", ImGuiTableColumnFlags_WidthStretch);
+        ImGui::TableSetupColumn("Its move then");
+        ImGui::TableSetupColumn("Gone");
+        ImGui::TableSetupColumn("Points");
+        ImGui::TableHeadersRow();
+        for (int i : left) {
+            const SlotLife &l = traced_.lives[static_cast<size_t>(i)];
+            ImGui::TableNextRow();
+            ImGui::PushID(i);
+            ImGui::TableNextColumn();
+            char in[24];
+            std::snprintf(in, sizeof in, "+%d", l.first - life.first);
+            if (ImGui::Selectable(in, fired_pick_ == i, ImGuiSelectableFlags_SpanAllColumns)) fired_pick_ = i;
+            if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+                go_to(l.first + 1);
+                tl_show_now_ = true;
+            }
+            ImGui::SetItemTooltip("Frame %d: %d frames after it came in. Double-click: go there.", l.first, l.first - life.first);
+            ImGui::TableNextColumn();
+            ImGui::Text("%s %02x (slot %d)", name_of(l).c_str(), l.type, l.slot);
+            if (l.made_at)
+                ImGui::SetItemTooltip("The routine that put it in was called from just before %06X (where it returns to).",
+                                      l.made_at);
+            ImGui::TableNextColumn();
+            if (l.parent_move && l.parent_move < rom.size()) {
+                ImGui::Text("%02x at %05x", rom[l.parent_move], l.parent_move);
+                ImGui::SetItemTooltip("The command of its moves it was running (as the ROM has it now).");
+            } else {
+                ImGui::TextDisabled("-");
+            }
+            ImGui::TableNextColumn();
+            if (l.last >= 0) ImGui::Text("%d frames later", l.last - l.first);
+            else ImGui::TextDisabled("still on");
+            ImGui::TableNextColumn();
+            if (!l.points.empty()) {
+                ImGui::Text("%d", points_of(l));
+                ImGui::SetItemTooltip("Given to a player %d frames after it came (shot down, or picked up): its "
+                                      "points (+40).", l.points.front().first);
+            }
+            ImGui::PopID();
         }
-        ImGui::SetItemTooltip("Frame %d: %d frames after it came in. Double-click: go there.", l.first, l.first - life.first);
-        ImGui::TableNextColumn();
-        ImGui::Text("%s %02x (slot %d)", name_of(l).c_str(), l.type, l.slot);
-        ImGui::TableNextColumn();
-        if (l.parent_move && l.parent_move < rom.size()) {
-            ImGui::Text("%02x at %05x", rom[l.parent_move], l.parent_move);
-            ImGui::SetItemTooltip("The command of its moves it was running (as the ROM has it now).");
-        } else {
-            ImGui::TextDisabled("-");
-        }
-        ImGui::TableNextColumn();
-        if (l.last >= 0) ImGui::Text("%d frames later", l.last - l.first);
-        else ImGui::TextDisabled("still on");
-        ImGui::PopID();
+        ImGui::EndTable();
     }
-    ImGui::EndTable();
+    if (fired_pick_ < 0) return;
+    const SlotLife &c = traced_.lives[static_cast<size_t>(fired_pick_)];
+    const TracedField *cf = c.field(0x08), *ca = c.field(0x06), *cc = c.field(0x07);
+    u32 cattr = 0;
+    if (ca) cattr = ca->size == 2 ? ca->value : ca->value << 8;
+    if (cc && (!ca || ca->size == 1)) cattr |= cc->value;
+    if (cf) sprites_preview(ins.frame_sprites(cf->value, cattr), 2.0f, &fired_tex_);
+    traced_fields("left fields", c, scene, 0);
 }
 
 // ---------------------------------------------------------------------------

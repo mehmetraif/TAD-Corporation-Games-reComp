@@ -126,6 +126,13 @@ struct RomValue {
     explicit operator bool() const { return address != 0; }
 };
 
+// A drop of a scene object's (the hit script's command): which reward of
+// Inspect::object_drops() it gives, and on which hit.
+struct ObjectDrop {
+    RomValue which;  // a word of the script
+    int hit = 0;     // the hits it takes till then (its hp each stage of the script)
+};
+
 // Something a scene puts on screen as it begins, from a record its setup
 // routine reads: what can be shot to pieces (and a few things that can't).
 // Positions are the picture's pixels: the box's centre, and half its size.
@@ -140,6 +147,12 @@ struct SceneObject {
     // empty. `call`: the setup's call that puts it in.
     bool hidden = false;
     u32 call = 0;
+    // What can be hit: the points it gives as it's shot to pieces (a long
+    // of BCD digits), the script its hits run (in the program ROM) and the
+    // drops in it. A script can be shared by several objects.
+    RomValue points;
+    u32 script = 0;
+    std::vector<ObjectDrop> drops;
 };
 
 // A step of a scene's enemy script: the game runs it from the scene's start,
@@ -267,6 +280,9 @@ struct TracedWrite {
     u32 rom = 0;  // in the region "maincpu"; valid if `found`
     bool found = false;
     bool immediate = false;
+    // The long on top of the stack as it was written: where the routine
+    // that wrote it returns to, if it was called (0: not known).
+    u32 returns_to = 0;
 };
 using WriteTrace = std::function<void(const TracedWrite &)>;
 
@@ -602,6 +618,11 @@ struct BonusReward {
     int item = 0;              // the falling thing's type it gives
     int points = 0;            // what that is worth (0: an item to pick up)
     std::vector<u32> frames;   // its animation's pictures
+    // The routine that makes it, and where it has the item and the points
+    // (a long of BCD digits; none for an item that gives none).
+    u32 routine = 0;
+    RomValue item_rom, points_rom;
+    std::string what;          // what picking it up does
 };
 struct BonusCan {
     int scene = 0;          // in scenes()
@@ -766,6 +787,10 @@ public:
     }
     // The slot tables, and what a field of a table's slots is.
     virtual std::vector<SlotTable> slot_tables() const { return {}; }
+    // Where in work RAM the game puts the points something gives (a long of
+    // BCD digits, copied from its slot) just before adding them to a
+    // player's score: the write says what gave them (0: not known).
+    virtual u32 points_given() const { return 0; }
     // The tables the editor's database plays the scenes to look in.
     virtual std::vector<CatalogTable> catalog_tables() const { return {}; }
     // What a scan doesn't meet in play: never sent, too seldom, or not used.
@@ -902,6 +927,9 @@ public:
     // first of a scene in the game's own table, the others in a block in
     // free space, from `free_from`).
     virtual BonusCans bonus_cans() const { return {}; }
+    // What a scene object's drop (ObjectDrop::which) can give: the game's
+    // table of them, in order.
+    virtual std::vector<BonusReward> object_drops() const { return {}; }
     virtual bool set_bonus_cans(const std::vector<BonusCan> &cans, u32 free_from, ScriptWrites &out,
                                 std::string &error) const {
         (void)cans, (void)free_from, (void)out;

@@ -315,6 +315,17 @@ records, so they're never made: it runs on the PCB too, and it's one undo
 step. Showing them all again puts the call back as the dump has it. Hidden
 objects' rows, and their boxes in *Scene layout*, are grey.
 
+Under the list, *When it's shot* is about the object picked: the points it
+gives when it's shot to pieces (a long of its record), and each drop in the
+script its hits run: on which hit (its hits times the stage of the script)
+and what, picked from the game's table of drops (on bloodbroja 005ef6:
+items 6 worth 1000 to 10000 points, or item 2, a gun), with the points of a
+points drop beside it (they're the item routine's, so every drop and bonus
+can reward of that routine changes with them; a script can also be shared
+by several objects, as the tooltip says). Then, from the trace of the scene
+(as for an enemy, below), the points it gave and what came from it: the
+debris and the item it dropped, when, its look and its numbers.
+
 On the Game window, **Hit boxes** draws what can hit or be hit, as the game
 has it now: enemies red, objects yellow with the hits left, broken ones
 grey. **Scene layout** draws the scene's objects as the ROM has them (blue)
@@ -375,8 +386,11 @@ Its tabs: *Its numbers* is the table above; *What it fires and leaves*
 lists what it put in the other slots over the frames traced (on Blood
 Bros., the fired and thrown things and what falls): when, how many frames
 after it came in (and the frames between them, for its rate of fire), what
-(its table and type), the command of its moves it was running then (the
-command byte and where it is in the ROM) and how long the thing lasted.
+(its table and type; hover it for where the routine that put it in was
+called from), the command of its moves it was running then (the command
+byte and where it is in the ROM), how long the thing lasted and the points
+it gave (shot down or picked up). The window's top line says the points
+the enemy itself gave, and when.
 Double-click a row to go to its frame. The row picked shows the thing's
 look and its own numbers with their sources, as for the enemy: its type
 (a bullet's 04 is the operand at 018889 on bloodbroja, so every enemy

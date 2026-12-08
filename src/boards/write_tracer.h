@@ -5,15 +5,39 @@
 #pragma once
 
 #include <array>
+#include <functional>
+#include <span>
 
 #include "boards/inspect.h"
 
 namespace tad {
 
+// `a` if the program `p` has a call just before it (a jsr or bsr that
+// returns there), else 0: so that a long off the stack is taken for a
+// return address only when it is one.
+inline u32 after_call(std::span<const u8> p, u32 a) {
+    const auto w = [&](u32 at) { return at + 2 <= p.size() ? p[at] << 8 | p[at + 1] : -1; };
+    if ((a & 1) || a > p.size()) return 0;
+    if (a >= 6 && w(a - 6) == 0x4eb9) return a;  // jsr abs.l
+    if (a >= 4) {
+        // jsr abs.w, d16(pc), d8(pc,xn), d16(an), d8(an,xn); bsr.w
+        const int x = w(a - 4);
+        if (x == 0x4eb8 || x == 0x4eba || x == 0x4ebb || (x >= 0x4ea8 && x <= 0x4eb7) || x == 0x6100) return a;
+    }
+    if (a >= 2) {
+        const int x = w(a - 2);  // jsr (an); bsr.s
+        if ((x & 0xfff8) == 0x4e90 || ((x & 0xff00) == 0x6100 && (x & 0xff))) return a;
+    }
+    return 0;
+}
+
 struct WriteTracer {
     u32 rom_end = 0;  // reads below this are of the program ROM
     u32 from = 0, to = 0;
     WriteTrace fn;
+    // The long on top of the 68000's stack (TracedWrite::returns_to), if
+    // the board can tell.
+    std::function<u32()> top;
     struct Read {
         u32 address = 0;
         u16 value = 0;
@@ -42,6 +66,7 @@ struct WriteTracer {
             t.address = address;
             t.size = size;
             t.value = value;
+            if (top) t.returns_to = top();
             for (unsigned i = 1; i <= reads.size() && i <= next; ++i) {
                 const Read &r = reads[(next - i) & 7];
                 if (r.at + 6 < count) break;

@@ -81,6 +81,47 @@ Stub stub_at(std::span<const u8> p, const Code &code, u32 a) {
     return {};
 }
 
+// The script an object's hits run (from its slot's +14, at 5b96 for tile
+// objects and 5d90/5e24 for sprites): each time its hits run out, the
+// commands on to the next stop, a word each:
+//   0000-7fff  tile objects: the next cell of its tiles (+34 on); sprites:
+//              its picture (+08), then stop till the next time
+//   ffff       it's gone; fffe: it stays as it is, hit no more
+//   fffd w w   its box (+46, +4a)
+//   fffc       tile objects: stop till the next time
+//   fffb n     tile objects: n bytes on in its tiles
+//   fffa ...   put a thing in (5e90: an enemy slot, 4 words)
+//   fff9 i     drop the reward i of the table 5ecc reads (5ef6): sprites take
+//              any other negative word for this, and drop nothing when an
+//              enemy broke them (+31 bit 2: 060042, 01abdc)
+// Other words, on tile objects: cells too.
+std::vector<ObjectDrop> drops_of(std::span<const u8> p, u32 script, bool tiles, int hp) {
+    std::vector<ObjectDrop> out;
+    int stage = 1;
+    hp = std::max(hp, 1);
+    for (u32 a = script, n = 0; a + 2 <= p.size() && n < 512; ++n) {
+        const u16 w = word_at(p, a);
+        a += 2;
+        if (!(w & 0x8000)) {
+            if (!tiles) ++stage;
+        } else if (w == 0xffff || w == 0xfffe) {
+            break;
+        } else if (w == 0xfffd) {
+            a += 4;
+        } else if (w == 0xfffa) {
+            a += 8;
+        } else if (tiles && w == 0xfffc) {
+            ++stage;
+        } else if (tiles && w == 0xfffb) {
+            a += 2;
+        } else if (!tiles || w == 0xfff9) {
+            out.push_back({rom_word(p, a), stage * hp});
+            a += 2;
+        }
+    }
+    return out;
+}
+
 std::vector<SceneObject> objects_of(std::span<const u8> p, const Code &code, u32 setup, u32 end) {
     std::vector<SceneObject> out;
     std::optional<u32> a0, a1;
@@ -124,6 +165,9 @@ std::vector<SceneObject> objects_of(std::span<const u8> p, const Code &code, u32
                     o.y = rom_word(p, r + 4);
                     o.half_w = rom_word(p, r + 6);
                     o.half_h = rom_word(p, r + 8);
+                    o.points = {r + 10, 4, static_cast<int>(long_at(p, r + 10))};
+                    o.script = long_at(p, r + 14);
+                    o.drops = drops_of(p, o.script, true, o.hp.value);
                     *a0 += 22;
                 } else {
                     // type, -, two words, x, y, a word; from type 2 on, what
@@ -134,6 +178,9 @@ std::vector<SceneObject> objects_of(std::span<const u8> p, const Code &code, u32
                         o.hp = rom_byte(p, r + 12);
                         o.half_w = rom_word(p, r + 14);
                         o.half_h = rom_word(p, r + 16);
+                        o.points = {r + 18, 4, static_cast<int>(long_at(p, r + 18))};
+                        o.script = long_at(p, r + 22);
+                        o.drops = drops_of(p, o.script, false, o.hp.value);
                         *a0 += 26;
                     } else {
                         *a0 += 12;
@@ -3023,14 +3070,17 @@ CanPlaces can_places(std::span<const u8> p) {
 // A reward's routine: move.b #item, d0; moveq #0, d1 (or move.l #points,
 // d1); move.l #animation, d2; bra
 std::optional<BonusReward> can_reward(std::span<const u8> p, u32 at) {
-    if (word_at(p, at) != 0x103c) return std::nullopt;
+    if (at + 4 > p.size() || word_at(p, at) != 0x103c) return std::nullopt;
     BonusReward r;
     r.item = p[at + 3];
+    r.routine = at;
+    r.item_rom = rom_byte(p, at + 3);
     u32 a = at + 4, points = 0;
     if (word_at(p, a) == 0x7200) {
         a += 2;
     } else if (word_at(p, a) == 0x223c) {
         points = long_at(p, a + 2);
+        r.points_rom = {a + 2, 4, static_cast<int>(points)};
         a += 6;
     } else {
         return std::nullopt;
@@ -3038,6 +3088,13 @@ std::optional<BonusReward> can_reward(std::span<const u8> p, u32 at) {
     if (word_at(p, a) != 0x243c) return std::nullopt;
     // The points as the score has them: a digit a nibble.
     for (int s = 28; s >= 0; s -= 4) r.points = r.points * 10 + static_cast<int>((points >> s) & 15);
+    // Picked up (150f6, by the item at 1514e): 1 and 2 a gun (+54 of the
+    // player's slot) for 24 more counts of +5e (each 32 frames, at 15e66),
+    // 3 a dynamite (+4d, up to 99), 4 a life (+4c); the points go to the
+    // score first (14f5e).
+    static constexpr const char *kWhat[] = {"", "gun 1 for a while", "gun 2 for a while", "a dynamite",
+                                             "a life", "nothing", "points"};
+    if (r.item < 7) r.what = kWhat[r.item];
     const u32 list = long_at(p, a + 2);
     for (u32 l = list; l + 2 <= p.size() && r.frames.size() < 16; l += 2) {
         const u16 w = word_at(p, l);
@@ -3058,6 +3115,24 @@ std::vector<u8> without_cans(std::span<const u8> p, const CanPlaces &c) {
 }
 
 }  // namespace
+
+std::vector<BonusReward> object_drops(std::span<const u8> p) {
+    // 5ecc: move.w (a1)+, d3; move.l $1c(a0), d0; movem.l d0-d7/a0-a6, -(a7);
+    // move.w $46(a0), d0; add.w d0, $1c(a0); lsl.w #2, d3; lea table, a3;
+    // movea.l (a3,d3.w), a3; jsr (a3)
+    static constexpr std::array<int, 28> kDrop = {0x36, 0x19, 0x20, 0x28, 0x00, 0x1c, 0x48, 0xe7, 0xff, 0xfe,
+                                                  0x30, 0x28, 0x00, 0x46, 0xd1, 0x68, 0x00, 0x1c, 0xe5, 0x4b,
+                                                  0x47, 0xf9, -1,   -1,   -1,   -1,   0x26, 0x73};
+    std::vector<BonusReward> out;
+    const auto at = find(p, kDrop);
+    if (!at) return out;
+    for (u32 a = long_at(p, *at + 22); a + 4 <= p.size() && out.size() < 64; a += 4) {
+        const std::optional<BonusReward> r = can_reward(p, long_at(p, a));
+        if (!r) break;
+        out.push_back(*r);
+    }
+    return out;
+}
 
 BonusCans bonus_cans(std::span<const u8> p) {
     BonusCans out;
@@ -3899,7 +3974,7 @@ struct Write {
 //   a word under fff9  a tile, at the next cell
 //   fffb n             n bytes on
 //   fffa a b c d       a thing comes (debris: 5e90)
-//   fff9 n             a routine of the table at 5ef6 (the points it gives)
+//   fff9 n             a drop: the reward n of the table at 5ef6 (drops_of())
 //   fffd y h           its box's y offset and half height
 //   fffc               the step's end
 //   fffe, ffff         the last step's end (ffff: it goes)
@@ -4797,17 +4872,23 @@ SlotField thing_field(int table, int offset) {
                     "04 to 40, a multiple of 4: a long of the handler table at 18814 (04: an enemy's bullet, from "
                     "18880)."};
         return {"type", 0, S::Hex};
-    case 0x01: return {"flags", 0, S::Hex};
+    case 0x01:
+        if (table == 3) return {"flags", 0, S::Hex, "Bit 2: it's been shot to pieces (what stands on it falls)."};
+        return {"flags", 0, S::Hex};
     case 0x06: case 0x07: case 0x08: case 0x10: case 0x11: case 0x12: case 0x13: case 0x14: case 0x18: case 0x1c:
     case 0x24: case 0x28:
         return enemy_field(offset);
     // What falls, and what's thrown in an arc (08, 18a78), move alike.
-    case 0x20: return {"fall speed", 4, S::Fixed, "Added to y each frame, with y speed (and +2c)."};
-    case 0x2c: return {"more y speed", 4, S::Fixed, "Added to y each frame, with y speed and fall speed."};
-    case 0x3c: return {"weight", 4, S::Fixed, "Added to its fall speed each frame."};
+    case 0x20: if (table <= 2) return {"fall speed", 4, S::Fixed, "Added to y each frame, with y speed (and +2c)."}; break;
+    case 0x2c: if (table <= 2) return {"more y speed", 4, S::Fixed, "Added to y each frame, with y speed and fall speed."}; break;
+    case 0x3c: if (table <= 2) return {"weight", 4, S::Fixed, "Added to its fall speed each frame."}; break;
     case 0x38: if (table == 2) return {"where it lands", 0, S::Number, "It falls until its y passes this."}; break;
-    case 0x46: case 0x48: case 0x4a: if (table == 1) return enemy_field(offset); break;
-    case 0x40: if (table == 1) return {"points", 4, S::Bcd, "Added to the score of the player who shoots it."}; break;
+    case 0x46: case 0x48: case 0x4a: if (table == 1 || table == 3) return enemy_field(offset); break;
+    case 0x40:
+        if (table == 1) return {"points", 4, S::Bcd, "Added to the score of the player who shoots it."};
+        if (table == 2) return {"points", 4, S::Bcd, "Added to the score of the player who picks it up (15130)."};
+        return {"points", 4, S::Bcd};
+    case 0x44: case 0x4c: if (table == 3) return enemy_field(offset); break;
     default: break;
     }
     return {};

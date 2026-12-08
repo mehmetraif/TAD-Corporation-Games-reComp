@@ -151,12 +151,59 @@ are at 040800 + 0x600 × its place (005554, 00572e): 0x200 bytes to 085c3e, then
   only in a game, at each stage's first scene (0056da); it holds for as many
   frames as the word at 005784 says (60) or until a button.
 - Scene objects (what can be shot to pieces): 0822c0 on, 0x60 bytes each. Their
-  frame steps are run by 005d72; tile patch steps by 005bc6; debris by 005e90; the
-  points they give by the routines of table 005ef6. Falls: 006164 (a sprite
-  sinks), 006206 (tiles put in, then the foreground sinks), 00625a (the
-  foreground sinks); sinking itself is 0060e6 and 006198.
+  frame steps are run by 005d72; tile patch steps by 005bc6; debris by 005e90; what
+  they drop by the routines of table 005ef6 (see [Points and drops](#points-and-drops)).
+  Falls: 006164 (a sprite sinks), 006206 (tiles put in, then the foreground
+  sinks), 00625a (the foreground sinks); sinking itself is 0060e6 and 006198.
 - Scene 1-4's routine (00c4d4) only calls 030170. The older routine right after it
   (00c4dc) is dead: see [Unused](#unused-and-cut-content).
+
+### Points and drops
+
+A scene object's record (read by 005adc for tile objects, 005b26 for sprites)
+holds the points it gives and the script its hits run:
+
+| Kind | Record |
+|---|---|
+| tile objects (005adc) | type, hits, x, y, half width, half height (+0-+9); points (+10, a long of BCD digits, into the slot's +40); hit script (+14, into +14); place in video RAM (+18, into +34): 22 bytes |
+| sprites (005b26) | type, -, two words (+06, +08), x, y, a word (+0a): 12 bytes; from type 2 on also hits (+12), -, half width, half height, points (+18) and hit script (+22): 26 bytes |
+
+Each time its hits run out (+4c, reloaded from +03), the object runs its hit
+script on to the next stop, a word a command: 005b96 (from 005bce) for tile
+objects, 005d90 (from 005dc8) and 005e24 (from 005e36) for sprites.
+
+| Word | Command |
+|---|---|
+| 0000-7fff | tile objects: the next cell of its tiles; sprites: its picture (+08), then a stop |
+| ffff | it's gone (type 0); fffe: it stays as it is and takes no more hits |
+| fffd y h | its box's y offset and half height (+46, +4a) |
+| fffc | tile objects: a stop |
+| fffb n | tile objects: n bytes on in video RAM |
+| fffa a b c d | debris, in an enemy slot (005e90) |
+| fff9 i | a drop: 005ecc calls routine i of the table at 005ef6. Sprites take any other negative word for this, and drop nothing if an enemy broke them (+31 bit 2, set at 00609a and by the enemy move command at 01abdc) |
+
+The drop table 005ef6, 8 routines (its 5th to 7th the same as the 4th):
+
+| Index | Routine | Drop |
+|---|---|---|
+| 0, 1, 2 | 015204, 015216, 015228 | item 6 worth 1000, 5000, 7000 points |
+| 3-6 | 01523a | item 6 worth 10000 |
+| 7 | 0151c6 | item 2 |
+
+In bloodbroja the drops are at 006528 (1-1's first object: index 3 on its 12th
+hit), 00659e, 00667c, 006710, 00683a, 00686e, 0068a2, 0068d6 and on in the
+other scenes' scripts; the editor's Objects tab lists them per object.
+
+The item routines 0151b6-015270 (the same the bonus can's rewards call) are each
+`move.b #item, d0; moveq #0, d1` (or `move.l #points, d1`, the long at the
+routine's +6, e.g. 01520a); `move.l #animation, d2`; then 015280 puts the item in
+a falling slot (01a114, 0815a0 on): none while the enemy gauge (085c21) is 0.
+Picked up (0150f6), its points (+40) go to 085c18 and 014f5e adds them to the
+score of the player at 085c1c; then by its type (01514e): 1 and 2 a gun (+54 of
+the player's slot; +5e, its time, gets 0x18 more, 0x14 for item 2 while
+085c26 bit 4 is set, and counts down every 32 frames at 015e66; the gun picks
+the shot sound at 017184), 3 a dynamite (+4d, up to 99), 4 a life (+4c); 5
+and 6 nothing more. An enemy shot down gives its +40 the same way.
 
 ## Enemies
 
@@ -442,6 +489,7 @@ button skips it.
 | 085aee | the demo's input pointer |
 | 085b04, 085b44 | the top line's text; the high score table |
 | 085be4, 085bf6 | player 1's and player 2's score (BCD) and name entry, 0x12 bytes each |
+| 085c18, 085c1c | the points being given (a long of BCD digits) and the player they go to: 014f5e adds them to its score |
 | 085c20, 085c21 | the enemy gauge: full, left |
 | 085c24 | the first scene: a new game begins at the one after it (0xff: 1-1) |
 | 085c26 | scene flags: 6 the gauge is empty, 4 and 7 the boss's gauge |
@@ -460,7 +508,7 @@ How many things the program keeps at once, and where it stops.
 | sprite list entries | 256 of the board's 512 (08b000-08bfff, 8 bytes each; an entry is up to 8x8 tiles) | `cmpa.l #$08b800, a6` after each entry: 000eac (operand 000eae) in 000e64, 000f12 (operand 000f14) in 000ebc |
 | objects drawn | 64 slots at 0800a0 (fired things, players, their shots, falling things) and 67 at 0818a0 (enemies, scene objects) | 000d92, 000db8; the 67 go through 320 depth lists (084fd4) with 66 links (0857d4) |
 | enemies | 20 slots for the script and the red bird (01a0cc, down from 081fc0) and 7 more (01a0e4, up from 082020; called at 024dea and 024eda) | with none free the script waits a frame and tries again (018310-018318): no enemy is lost |
-| scene objects | 40 (0822c0) | each scene's routine has its own count |
+| scene objects | 92 (0822c0-084540): the first 40 drawn as sprites, those after them tile objects | each scene's setup puts its own in |
 | fired and thrown | 20 (01a0fc) | |
 | players' shots | 16 each | |
 | falling things | 8 | |

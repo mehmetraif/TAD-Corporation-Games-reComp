@@ -113,6 +113,7 @@ public:
     u32 cell_address(int layer, int col, int row) const override;
     void trace_writes(u32 from, u32 to, WriteTrace fn) override;
     std::vector<SlotTable> slot_tables() const override;
+    u32 points_given() const override { return 0x85c18; }
     SlotField slot_field(int table, int offset) const override;
     std::vector<SpriteInfo> frame_sprites(u32 frame, u32 attr) const override;
     u16 map_word(int, const Cell &c) const override { return static_cast<u16>(((c.colour & 15) << 12) | (c.code & 0xfff)); }
@@ -142,6 +143,7 @@ public:
         return bloodbro::set_debug_tools(rom(), on, free_from, out, error);
     }
     BonusCans bonus_cans() const override { return bloodbro::bonus_cans(rom()); }
+    std::vector<BonusReward> object_drops() const override { return bloodbro::object_drops(rom()); }
     PlayerLooks player_looks(std::span<const u8> dump) const override { return bloodbro::player_looks(rom(), dump); }
     bool set_player_looks(std::span<const u8> dump, const std::vector<PlayerLook> &looks, ScriptWrites &out,
                           std::string &error) const override {

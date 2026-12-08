@@ -41,6 +41,13 @@ struct SlotLife {
     // running; 0: none).
     int parent = -1;
     u32 parent_move = 0;
+    // Where the routine that wrote its type returns to (TracedWrite::
+    // returns_to): just after the call that put it in (0: not known).
+    u32 made_at = 0;
+    // The points it gave (Inspect::points_given(): as the game puts them for
+    // a player's score, the thing it wrote last): the frames since it began,
+    // and the points (BCD digits).
+    std::vector<std::pair<int, u32>> points;
     std::vector<TracedField> fields;  // by offset
     const TracedField *field(int offset) const;
 };

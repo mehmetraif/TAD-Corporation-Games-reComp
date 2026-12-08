@@ -77,6 +77,11 @@ void Board::trace_writes(u32 from, u32 to, WriteTrace fn) {
     trace_->from = from;
     trace_->to = to;
     trace_->fn = std::move(fn);
+    trace_->top = [this] {
+        const u32 sp = main_.regs().a[7] & 0xfffffe;
+        if (sp < 0x80000 || sp + 4 > 0x90000) return 0u;
+        return after_call(rom(), static_cast<u32>(ram_[(sp - 0x80000) >> 1]) << 16 | ram_[(sp + 2 - 0x80000) >> 1]);
+    };
     main_.attach(nullptr);
 }
 
@@ -485,8 +490,17 @@ std::vector<SlotTable> Board::slot_tables() const {
     fired.type_step = 4;
     // What drops and falls (run at 15022, whatever its type).
     SlotTable falling{"Falling", 0x815a0, ram::kSlotSize, 8};
-    return {enemies, fired, falling};
+    // What a scene's setup puts on screen to be shot to pieces (broken:
+    // +1 bit 2; the type stays): 92 slots up to 84540, the first 40 drawn
+    // as sprites (the loop at d86), those after them tile objects.
+    SlotTable objects{"Scene objects", 0x822c0, ram::kSlotSize, 92};
+    return {enemies, fired, falling, objects};
 }
+
+// The points: the score routine (14f5e) adds the long at 85c18 to the
+// player's (at 85c1c) +40, in BCD; its callers copy it from what gave them,
+// its +40 (an enemy shot down: 1a7ca, 1a87a; a falling thing picked up:
+// 15130; the bosses: 25080, 25118, 27a04, 27a28).
 
 // The tables of things that move, all of 0x60-byte slots laid out alike
 // (the draw routine reads them all the same way). Enemies: 818a0. What

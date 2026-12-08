@@ -89,6 +89,8 @@ bool set_debug_tools(std::span<const u8> program, const std::vector<bool> &on, u
 std::vector<CatalogExtra> catalog_extras(std::span<const u8> program, const std::vector<SceneInfo> &scenes);
 // Inspect::bonus_cans() and set_bonus_cans() on `program`.
 BonusCans bonus_cans(std::span<const u8> program);
+// Inspect::object_drops() of `program`.
+std::vector<BonusReward> object_drops(std::span<const u8> program);
 bool set_bonus_cans(std::span<const u8> program, const std::vector<BonusCan> &cans, u32 free_from, ScriptWrites &out,
                     std::string &error);
 // Inspect::player_looks() and set_player_looks() on `program` (the places
@@ -141,7 +143,7 @@ std::vector<int> scene_palette(std::span<const u8> program, int scene);
 // known).
 SlotField enemy_field(int offset);
 // The same of the other slot tables (Board::slot_tables(): 1 what is fired
-// and thrown, 2 what falls).
+// and thrown, 2 what falls, 3 the scene objects).
 SlotField thing_field(int table, int offset);
 
 // Where the program asks the sound board for a sound: the routine that

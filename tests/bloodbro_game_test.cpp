@@ -228,6 +228,14 @@ int main() {
             check(o[2].record == kRecords + 44 && o[2].slot == 0x822c0 && o[2].x.value == 128 &&
                       o[2].x.address == kRecords + 50 && o[2].hp.value == 8 && o[2].half_w.value == 56 && !o[2].tiles,
                   "then one of the other kind, its record going on from there, drawn as sprites");
+            check(o[0].points.address == kRecords + 10 && o[0].points.size == 4 && o[0].script == kTiles &&
+                      o[0].drops.size() == 1 && o[0].drops[0].which.value == 2 && o[0].drops[0].which.address == kTiles + 30 &&
+                      o[0].drops[0].hit == 32,
+                  "the tile object's points (a long of its record), its hit script and the drop in its second stage");
+            check(o[2].points.address == kRecords + 62 && o[2].script == kFrameScript && o[2].drops.size() == 1 &&
+                      o[2].drops[0].which.value == 3 && o[2].drops[0].which.address == kFrameScript + 22 &&
+                      o[2].drops[0].hit == 24,
+                  "the sprite object's: a picture a stage, so its drop in the third");
         }
         check(scenes[1].objects.empty() && !scenes[1].script, "1-2: no objects, no script");
 
@@ -1058,6 +1066,9 @@ int main() {
         // The reward: move.b 1(a1), d3; lsl.w #2, d3; lea table, a3;
         // movea.l (a3,d3.w), a3; jsr (a3). An item; 10000 points; 5000.
         put(kGive, {0x1629, 0x0001, 0xe54b, 0x47f9, 0, kTable, 0x2673, 0x3000, 0x4e93, 0x4e75});
+        // A scene object's drop (5ecc) from the same table.
+        put(kGive + 0x20, {0x3619, 0x2028, 0x001c, 0x48e7, 0xfffe, 0x3028, 0x0046, 0xd168, 0x001c, 0xe54b, 0x47f9, 0,
+                           kTable, 0x2673, 0x3000, 0x4e93, 0x4cdf, 0x7fff, 0x2140, 0x001c, 0x4e75});
         put(kGifts, {0x103c, 0x0001, 0x7200, 0x243c, 0, kGiftLooks, 0x4e75});
         put(kGifts + 16, {0x103c, 0x0006, 0x223c, 0x0001, 0x0000, 0x243c, 0, kGiftLooks + 4, 0x4e75});
         put(kGifts + 32, {0x103c, 0x0006, 0x223c, 0x0000, 0x5000, 0x243c, 0, kGiftLooks + 4, 0x4e75});
@@ -1080,6 +1091,13 @@ int main() {
                   c.rewards[1].item == 6 && c.rewards[1].points == 10000 &&
                   c.rewards[1].frames == std::vector<u32>{0x101, 0x102} && c.rewards[2].points == 5000,
               "bonus cans: their type, look and the rewards (item or points, a digit a nibble)");
+        {
+            const std::vector<BonusReward> d = bloodbro::object_drops(rom);
+            check(d.size() == 3 && d[0].item == 1 && !d[0].points_rom && d[0].item_rom.address == kGifts + 3 &&
+                      d[1].routine == kGifts + 16 && d[1].points == 10000 && d[1].points_rom.address == kGifts + 22 &&
+                      d[1].points_rom.value == 0x10000 && d[1].what == "points",
+                  "the objects' drops: the table 5ecc reads, where each routine has its item and points");
+        }
         check(c.cans.size() == 2 && c.cans[0].scene == 0 && c.cans[0].attr == 0x0102 && c.cans[0].x == 0x50 &&
                   c.cans[0].y == 0xa0 && c.cans[0].depth == 0xa8 && c.cans[0].first == 1 && c.cans[0].later == 2 &&
                   c.cans[1].scene == 2 && c.cans[1].x == 0x80 && c.own == std::vector<bool>{true, true, true},
