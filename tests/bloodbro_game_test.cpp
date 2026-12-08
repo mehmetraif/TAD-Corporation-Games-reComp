@@ -567,6 +567,60 @@ int main() {
     check(sc.calls.count(0x55) && sc.calls.at(0x55) == std::vector<u32>{0x3c62},
           "moves into the object between the code and the call are passed over");
     check(!sc.calls.count(0x13), "a jsr elsewhere isn't a sound call");
+    // move.w #$14, d0; bra.b to the move.w #$17, d0's call: both at that jsr.
+    snd.words(0x3c90, {0x303c, 0x0014, 0x6004, 0x303c, 0x0017, 0x4eb9, 0x0000, 0x3c00});
+    {
+        const bloodbro::SoundCalls sb = bloodbro::find_sound_calls(snd.bytes);
+        check(sb.calls.count(0x14) && sb.calls.at(0x14) == std::vector<u32>{0x3c9a} && sb.calls.count(0x17) &&
+                  sb.calls.at(0x17) == std::vector<u32>{0x3c9a},
+              "a code that branches to a shared call: asked for at that call");
+    }
+
+    std::printf("bloodbro: high scores\n");
+    {
+        Program hs = program();
+        constexpr u32 kInit = 0x3d00, kHud = 0x3d20, kScoreTable = 0x3e00, kHudText = 0x3f00;
+        hs.words(kInit, {0x41fa, static_cast<u16>(kScoreTable - kInit - 2), 0x43f9, 0x0008, 0x5b44, 0x7e27, 0x22d8});
+        hs.words(kHud, {0x41fa, static_cast<u16>(kHudText - kHud - 2), 0x43f9, 0x0008, 0x5b04, 0x7e1f, 0x32d8});
+        for (u32 i = 0; i < 20; ++i) {
+            u32 bcd = 0;  // 20000, 19900...
+            for (u32 n = 20000 - 100 * i, d = 0; d < 8; ++d, n /= 10) bcd |= (n % 10) << (4 * d);
+            hs.put_long(kScoreTable + 8 * i, bcd);
+            hs.words(kScoreTable + 8 * i + 4, {0x5441, static_cast<u16>(0x4411 + (i == 0 ? 2 : 0))});  // TAD, 1-1 (1-3 first)
+        }
+        for (u32 w = 0; w < 32; ++w) hs.words(kHudText + 2 * w, {static_cast<u16>(w >= 13 && w <= 20 ? 0x1030 + (w == 16) * 2 : 0x1002)});
+        const HighScores h = bloodbro::high_scores(hs.bytes);
+        check(h.entries.size() == 20 && h.entries[0].score == 20000 && h.entries[1].score == 19900 &&
+                  h.entries[0].name == "TAD" && h.entries[0].area == 0x13 && h.entries[19].area == 0x11 && h.all == 0x55,
+              "20 scores: BCD, 3 letters, the area");
+        std::vector<HighScore> want = h.entries;
+        want[0] = {523450, "XY", 0x55};
+        want[5].name = "A.!";
+        ScriptWrites out;
+        std::string error;
+        check(bloodbro::edit_high_scores(hs.bytes, want, out, error), "edited");
+        std::vector<u8> rom = hs.bytes;
+        for (const ScriptWrites::Write &w : out.writes) std::copy(w.bytes.begin(), w.bytes.end(), rom.begin() + w.address);
+        const HighScores back = bloodbro::high_scores(rom);
+        want[0].name = "XY ";
+        check(back.entries == want, "read back, a short name filled with spaces");
+        check(rom[kScoreTable] == 0x00 && rom[kScoreTable + 1] == 0x52 && rom[kScoreTable + 2] == 0x34 && rom[kScoreTable + 3] == 0x50,
+              "the score in BCD");
+        std::string hi;
+        for (u32 d = 0; d < 8; ++d) hi += static_cast<char>(rom[kHudText + 2 * (13 + d) + 1]);
+        check(hi == "00523450" && rom[kHudText + 26] == 0x10, "the top line's HI: the best, its colour kept");
+        want = h.entries;
+        want[3].name = "a#";
+        check(!bloodbro::edit_high_scores(hs.bytes, want, out, error), "a letter it can't show: refused");
+        want = h.entries;
+        want[3].score = 100000000;
+        check(!bloodbro::edit_high_scores(hs.bytes, want, out, error), "9 digits: refused");
+        want = h.entries;
+        want.pop_back();
+        check(!bloodbro::edit_high_scores(hs.bytes, want, out, error), "19 scores: refused");
+        check(bloodbro::high_scores(program().bytes).entries.empty(), "no table: none");
+    }
+
     snd.words(0x3c0a, {0x0013});
     check(bloodbro::find_sound_calls(snd.bytes).routine == 0 && bloodbro::find_sound_calls(snd.bytes).calls.empty(),
           "no such routine: no calls");

@@ -2120,6 +2120,434 @@ bool edit_attract(std::span<const u8> p, const Attract &flow, u32 free_from, Scr
     return true;
 }
 
+// The game around its scenes (game_flow()). From the start button (144f2):
+// the title fades out, then for each scene (1451e): its setup (565a) shows
+// the stage's card where a stage begins in a game (56da: each fourth scene,
+// its title on a picture of its own with sound 15; it fades in, stays $3c
+// frames or till a button, fades out), asks for the scene's music (57b2),
+// and the scene fades in (14584). The play (145aa) runs till $80058 bit 6:
+// once the enemy gauge is empty (15f0c), sounds 03 and 13 and the players
+// cheer (state 34: 16dea, an animation of 7 pictures $18 frames each, $30
+// in 5-4), then walk off along a path (17312) and set bit 6 as they're out
+// (173d4). A stage's last scene (x-4) brings its boss as the gauge empties
+// (15f62: its music by the stage, 173de: a gauge of its own, from a table
+// by the stage, another on Very hard); once that empties too, sound 18 and
+// the players cheer (state 38: 16eca, $20 frames a picture) and the scene
+// ends with no walk off (16fcc). Then it fades out (14686), and 5-4 goes
+// on to the ending (147b8). With no players left (147cc): sound 16, the
+// fade out and the attract mode. A player out whose score beats the
+// table's last gives it a name first (14b56, each frame of the play).
+namespace {
+
+// The calls of the fades, and whether each fades in.
+std::map<u32, bool> fade_calls(const Fades &fd) {
+    std::map<u32, bool> in;
+    for (const FadeRoutine &r : fd.routines)
+        for (const u32 c : r.calls) in[c] = r.in;
+    return in;
+}
+
+// The first call in [from, to) that fades in (`in`) or out: 0, none.
+u32 first_fade(const std::map<u32, bool> &calls, u32 from, u32 to, bool in) {
+    for (auto c = calls.lower_bound(from); c != calls.end() && c->first < to; ++c)
+        if (c->second == in) return c->first;
+    return 0;
+}
+u32 last_fade(const std::map<u32, bool> &calls, u32 from, u32 to, bool in) {
+    u32 at = 0;
+    for (auto c = calls.lower_bound(from); c != calls.end() && c->first < to; ++c)
+        if (c->second == in) at = c->first;
+    return at;
+}
+
+// move.w #n, d0 at `a` (n: the sound the next jsr asks for).
+RomValue sound_word(std::span<const u8> p, u32 a) {
+    return a + 4 <= p.size() && word_at(p, a) == 0x303c ? rom_word(p, a + 2) : RomValue{};
+}
+// Each move.w #n, d0 in [from, to).
+std::vector<RomValue> sound_words(std::span<const u8> p, u32 from, u32 to) {
+    std::vector<RomValue> out;
+    for (u32 a = from; a + 4 <= std::min<size_t>(to, p.size()); a += 2)
+        if (word_at(p, a) == 0x303c) out.push_back(rom_word(p, a + 2));
+    return out;
+}
+
+// The pictures of an animation list (1a460): words to the first 0 (one
+// below 0 loops).
+int pictures(std::span<const u8> p, u32 list) {
+    int n = 0;
+    for (u32 a = list; a + 2 <= p.size() && n < 256; a += 2) {
+        const u16 w = word_at(p, a);
+        if (w == 0 || (w & 0x8000)) break;
+        ++n;
+    }
+    return n;
+}
+
+FlowValue flow_value(std::string name, std::vector<RomValue> at, std::string about, int min = 0, int max = 255) {
+    FlowValue v;
+    v.name = std::move(name);
+    std::erase_if(at, [](const RomValue &r) { return !r; });
+    v.at = std::move(at);
+    v.about = std::move(about);
+    v.min = min;
+    v.max = max;
+    return v;
+}
+FlowValue sound_value(std::string name, RomValue at, std::string about) {
+    FlowValue v = flow_value(std::move(name), {at}, std::move(about), 0, 0xff);
+    v.hex = v.sound = true;
+    return v;
+}
+
+// cmpi.b #3 after the scene's place, then a game on: the stage's card.
+//   andi.b #3, d0; bne.w no_card; btst #7, $80058; beq.w no_card; move.w #s, d0
+constexpr std::array<int, 22> kCard = {0x02, 0x00, 0x00, 0x03, 0x66, 0x00, -1,   -1,   0x08, 0x39, 0x00,
+                                       0x07, 0x00, 0x08, 0x00, 0x58, 0x67, 0x00, -1,   -1,   0x30, 0x3c};
+// move.w #n, $80050; jsr wait: n frames, or till a button.
+constexpr std::array<int, 10> kHold = {0x33, 0xfc, -1, -1, 0x00, 0x08, 0x00, 0x50, 0x4e, 0xb9};
+// The play's end: btst #6, $80058; bne.b cleared; move.b $80820, d0; or.b $80ee0, d0
+constexpr std::array<int, 22> kPlayEnd = {0x08, 0x39, 0x00, 0x06, 0x00, 0x08, 0x00, 0x58, 0x66, -1,   0x10,
+                                          0x39, 0x00, 0x08, 0x08, 0x20, 0x80, 0x39, 0x00, 0x08, 0x0e, 0xe0};
+// Game over: move.w #s, d0; jsr sound; jsr; move.b #1, $86c5a
+constexpr std::array<int, 24> kOver = {0x30, 0x3c, -1,   -1,   0x4e, 0xb9, -1,   -1,   -1,   -1,   0x4e, 0xb9,
+                                       -1,   -1,   -1,   -1,   0x13, 0xfc, 0x00, 0x01, 0x00, 0x08, 0x6c, 0x5a};
+// move.b #$55, $85c29; jsr ending
+constexpr std::array<int, 10> kEnding = {0x13, 0xfc, 0x00, 0x55, 0x00, 0x08, 0x5c, 0x29, 0x4e, 0xb9};
+// The gauge empty: tst.b $85c21; bne.w; bsr.w; bset #6, $85c26
+constexpr std::array<int, 22> kClear = {0x4a, 0x39, 0x00, 0x08, 0x5c, 0x21, 0x66, 0x00, -1,   -1,   0x61,
+                                        0x00, -1,   -1,   0x08, 0xf9, 0x00, 0x06, 0x00, 0x08, 0x5c, 0x26};
+// The cheer's start (state 34): move.b #d, $11(a0); move.b #1, $12(a0);
+// move.b #0, $13(a0); move.l #list, $14(a0); cmpi.b #$54, $85c29; bne.b;
+// move.b #d54, $11(a0)
+constexpr std::array<int, 42> kCheer = {0x11, 0x7c, 0x00, -1,   0x00, 0x11, 0x11, 0x7c, 0x00, 0x01, 0x00,
+                                        0x12, 0x11, 0x7c, 0x00, 0x00, 0x00, 0x13, 0x21, 0x7c, -1,   -1,
+                                        -1,   -1,   0x00, 0x14, 0x0c, 0x39, 0x00, 0x54, 0x00, 0x08, 0x5c,
+                                        0x29, 0x66, 0x06, 0x11, 0x7c, 0x00, -1,   0x00, 0x11};
+// The boss beaten (state 38): move.b $85c29, d0; andi.b #$f, d0; cmpi.b #4,
+// d0; beq.b; move.b #d, $11(a0); bra.b; move.b #d4, $11(a0)
+constexpr std::array<int, 30> kBossCheer = {0x10, 0x39, 0x00, 0x08, 0x5c, 0x29, 0x02, 0x00, 0x00, 0x0f,
+                                            0x0c, 0x00, 0x00, 0x04, 0x67, 0x08, 0x11, 0x7c, 0x00, -1,
+                                            0x00, 0x11, 0x60, 0x06, 0x11, 0x7c, 0x00, -1,   0x00, 0x11};
+// The boss's gauge: bset #7, $85c26; bset #4, $85c26
+constexpr std::array<int, 16> kBossGauge = {0x08, 0xf9, 0x00, 0x07, 0x00, 0x08, 0x5c, 0x26,
+                                            0x08, 0xf9, 0x00, 0x04, 0x00, 0x08, 0x5c, 0x26};
+// The name entry's start: move.l $85bdc, d0 (the table's last); cmp.l 0(a6), d0
+constexpr std::array<int, 18> kEntry = {0x20, 0x39, 0x00, 0x08, 0x5b, 0xdc, 0xb0, 0xae, 0x00,
+                                        0x00, 0x65, 0x06, 0x44, 0xfc, 0x00, 0xfb, 0x4e, 0x75};
+// The high scores at power on: lea table(pc), a0; lea $85b44, a1; moveq #$27, d7; move.l (a0)+, (a1)+
+constexpr std::array<int, 14> kScoreInit = {0x41, 0xfa, -1, -1, 0x43, 0xf9, 0x00, 0x08, 0x5b, 0x44, 0x7e, 0x27, 0x22, 0xd8};
+// ... and the top line's text (the HI score among it): lea text(pc), a0; lea $85b04, a1; moveq #$1f, d7
+constexpr std::array<int, 14> kHudInit = {0x41, 0xfa, -1, -1, 0x43, 0xf9, 0x00, 0x08, 0x5b, 0x04, 0x7e, 0x1f, 0x32, 0xd8};
+constexpr int kScores = 20, kScoreSize = 8, kHiDigits = 13;  // the HI score's 8 digits: words 13-20 of the text
+constexpr u8 kAllArea = 0x55;
+constexpr std::string_view kNameLetters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.!- ";
+
+u32 pc_target(std::span<const u8> p, u32 at) { return at + 2 + static_cast<u32>(static_cast<s16>(word_at(p, at + 2))); }
+
+}  // namespace
+
+GameFlow game_flow(std::span<const u8> p, const std::vector<SceneInfo> &scenes) {
+    GameFlow g;
+    const std::optional<SceneTables> t = scene_tables(p);
+    const auto play = find(p, kPlayEnd);
+    if (!t || !play || scenes.empty()) return g;
+    const std::map<u32, bool> calls = fade_calls(fades(p));
+    const u32 L = static_cast<u32>(*play);
+    const u32 cleared = L + 10 + static_cast<u32>(static_cast<s8>(p[L + 9]));
+    const u32 scene_in = last_fade(calls, L > 0x100 ? L - 0x100 : 0, L, true);
+    const u32 start_out = scene_in ? last_fade(calls, scene_in > 0x100 ? scene_in - 0x100 : 0, scene_in, false) : 0;
+    const u32 scene_out = first_fade(calls, cleared, cleared + 0x100, false);
+
+    // The card, and the scene's music after it.
+    u32 card_in = 0, card_out = 0, music = 0;
+    RomValue card_sound, hold;
+    if (const auto c = find(p, kCard)) {
+        const u32 no_card = static_cast<u32>(*c + 6 + static_cast<s16>(word_at(p, *c + 6)));
+        card_sound = rom_word(p, static_cast<u32>(*c + 0x16));
+        card_in = first_fade(calls, static_cast<u32>(*c), no_card, true);
+        if (const auto h = find(p, kHold, card_in, no_card)) {
+            hold = rom_word(p, static_cast<u32>(*h + 2));
+            card_out = first_fade(calls, static_cast<u32>(*h), no_card, false);
+        }
+        music = no_card;
+    }
+    const RomValue scene_sound = sound_word(p, music);
+
+    // The scene's end.
+    std::vector<RomValue> clear_sounds, boss_music;
+    RomValue beaten_sound;
+    if (const auto k = find(p, kClear)) {
+        const u32 K = static_cast<u32>(*k);
+        // btst #2, $85c29; bne.b boss
+        u32 boss = 0;
+        for (u32 a = K + 22; a + 2 <= K + 0x40 && a + 2 <= p.size(); a += 2)
+            if (p[a] == 0x66 && word_at(p, a - 8) == 0x0839) {
+                boss = a + 2 + p[a + 1];
+                clear_sounds = sound_words(p, a + 2, boss);
+                break;
+            }
+        if (boss) {
+            const std::vector<RomValue> s = sound_words(p, boss, boss + 0x60);
+            if (s.size() >= 4) {
+                boss_music.assign(s.begin(), s.begin() + 3);
+                beaten_sound = s[3];
+            }
+        }
+    }
+    std::vector<RomValue> cheer, cheer_last;
+    int cheer_pictures = 0;
+    for (auto c = find(p, kCheer); c; c = find(p, kCheer, *c + 2)) {
+        cheer.push_back(rom_byte(p, static_cast<u32>(*c + 3)));
+        cheer_last.push_back(rom_byte(p, static_cast<u32>(*c + 0x27)));
+        if (!cheer_pictures) cheer_pictures = pictures(p, long_at(p, *c + 0x14));
+    }
+    std::vector<RomValue> boss_cheer;
+    int boss_pictures = 0;
+    for (auto c = find(p, kBossCheer); c; c = find(p, kBossCheer, *c + 2)) {
+        boss_cheer.push_back(rom_byte(p, static_cast<u32>(*c + 0x1b)));
+        // Player 2's sets $10 after it, whatever the scene (so its cheer is shorter).
+        u32 a = static_cast<u32>(*c + 0x1e);
+        if (word_at(p, a) == 0x117c && word_at(p, a + 4) == 0x0011) {
+            boss_cheer.push_back(rom_byte(p, a + 3));
+            a += 6;
+        }
+        for (u32 e = a + 0x20; a + 6 <= e; a += 2)
+            if (word_at(p, a) == 0x217c && !boss_pictures) boss_pictures = pictures(p, long_at(p, a + 2));
+    }
+    std::vector<RomValue> boss_gauge, boss_gauge_hard;  // by the stage
+    if (const auto b = find(p, kBossGauge)) {
+        std::vector<u32> tables;
+        for (u32 a = static_cast<u32>(*b + 16); a + 6 <= *b + 0x50 && tables.size() < 2; a += 2)
+            if (word_at(p, a) == 0x43f9) tables.push_back(long_at(p, a + 2));
+        if (tables.size() == 2)
+            for (u32 s = 0; s < 8 && tables[1] + s < p.size(); ++s) {
+                boss_gauge.push_back(rom_byte(p, tables[0] + s));
+                boss_gauge_hard.push_back(rom_byte(p, tables[1] + s));
+            }
+    }
+    const auto at = [](const std::vector<RomValue> &v, size_t i) { return i < v.size() ? v[i] : RomValue{}; };
+    const auto value_of = [](const std::vector<RomValue> &v) { return v.empty() ? 0 : v.front().value; };
+
+    // From the start button.
+    if (start_out)
+        g.start.push_back({"Title fades out", "A start button pressed: the title goes, and the game begins at its first scene.", 0,
+                           start_out, {}, 0});
+
+    for (size_t i = 0; i < scenes.size(); ++i) {
+        const SceneInfo &sc = scenes[i];
+        std::vector<FlowStep> st;
+        const bool card = i < t->intro.size() && (t->intro[i] & 3) == 0 && card_in && card_out;
+        const int stage = sc.look >= 0 ? sc.look >> 2 : static_cast<int>(i >> 2);
+        const bool boss = (sc.id & 4) != 0;
+        const bool last = t->block ? i + 1 == scenes.size() : sc.id == 0x54;
+        if (card) {
+            FlowStep s{"Stage " + std::to_string(sc.id >> 4) + "'s card",
+                       "Where a stage begins, in a game (not in a demo): the stage's title on a picture of its own, "
+                       "with a sound. It fades in, stays, and fades out; a button cuts it short.",
+                       card_in, card_out, {}, hold.value};
+            s.values.push_back(flow_value("frames it stays", {hold}, "Every stage's card: how long it stays once it has faded in.", 1, 0x7fff));
+            s.values.push_back(sound_value("its sound", card_sound, "Every stage's card asks for it as it comes."));
+            st.push_back(std::move(s));
+        }
+        {
+            FlowStep s{"Fades in", "The scene's picture from black; its music begins.", scene_in, 0, {}, 0};
+            s.values.push_back(sound_value("music", scene_sound, "Every scene asks for it as it's set up."));
+            st.push_back(std::move(s));
+        }
+        {
+            FlowStep s{"Play", "Till the enemy gauge is empty: its enemies come as the scene's enemy script sends them.", 0, 0, {}, -1};
+            s.values.push_back(flow_value("enemies to beat", {sc.gauge}, "This scene's enemy gauge (0: it ends at once)."));
+            st.push_back(std::move(s));
+        }
+        if (boss && !boss_music.empty()) {
+            const size_t m = sc.id <= 0x24 ? 0 : sc.id < 0x44 ? 1 : sc.id == 0x44 ? 2 : 0;
+            FlowStep s{"Boss",
+                       "The gauge empty, the stage's boss comes with its music and a gauge of its own, by the stage: "
+                       "beat that many of its parts.",
+                       0, 0, {}, -1};
+            s.values.push_back(flow_value("its gauge", {at(boss_gauge, static_cast<size_t>(stage))},
+                                          "The boss gauge of stage " + std::to_string(stage + 1) + " (and of every scene that has its place)."));
+            s.values.push_back(flow_value("on Very hard", {at(boss_gauge_hard, static_cast<size_t>(stage))},
+                                          "... when the difficulty is Very hard."));
+            s.values.push_back(sound_value("music", boss_music[m],
+                                           m == 0   ? "Stages 1, 2 and 5's bosses (stages up to 2, and past 4)."
+                                           : m == 1 ? "Stage 3's boss."
+                                                    : "Stage 4's boss."));
+            st.push_back(std::move(s));
+        }
+        if (boss && !last) {
+            const int d = value_of(boss_cheer);
+            FlowStep s{"Cheer",
+                       "The boss beaten: a sound, and the players cheer (" + std::to_string(boss_pictures) +
+                           " pictures); the scene ends as they're done, with no walk off.",
+                       0, 0, {}, boss_pictures * d};
+            s.values.push_back(sound_value("sound", beaten_sound, "As a boss is beaten (but 5-4's)."));
+            s.values.push_back(flow_value("frames a picture", boss_cheer,
+                                          "Each picture of the cheer, both players' (player 2's code sets it twice: both are changed).", 1, 255));
+            st.push_back(std::move(s));
+        } else {
+            const std::vector<RomValue> &delay = last ? cheer_last : cheer;
+            const int d = value_of(delay);
+            FlowStep s{"Cheer",
+                       std::string(last ? "The last boss beaten" : "The gauge empty") + ": what's left of the enemies goes, two sounds, "
+                           "and the players cheer (" + std::to_string(cheer_pictures) + " pictures).",
+                       0, 0, {}, cheer_pictures * d};
+            s.values.push_back(sound_value("sound", at(clear_sounds, 0), "As every scene ends (5-4 too)."));
+            s.values.push_back(sound_value("then", at(clear_sounds, 1), "... and with it."));
+            s.values.push_back(flow_value("frames a picture", delay,
+                                          last ? "Each picture of the cheer in 5-4, both players'."
+                                               : "Each picture of the cheer, both players' (every scene but 5-4).",
+                                          1, 255));
+            st.push_back(std::move(s));
+            st.push_back({"Walk off", "They walk off the picture along a path of the scene's; the scene ends as they're out.",
+                          0, 0, {}, -1});
+        }
+        st.push_back({last ? "Fades out, the end of the game" : "Fades out", last ? "Then the end of the game." : "Then the next scene.", 0,
+                      scene_out, {}, 0});
+        g.scenes.push_back(std::move(st));
+    }
+
+    // With the players out.
+    if (const auto e = find(p, kEntry)) {
+        RomValue time;
+        std::vector<RomValue> idle;
+        for (u32 a = static_cast<u32>(*e); a + 6 <= *e + 0x200 && a + 6 <= p.size(); a += 2) {
+            if (word_at(p, a) != 0x1d7c || p[a + 2] != 0) continue;
+            if (word_at(p, a + 4) == 0x000d && !time) time = rom_byte(p, a + 3);
+            if (word_at(p, a + 4) == 0x0010) idle.push_back(rom_byte(p, a + 3));
+        }
+        FlowStep s{"Name entry",
+                   "A player out of the game whose score beats the table's last gives it a name, at the top where the "
+                   "score was, while the game goes on: left and right go through the letters (A-Z . ! back and a space), a "
+                   "button takes one, start ends it. Its clock goes down 1 a 64 frames, and 8 times faster once "
+                   "nothing has been touched for a while; at 0 it ends as it is.",
+                   0, 0, {}, -1};
+        FlowValue clock = flow_value("its clock", {time}, "What the clock begins at (in BCD: 60 is 60).", 0, 0x99);
+        clock.hex = true;
+        s.values.push_back(std::move(clock));
+        s.values.push_back(flow_value("till it hurries", idle, "Clock counts with nothing touched before it goes 8 times faster.", 1, 255));
+        g.over.push_back(std::move(s));
+    }
+    if (const auto o = find(p, kOver, L, L + 0x400)) {
+        FlowStep s{"Game over", "No player left: a sound, the picture fades out, and the attract mode begins again.", 0,
+                   first_fade(calls, static_cast<u32>(*o), static_cast<u32>(*o + 0x80), false), {}, 0};
+        s.values.push_back(sound_value("sound", sound_word(p, static_cast<u32>(*o)), "As the game ends with no player left."));
+        g.over.push_back(std::move(s));
+    }
+
+    // After the last scene (1323c): its music, then six pictures one after
+    // another, each with a page of text under it; each fades in, stays its
+    // frames (move.b #n, $859ed) and fades out. The name entry goes on
+    // through them, and the last waits for it to end. No button cuts them.
+    if (const auto e = find(p, kEnding, L, L + 0x400)) {
+        const u32 E = long_at(p, *e + 10);
+        static constexpr std::array<const char *, 6> kNames = {"Treasure cave", "Close-up", "On horseback",
+                                                               "Into the sunset", "Staff", "The end"};
+        static constexpr std::array<const char *, 6> kAbout = {
+            "The players walk in the treasure cave (a picture for one player each, or both), with the first page of text.",
+            "Player 1 with the treasure, or both shaking hands; the second page.",
+            "The brothers on horseback; the third page.",
+            "They ride off: the picture scrolls under them (its layers at 1 and 2 pixels a frame); the fourth page.",
+            "The staff over the setting sun.",
+            "THE END; it waits for a name entry still going, then fades out and the attract mode begins."};
+        std::vector<FlowStep> pics;
+        u32 first_hold = 0;
+        for (u32 a = E; a + 8 <= E + 0x1000 && a + 8 <= p.size(); a += 2) {
+            if (word_at(p, a) == 0x13fc && p[a + 2] == 0 && long_at(p, a + 4) == 0x859ed) {
+                if (!first_hold) first_hold = a;
+                const size_t k = pics.size();
+                FlowStep s{k < kNames.size() ? kNames[k] : "Picture " + std::to_string(k + 1), k < kAbout.size() ? kAbout[k] : "",
+                           0, 0, {}, p[a + 3]};
+                s.values.push_back(flow_value("frames it stays", {rom_byte(p, a + 3)}, "Once it has faded in.", 1, 255));
+                pics.push_back(std::move(s));
+            } else if (!pics.empty()) {
+                const auto c = calls.find(a);
+                if (c == calls.end()) continue;
+                u32 &slot = c->second ? pics.back().fade_in : pics.back().fade_out;
+                if (!slot) slot = a;
+            }
+            if (word_at(p, a) == 0x4e75 && pics.size() >= 2 && pics.back().fade_in) break;  // its rts
+        }
+        if (first_hold) {
+            const std::vector<RomValue> m = sound_words(p, E, first_hold);
+            FlowStep s{"Music", "As the last scene ends: the ending's music; the players still in the game give their "
+                                "scores a name (Name entry) as it goes.",
+                       0, 0, {}, 0};
+            if (!m.empty()) s.values.push_back(sound_value("music", m.front(), "The ending's."));
+            g.ending.push_back(std::move(s));
+        }
+        for (FlowStep &s : pics) g.ending.push_back(std::move(s));
+    }
+    return g;
+}
+
+HighScores high_scores(std::span<const u8> p) {
+    HighScores h;
+    const auto init = find(p, kScoreInit);
+    if (!init) return h;
+    const u32 table = pc_target(p, static_cast<u32>(*init));
+    if (table + kScores * kScoreSize > p.size()) return h;
+    for (int i = 0; i < kScores; ++i) {
+        const u32 a = table + static_cast<u32>(i * kScoreSize);
+        HighScore e;
+        const u32 bcd = long_at(p, a);
+        for (int d = 7; d >= 0; --d) e.score = e.score * 10 + ((bcd >> (4 * d)) & 15) % 10;
+        for (int c = 0; c < 3; ++c) e.name += static_cast<char>(p[a + 4 + static_cast<u32>(c)]);
+        e.area = p[a + 7];
+        h.entries.push_back(std::move(e));
+    }
+    h.all = kAllArea;
+    h.letters = kNameLetters;
+    return h;
+}
+
+bool edit_high_scores(std::span<const u8> p, const std::vector<HighScore> &entries, ScriptWrites &out, std::string &error) {
+    out = {};
+    const auto init = find(p, kScoreInit);
+    if (!init) {
+        error = "The high score table wasn't found.";
+        return false;
+    }
+    if (entries.size() != kScores) {
+        error = "The table has 20 scores.";
+        return false;
+    }
+    const u32 table = pc_target(p, static_cast<u32>(*init));
+    std::vector<u8> rom(p.begin(), p.end());
+    for (int i = 0; i < kScores; ++i) {
+        const HighScore &e = entries[static_cast<size_t>(i)];
+        if (e.score > 99999999) {
+            error = "A score has 8 digits at most.";
+            return false;
+        }
+        if (e.name.size() > 3 || e.name.find_first_not_of(kNameLetters) != std::string::npos) {
+            error = "A name has 3 letters: A-Z, 0-9, . ! - or a space.";
+            return false;
+        }
+        if (e.area < 0 || e.area > 0xff) {
+            error = "An area is a scene's (or all).";
+            return false;
+        }
+        const u32 a = table + static_cast<u32>(i * kScoreSize);
+        u32 bcd = 0;
+        for (u32 n = e.score, d = 0; d < 8; ++d, n /= 10) bcd |= (n % 10) << (4 * d);
+        for (int b = 0; b < 4; ++b) rom[a + static_cast<u32>(b)] = static_cast<u8>(bcd >> (24 - 8 * b));
+        for (int c = 0; c < 3; ++c)
+            rom[a + 4 + static_cast<u32>(c)] = static_cast<u8>(c < static_cast<int>(e.name.size()) ? e.name[static_cast<size_t>(c)] : ' ');
+        rom[a + 7] = static_cast<u8>(e.area);
+    }
+    // The top line's HI score, shown till a game puts its own there: the best.
+    if (const auto hud = find(p, kHudInit)) {
+        const u32 digits = pc_target(p, static_cast<u32>(*hud)) + 2 * kHiDigits;
+        bool ok = digits + 16 <= p.size();
+        for (u32 d = 0; ok && d < 8; ++d) ok = p[digits + 2 * d + 1] >= '0' && p[digits + 2 * d + 1] <= '9';
+        for (u32 d = 0, n = entries[0].score; ok && d < 8; ++d, n /= 10) rom[digits + 2 * (7 - d) + 1] = static_cast<u8>('0' + n % 10);
+    }
+    changes(p, rom, out);
+    return true;
+}
+
 bool add_scene(std::span<const u8> p, int scene, bool empty, u32 free_from, ScriptWrites &out, std::string &error) {
     out = {};
     const std::vector<SceneInfo> scenes = find_scenes(p);
@@ -3450,6 +3878,13 @@ SoundCalls find_sound_calls(std::span<const u8> p) {
         else if (at >= 2 && p[at - 2] == 0x70) code = p[at - 1];
         if (code >= 0) out.calls[code].push_back(a);
     }
+    // move.w #n, d0; bra.b to a call shared by a few (the bosses' music, 15f82).
+    for (u32 a = 0; a + 6 <= p.size(); a += 2) {
+        if (word_at(p, a) != 0x303c || p[a + 4] != 0x60 || p[a + 5] == 0 || p[a + 5] == 0xff) continue;
+        const u32 to = a + 6 + static_cast<u32>(static_cast<s8>(p[a + 5]));
+        if (word_at(p, to) == 0x4eb9 && long_at(p, to + 2) == out.routine) out.calls[word_at(p, a + 2) & 0xff].push_back(to);
+    }
+    for (auto &[code, at] : out.calls) std::sort(at.begin(), at.end());
     return out;
 }
 

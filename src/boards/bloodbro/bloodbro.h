@@ -129,6 +129,11 @@ public:
     bool edit_attract(const Attract &flow, u32 free_from, ScriptWrites &out, std::string &error) const override {
         return bloodbro::edit_attract(rom(), flow, free_from, out, error);
     }
+    GameFlow game_flow() const override { return bloodbro::game_flow(rom(), scenes_); }
+    HighScores high_scores() const override { return bloodbro::high_scores(rom()); }
+    bool edit_high_scores(const std::vector<HighScore> &entries, ScriptWrites &out, std::string &error) const override {
+        return bloodbro::edit_high_scores(rom(), entries, out, error);
+    }
     Fades fades() const override { return bloodbro::fades(rom()); }
     bool edit_fades(const Fades &fades, u32 free_from, ScriptWrites &out, std::string &error) const override {
         return bloodbro::edit_fades(rom(), fades, free_from, out, error);

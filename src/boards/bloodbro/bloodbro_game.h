@@ -76,6 +76,11 @@ bool edit_demos(std::span<const u8> program, const std::vector<DemoEdit> &demos,
                 std::string &error);
 Attract attract(std::span<const u8> program);
 bool edit_attract(std::span<const u8> program, const Attract &flow, u32 free_from, ScriptWrites &out, std::string &error);
+// Inspect::game_flow(), high_scores() and edit_high_scores() on `program`.
+GameFlow game_flow(std::span<const u8> program, const std::vector<SceneInfo> &scenes);
+HighScores high_scores(std::span<const u8> program);
+bool edit_high_scores(std::span<const u8> program, const std::vector<HighScore> &entries, ScriptWrites &out,
+                      std::string &error);
 // Inspect::fades() and edit_fades() on `program`.
 Fades fades(std::span<const u8> program);
 bool edit_fades(std::span<const u8> program, const Fades &fades, u32 free_from, ScriptWrites &out, std::string &error);

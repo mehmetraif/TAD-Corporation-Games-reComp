@@ -507,6 +507,51 @@ struct Attract {
     int select_hold = -1, select_next = -1, select_back = -1;
 };
 
+// A number of the game's flow (GameFlow) that the editor can change in the
+// program ROM: the same number at each place in `at` (both players' code...).
+struct FlowValue {
+    std::string name;          // "frames it stays"
+    std::vector<RomValue> at;  // where the ROM has it; the first is the one shown
+    std::string about;
+    bool hex = false;          // shown in hex: a sound's code, a count in BCD
+    bool sound = false;        // a sound's code (Inspect::sounds()): it can be played
+    int min = 0, max = 255;
+};
+// A step of what the game runs through: a screen, a fade, a part of a scene.
+struct FlowStep {
+    std::string name;
+    std::string about;
+    u32 fade_in = 0, fade_out = 0;  // its calls of the fades (Fades), 0: none
+    std::vector<FlowValue> values;
+    int frames = -1;  // the frames it takes as the ROM has it now, its fades not counted; -1: as it's played
+};
+// The game from the coin to its end (Inspect::game_flow()), around the
+// attract mode (Attract): how a game begins, each scene's steps (its
+// stage's card, its fades, the play, its end), what comes when the
+// players are out, and the end of the game after the last scene.
+struct GameFlow {
+    std::vector<FlowStep> start;                // from the start button to the first scene
+    std::vector<std::vector<FlowStep>> scenes;  // each scene's (Inspect::scenes()), in the order they come
+    std::vector<FlowStep> over;                 // the players out: the name entry, game over
+    std::vector<FlowStep> ending;               // after the last scene
+    explicit operator bool() const { return !scenes.empty(); }
+};
+
+// The high score table the game begins with (Inspect::high_scores()), as
+// its program ROM has it: the best first. A game puts a score that beats
+// the last into it, in its place, and the player gives it a name.
+struct HighScore {
+    u32 score = 0;     // as the game shows it (0 to 99999999)
+    std::string name;  // 3 letters
+    int area = 0;      // the scene it got to, as SceneInfo::id (0x13: 1-3); `all` past the last
+    bool operator==(const HighScore &) const = default;
+};
+struct HighScores {
+    std::vector<HighScore> entries;  // empty: not known
+    int all = -1;                    // the area of a score that got to the end ("ALL")
+    std::string letters;             // what a name can have
+};
+
 // The sound board on its own, from its reset: it plays what it is asked for
 // as the game asks for it.
 class SoundTest {
@@ -725,6 +770,17 @@ public:
     virtual bool edit_fades(const Fades &fades, u32 free_from, ScriptWrites &out, std::string &error) const {
         (void)fades, (void)free_from, (void)out;
         error = "This game's fades aren't known.";
+        return false;
+    }
+    // The game around its scenes: the steps, with the numbers the editor
+    // can change in place (RomValue) and the fades' calls.
+    virtual GameFlow game_flow() const { return {}; }
+    // The high score table it begins with, and the writes that make it
+    // `entries` (in place: the same count).
+    virtual HighScores high_scores() const { return {}; }
+    virtual bool edit_high_scores(const std::vector<HighScore> &entries, ScriptWrites &out, std::string &error) const {
+        (void)entries, (void)out;
+        error = "This game's high scores aren't known.";
         return false;
     }
 };

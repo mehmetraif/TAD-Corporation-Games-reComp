@@ -77,7 +77,8 @@ games' own graphics. `scripts/editor-screenshots.sh` takes them again.
 | Lists | In the Scenes, Enemies, Objects and Sprites lists, Up and Down pick the row before or after (Shift+Up and Shift+Down grow a run picked, where Shift+click does), Home and End the first and last, while the list's window has the keyboard. A scene picked this way shows on the game where the timeline plays it (or a new game is all the timeline holds), else only in the tabs. |
 | Scenes | Blood Bros. only: the game's scenes, where new games begin, and each scene's enemy script and objects. See below. |
 | Database | Blood Bros. only: what each level brings, found by playing it, with each thing moving as it does in the game. See below. |
-| Attract | Blood Bros. only: the attract mode's demos, recording new ones, and its screens (Windows menu). See below. |
+| Flow | Blood Bros. only: what the game runs through, the attract mode, a game scene by scene and its end, with their fades and numbers; and the attract mode's demos, recording new ones (Windows menu). See below. |
+| High scores | Blood Bros. only: the high score table the game begins with (Windows menu). See below. |
 | Fades | Blood Bros. only: the game's fades of the palette, in and out (Windows menu). See below. |
 | Sounds | Blood Bros. only: every sound the sound program has, which of them the game asks for, and the OKI's samples; each plays and goes out as a WAV. See below. |
 | Memory | The main CPU's work RAM as the game has it now, 16 bytes a row (Windows menu). The places the editor knows are tinted; hover over a byte for its name and what it's for, or pick one from the list. Click a byte and type a value: see *RAM edits* below. |
@@ -473,11 +474,59 @@ the game: a thing the scan never met isn't there, and a scan that played
 differently may count differently. A scene cleared quickly can leave out
 what comes late in it.
 
-## The attract mode
+## The game's flow
 
 Blood Bros. shows its attract mode until a coin goes in: a loop of
-screens, the last one a demo. The **Attract** window (Windows menu) has
-both.
+screens, the last one a demo. A game then runs through its scenes, and
+after the last its ending. The **Flow** window (Windows menu) has all of
+it: *Sequence* lists the steps, *Demos* the attract mode's demos.
+
+**Sequence.** Three parts, each a row that opens on its steps:
+
+- *Attract*: the attract mode's screens (below).
+- *Game*: the title fading out as a start button is pressed; each scene,
+  a row that opens on its own steps; the *Name entry* and *Game over*.
+  A scene's steps, as the game runs them:
+  1. *Stage N's card*, where a stage begins, in a game: the stage's title
+     on a picture of its own, with its sound. It fades in, stays (60
+     frames, or until a button), and fades out.
+  2. *Fades in*: the scene's picture, as its sound plays.
+  3. *Play*: until the enemy gauge is empty.
+  4. *Boss*, in a stage's last scene: the boss comes with its music and a
+     gauge of its own (one for each stage, another on *Very hard*).
+  5. *Cheer*: what's left of the enemies goes, two sounds, and the players
+     cheer (7 pictures, 24 frames each; 48 in 5-4). A boss beaten (but
+     5-4's) has a sound of its own and a cheer of 32 frames a picture,
+     and the scene ends there.
+  6. *Walk off*: they walk off the picture; the scene ends as they're out.
+  7. *Fades out*: then the next scene, or after 5-4 the end of the game.
+- *End game*: the ending's music, then six pictures, each with its text:
+  the treasure cave, a close-up, the brothers on horseback, riding into
+  the sunset, the staff, THE END. Each fades in, stays and fades out; no
+  button cuts them. The last waits for a name entry still going.
+
+*Fade in* and *Fade out* show each step's fades (through grey or not, how
+many frames at most; *cut*: at once). A fade's button changes that call's
+fade alone (a fade of its own, marked `*`); *As the routine fades* gives
+it back the one the Fades window sets for all. *Frames* adds what's fixed:
+the frames a step stays and its fades, as their routines count them (a
+busy game can be slower: the ending's fades take about twice as long);
+*as played* where the players decide. A scene's row adds up its steps.
+
+Pick a step for its numbers under the list, each changed in place in the
+program ROM: how long a card or a picture of the ending stays, the
+cheer's frames a picture, a boss's gauge, the clock of the name entry, and
+the sounds (*Play* plays one). Some are shared: the card's are every
+stage's, the cheer's every scene's (both players' code: all its places
+change). The timeline runs again from where the change shows.
+
+**Name entry.** A player out of the game whose score beats the table's
+last gives it a name while the game goes on, at the top where the score
+was: left and right go through the letters (A-Z, `.`, `!`, back and a
+space), a button takes one, the player's start ends it. Its clock begins at 60 and goes down 1
+every 64 frames, 8 times faster once nothing has been touched for 7 of
+its counts; at 0 the name ends as it is. The score goes into the table in
+its place. In the ending, the players still in the game give theirs.
 
 **Demos.** A demo isn't played by the program: it plays back controls
 recorded on the PCB, both players' (each change of the inputs and how
@@ -512,8 +561,9 @@ when it's full, the demo is added there. A demo plays what was recorded:
 if its scene changes after, the players do the same things, which may no
 longer fit.
 
-**Screens.** The screens in their order: *High scores*, *Notice*, *TAD
-logo*, *Title* and *Demo* (the next demo of the list each time).
+**The attract mode's screens.** Under *Attract* in the sequence, in
+their order: *High scores*, *Notice*, *TAD logo*, *Title* and *Demo* (the
+next demo of the list each time).
 Move them, *Duplicate* one (two *Demo* screens: two demos in a row),
 *Delete* one or add one back; *As the game has them* puts them back.
 
@@ -533,10 +583,21 @@ turn one on. Each fades in on its own; they fade out with the Notice.
   "Scene ?": tap button 1 for the next scene and button 2 for the one
   before (counted from 1), still holding a direction. Let go of all to
   leave; the next game begins at that scene. *Scene select's controls*
-  under the list changes what's held (any controls of either player,
+  (under the list, opened) changes what's held (any controls of either player,
   nothing else held with them) and which of player 1's buttons or
   directions go to the next scene and back.
 - *FBI notice*: the FBI's "Winners don't use drugs".
+
+## High scores
+
+The **High scores** window (Windows menu) has the table Blood Bros.
+begins with at power on: 20 scores, each with a name of 3 letters and how
+far it got (a scene, or *ALL* past the last). A game's scores come into
+it in their place until the power goes off. Change a name (A-Z, 0-9, `.`,
+`!`, `-` or a space), a score (8 digits at most) or an area; the best is
+also the HI score at the top before the first game, and it changes with
+it. The game needs them best first: *Sort* puts them in order. *As the
+game has it* puts the table back.
 
 ## Fades
 
@@ -553,8 +614,8 @@ from, and how it fades: *Through grey* or not, a step of each part every
 1, 2, 4, 8 or 16 frames, or *Cut* (no fade: the colours, or black, at
 once). Under each, a strip of the colours on Game fades as it would.
 *As the game has it* puts one back. A changed routine jumps to a copy of
-itself in the free space that fades as asked; a screen of the attract
-mode with a fade of its own (Attract, Screens) calls a copy of its own.
+itself in the free space that fades as asked; a call with a fade of its
+own (Flow, Sequence) calls a copy of its own.
 
 ## Sounds
 
