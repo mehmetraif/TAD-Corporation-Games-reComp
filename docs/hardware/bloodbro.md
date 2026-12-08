@@ -78,3 +78,10 @@ half is bank 0, selected at reset.
 The bootlegs (`weststry`, `weststrya`) have other video and sound hardware and
 are not supported. Sky Smasher runs on the same board but is Nihon System's
 game, not TAD's.
+
+## The program
+
+[bloodbro-program.md](bloodbro-program.md) says what is where in the game's
+ROMs: the chip and address of each routine, table and piece of data found, the
+scenes, enemies, rank, attract mode, ending, unused code and leftovers, and the
+work RAM.

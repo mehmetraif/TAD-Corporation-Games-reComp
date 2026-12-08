@@ -3276,7 +3276,7 @@ std::vector<RamName> ram_names() {
     return {
         {0x8004e, 2, "frame count", "Goes up by 1 a frame (a46). The script's f9-ff steps test its low byte."},
         {0x8004f, 1, "frame count, low byte", "Tested by the script's f9-ff steps (if it & n), and bit 0 by the hit tests (every other frame)."},
-        {0x80052, 1, "random byte", "The low byte of the random number at 80054, drawn again by 4f0. The script's f8 steps test a bit."},
+        {0x80052, 1, "random byte", "The low byte of the random number at 80054, drawn again each frame by 500 (from the interrupt). The script's f8 steps test a bit."},
         {0x80054, 4, "random number"},
         {0x80058, 1, "game flags", "Bit 7: a game is on. Bit 2: two play. Bits 0-2: the attract mode's demo."},
         {0x8005a, 1, "rank", "How hard the game is now: set as a scene begins (by the scene, the difficulty, more with two players), "

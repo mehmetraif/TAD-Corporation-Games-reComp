@@ -186,7 +186,7 @@ Release archives (`TADreComp-<version>-LINUX_ARM64`, `LINUX_X86_64`, `WINDOWS_X6
 | `src/recomp` | `tadrecomp-gen`: the 68000 recompiler (the code it generates runs on `src/cpu/m68k/m68k_native.h`) |
 | `src/editor` | `tadedit`: the graphics editor (Dear ImGui) and its model |
 | `tests` | ROM set tests, a test per board on hand-made programs, the editor's tests and demo set, the recompiler's lockstep tests, CPU test runners (`scripts/fetch-cpu-tests.sh` fetches their data) |
-| `docs/hardware` | hardware notes |
+| `docs/hardware` | hardware notes; `bloodbro-program.md`: what is where in Blood Bros.' ROMs |
 | `docs/images` | the editor's screenshots (`scripts/editor-screenshots.sh` takes them again) |
 
 ## License
