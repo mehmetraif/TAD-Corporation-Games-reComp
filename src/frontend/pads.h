@@ -1,0 +1,49 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Gamepads (SDL3), as tadrecomp and tadedit read them: each pad a player's,
+// its buttons as a settings file's [gamepad1] and [gamepad2] name them (as
+// OSD/OS writes them: SDL gamepad button names, or lefttrigger/righttrigger,
+// or none), the player of each kind of pad from [controllers].
+#pragma once
+
+#include <SDL3/SDL.h>
+
+#include <string>
+#include <vector>
+
+#include "boards/game.h"
+#include "frontend/options.h"
+
+namespace tad::frontend {
+
+class Pads {
+public:
+    ~Pads();
+    // The actions of each player's pads ([gamepadN]), the defaults where
+    // `ini` has none: with `fill`, written into it. True: something was
+    // filled in.
+    bool load(Ini &ini, bool fill);
+    void added(SDL_JoystickID id);
+    void removed(SDL_JoystickID id);
+    // What the pads hold, added to `in`. With `trackball`, each pad's right
+    // stick rolls its player's trackball.
+    void read(Inputs &in, bool trackball) const;
+    // The pads in: "name: player N".
+    std::vector<std::string> names() const;
+
+private:
+    struct Binding {
+        u32 control = 0;
+        SDL_GamepadButton button = SDL_GAMEPAD_BUTTON_INVALID;
+        SDL_GamepadAxis axis = SDL_GAMEPAD_AXIS_INVALID;
+    };
+    struct Pad {
+        SDL_Gamepad *pad = nullptr;
+        SDL_JoystickID id = 0;
+        int player = 0;
+    };
+    Ini ini_;  // its [controllers]
+    std::vector<Binding> bindings_[2];
+    std::vector<Pad> pads_;
+};
+
+}  // namespace tad::frontend

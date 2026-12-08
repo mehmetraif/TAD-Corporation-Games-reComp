@@ -242,6 +242,21 @@ int main(int argc, char **argv) {
            "a control held where nothing more was played records from there");
     expect(picture(game) == truth(check, t, 246), "the game goes on with it");
 
+    // A trackball rolled: kept with the frame, saved and loaded.
+    Inputs rolling;
+    rolling.trackball_x[0] = 7;
+    rolling.trackball_y[1] = -2;
+    t.advance(rolling);
+    expect(t.length() == 247 && t.played_from(246), "a roll is played");
+    {
+        const std::filesystem::path rolls = std::filesystem::temp_directory_path() / "tad_timeline_roll.txt";
+        Timeline v(check);
+        expect(t.save(rolls, error) && v.load(rolls, error) && v.length() == 247 && v.inputs(246).trackball_x[0] == 7 &&
+                   v.inputs(246).trackball_y[1] == -2 && v.inputs(246).trackball_x[1] == 0,
+               "a roll: saved and loaded");
+        std::filesystem::remove(rolls);
+    }
+
     std::printf("%s: %d frames, %zu snapshots (%zu KiB): %s\n", roms.string().c_str(), frames, t.snapshot_count(),
                 t.snapshot_bytes() / 1024, failures ? "FAILED" : "ok");
     return failures ? 1 : 0;

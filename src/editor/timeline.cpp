@@ -35,6 +35,11 @@ bool same_controls(const Inputs &a, const Inputs &b) {
 
 bool any(const Inputs &in) { return in.player[0] || in.player[1] || in.service; }
 
+// The trackballs moved.
+bool rolled(const Inputs &in) {
+    return in.trackball_x[0] || in.trackball_y[0] || in.trackball_x[1] || in.trackball_y[1];
+}
+
 void picture(const Game &game, std::vector<u32> &t) {
     const VideoInfo v = game.video();
     t.resize(static_cast<size_t>(Timeline::kThumbW) * Timeline::kThumbH);
@@ -267,12 +272,12 @@ const std::vector<u32> *Timeline::section_picture(int start) const {
 
 bool Timeline::played_from(int f) const {
     for (int i = std::max(f, 0); i < length(); ++i)
-        if (any(inputs_[static_cast<size_t>(i)])) return true;
+        if (any(inputs_[static_cast<size_t>(i)]) || rolled(inputs_[static_cast<size_t>(i)])) return true;
     return false;
 }
 
 void Timeline::advance(const Inputs &live) {
-    if (current_ < length() && any(live) && !played_from(current_)) cut(current_);
+    if (current_ < length() && (any(live) || rolled(live)) && !played_from(current_)) cut(current_);
     if (current_ >= length()) {
         // Past the end: what is played becomes the timeline.
         inputs_.resize(static_cast<size_t>(current_));
@@ -495,6 +500,11 @@ bool Timeline::save(const std::filesystem::path &path, std::string &error) const
     for (int lane = 0; lane < static_cast<int>(kLanes.size()); ++lane)
         for (const Press &p : presses(lane))
             out << "press " << kLanes[static_cast<size_t>(lane)].name << " " << p.start << " " << p.length << "\n";
+    // The trackballs' movement, frame by frame.
+    for (size_t f = 0; f < inputs_.size(); ++f)
+        for (int p = 0; p < 2; ++p)
+            if (inputs_[f].trackball_x[p] || inputs_[f].trackball_y[p])
+                out << "roll " << p + 1 << " " << f << " " << inputs_[f].trackball_x[p] << " " << inputs_[f].trackball_y[p] << "\n";
     if (!out) {
         error = "can't write " + path.string();
         return false;
@@ -549,6 +559,17 @@ bool Timeline::load(const std::filesystem::path &path, std::string &error) {
                 return false;
             }
             pokes[f][static_cast<u32>(std::stoul(address, nullptr, 16))] = static_cast<u8>(std::stoul(value, nullptr, 16));
+            continue;
+        }
+        if (word == "roll") {
+            int player = 0, f = -1, dx = 0, dy = 0;
+            if (!(words >> player >> f >> dx >> dy) || player < 1 || player > 2 || f < 0) {
+                error = path.string() + ":" + std::to_string(number) + ": not a trackball's movement";
+                return false;
+            }
+            if (static_cast<size_t>(f) >= inputs.size()) inputs.resize(static_cast<size_t>(f) + 1);
+            inputs[static_cast<size_t>(f)].trackball_x[player - 1] = dx;
+            inputs[static_cast<size_t>(f)].trackball_y[player - 1] = dy;
             continue;
         }
         if (word == "length") {

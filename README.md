@@ -92,6 +92,7 @@ Gamepads:
 - D-pad or left stick to move.
 - Buttons: A, B, X; Back is coin, Start is start.
 - On trackball sets, the mouse or the right stick rolls the trackball.
+- `tadedit`'s Game window takes the same pads (and the mouse as trackball, with a button there).
 
 Every binding can be changed in `settings.ini`:
 - `[keyboard]`: SDL key names, comma-separated.

@@ -40,6 +40,7 @@
 #include "editor/timeline.h"
 #include "frontend/controls.h"
 #include "frontend/options.h"
+#include "frontend/pads.h"
 #include "frontend/png.h"
 #include "imgui.h"
 #include "imgui_internal.h"  // the windows, for a script's "windows" dump
@@ -581,6 +582,13 @@ private:
     bool step_ = false;
     bool sound_ = true;
     bool game_focus_ = false;
+    // Gamepads (as tadrecomp reads them, with the settings file's
+    // [gamepadN] if one was given), and on a trackball game, the mouse:
+    // held (relative mode) till Esc, it rolls player 1's trackball.
+    frontend::Pads pads_;
+    bool ball_held_ = false;
+    float ball_dx_ = 0, ball_dy_ = 0;
+    void hold_ball(bool on);
     Texture game_tex_{SDL_PIXELFORMAT_XRGB8888};
     bool sprite_boxes_ = true;
     int hot_sprite_ = -1;  // SpriteInfo::index of the open sprite
@@ -893,7 +901,7 @@ Shell::~Shell() {
 }
 
 bool Shell::init(const Options &o, std::string &error) {
-    if (!SDL_Init(SDL_INIT_VIDEO)) {
+    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
         error = std::string("SDL: ") + SDL_GetError();
         return false;
     }
@@ -1074,7 +1082,29 @@ bool App::init(std::string &error) {
     // On a game the editor knows, its hit boxes say more than the sprites'.
     if (!doc_.inspect().scenes().empty()) sprite_boxes_ = false;
     timeline_path_ = work_dir() / (std::string(session_.set.def->name) + ".tadtimeline");
+
+    // The pads: their buttons as the settings file has them; those in
+    // already (their events went by before this set was opened).
+    frontend::Ini ini;
+    if (!o_.settings.empty()) ini.load(o_.settings);
+    pads_.load(ini, false);
+    int count = 0;
+    if (SDL_JoystickID *ids = SDL_GetGamepads(&count)) {
+        for (int i = 0; i < count; ++i) pads_.added(ids[i]);
+        SDL_free(ids);
+    }
     return true;
+}
+
+void App::hold_ball(bool on) {
+    if (on == ball_held_) return;
+    ball_held_ = on;
+    ball_dx_ = ball_dy_ = 0;
+    SDL_SetWindowRelativeMouseMode(window_, on);
+    // Meanwhile the mouse is the game's only.
+    ImGuiIO &io = ImGui::GetIO();
+    if (on) io.ConfigFlags |= ImGuiConfigFlags_NoMouse | ImGuiConfigFlags_NoMouseCursorChange;
+    else io.ConfigFlags &= ~(ImGuiConfigFlags_NoMouse | ImGuiConfigFlags_NoMouseCursorChange);
 }
 
 bool App::load_timeline(const fs::path &path, int at) {
@@ -1318,6 +1348,16 @@ void App::run_game() {
         for (const auto &[control, sc] : kKeys)
             if (keys[sc] || std::find(script_held_.begin(), script_held_.end(), sc) != script_held_.end()) press(in, control);
     }
+    pads_.read(in, doc_.game().uses_trackball());
+    if (ball_held_) {
+        in.trackball_x[0] += static_cast<int>(ball_dx_);
+        in.trackball_y[0] += static_cast<int>(ball_dy_);
+        ball_dx_ -= static_cast<int>(ball_dx_);
+        ball_dy_ -= static_cast<int>(ball_dy_);
+        const SDL_MouseButtonFlags b = SDL_GetMouseState(nullptr, nullptr);
+        if (b & SDL_BUTTON_LMASK) in.player[0] |= kButton1;
+        if (b & SDL_BUTTON_RMASK) in.player[0] |= kButton2;
+    }
     timeline_.advance(in);
     push_audio();
     if (recording_) {
@@ -1410,6 +1450,18 @@ std::optional<fs::path> App::run(int frames, const fs::path &screenshot) {
         SDL_Event e;
         while (SDL_PollEvent(&e)) {
             ImGui_ImplSDL3_ProcessEvent(&e);
+            if (e.type == SDL_EVENT_GAMEPAD_ADDED) pads_.added(e.gdevice.which);
+            if (e.type == SDL_EVENT_GAMEPAD_REMOVED) pads_.removed(e.gdevice.which);
+            // The mouse as the trackball: its moves; Esc, or the window
+            // left, lets it go.
+            if (ball_held_) {
+                if (e.type == SDL_EVENT_MOUSE_MOTION) {
+                    ball_dx_ += e.motion.xrel;
+                    ball_dy_ += e.motion.yrel;
+                }
+                if ((e.type == SDL_EVENT_KEY_DOWN && e.key.key == SDLK_ESCAPE) || e.type == SDL_EVENT_WINDOW_FOCUS_LOST)
+                    hold_ball(false);
+            }
             // Unsaved edits: ask first.
             if (e.type == SDL_EVENT_QUIT ||
                 (e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED && e.window.windowID == SDL_GetWindowID(window_))) {
@@ -2049,13 +2101,32 @@ void App::game_window() {
             ImGui::SameLine();
             break;
         }
+    // A trackball game: the mouse can roll it (held till Esc).
+    if (game.uses_trackball()) {
+        if (ImGui::Button(ball_held_ ? "Mouse: trackball (Esc)" : "Mouse as trackball")) hold_ball(true);
+        ImGui::SetItemTooltip("The mouse rolls player 1's trackball, its left button is fire and its right the "
+                              "other button, till Esc. A gamepad's right stick rolls its player's. The timeline "
+                              "keeps the rolls (roll lines in its file).");
+        ImGui::SameLine();
+    }
     // Played back, the keys come in where nothing more was played; until
     // then, say so (it looks as if the keys did nothing).
-    if (game_focus_ && timeline_.played_from(timeline_.current())) {
+    if ((game_focus_ || ball_held_) && timeline_.played_from(timeline_.current())) {
         ImGui::TextColored(ImVec4(1.0f, 0.7f, 0.3f, 1.0f), "playing the timeline back: keys come in at its end");
         ImGui::SetItemTooltip("Or Timeline > Record from here, to play from this frame on.");
     } else {
-        ImGui::TextDisabled(game_focus_ ? "keys go to the game" : "click here to play");
+        ImGui::TextDisabled(ball_held_ ? "the mouse rolls the trackball: Esc lets go"
+                            : game_focus_ ? "keys go to the game" : "click here to play");
+        // The pads go to the game whatever has the keys.
+        if (const std::vector<std::string> pads = pads_.names(); !pads.empty()) {
+            std::string list;
+            for (const std::string &n : pads) list += (list.empty() ? "" : "\n") + n;
+            ImGui::SameLine();
+            ImGui::TextDisabled("(%zu pad%s)", pads.size(), pads.size() > 1 ? "s" : "");
+            ImGui::SetItemTooltip("%s\nThe pads play whatever has the keys: the stick and the d-pad move, and "
+                                  "the buttons are as the settings file's [gamepad1] and [gamepad2] say (--settings; "
+                                  "else a: fire, b: 2, x: 3, back: coin, start: start).", list.c_str());
+        }
     }
     // The layers drawn; right-click one to see it alone (again: all).
     if (!layers_.empty()) {

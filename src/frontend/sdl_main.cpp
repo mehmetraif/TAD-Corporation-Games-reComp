@@ -14,6 +14,7 @@
 #include "boards/games.h"
 #include "frontend/controls.h"
 #include "frontend/options.h"
+#include "frontend/pads.h"
 #include "frontend/png.h"
 
 using namespace tad;
@@ -35,27 +36,9 @@ const std::pair<const char *, const char *> kDefaultKeys[] = {
     {"start2", "2"},     {"coin2", "6"},       {"service", "9"},
 };
 
-// Gamepad actions, as OSD/OS writes them to [gamepad1] and [gamepad2]: SDL
-// gamepad button names, or lefttrigger/righttrigger, or none.
-const std::pair<const char *, const char *> kDefaultPad[] = {
-    {"b1", "a"}, {"b2", "b"}, {"b3", "x"}, {"coin", "back"}, {"start", "start"},
-};
-
 struct KeyBinding {
     std::string control;
     std::vector<SDL_Scancode> keys;
-};
-
-struct PadBinding {
-    u32 control;
-    SDL_GamepadButton button = SDL_GAMEPAD_BUTTON_INVALID;
-    SDL_GamepadAxis axis = SDL_GAMEPAD_AXIS_INVALID;
-};
-
-struct Pad {
-    SDL_Gamepad *pad;
-    SDL_JoystickID id;
-    int player;
 };
 
 std::vector<std::string> split_list(const std::string &s) {
@@ -72,14 +55,6 @@ std::vector<std::string> split_list(const std::string &s) {
     return out;
 }
 
-std::string pad_guid(SDL_JoystickID id) {
-    char buf[64];
-    SDL_GUIDToString(SDL_GetGamepadGUIDForID(id), buf, sizeof buf);
-    std::string s = buf;
-    for (char &c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    return s;
-}
-
 class App {
 public:
     App(const Options &o, Session &session) : o_(o), session_(session), game_(*session.game) {}
@@ -89,8 +64,6 @@ public:
 
 private:
     void load_settings();
-    void pad_added(SDL_JoystickID id);
-    void pad_removed(SDL_JoystickID id);
     Inputs read_inputs();
     void present();
     void screenshot();
@@ -105,8 +78,7 @@ private:
     SDL_Texture *texture_ = nullptr;
     SDL_AudioStream *audio_ = nullptr;
     std::vector<KeyBinding> keys_;
-    std::vector<PadBinding> pad_bindings_[2];
-    std::vector<Pad> pads_;
+    Pads pads_;
     int shape_ = 0;  // 0: the cabinet's 4:3, 1: whole pixels, 2: fill the window
     bool paused_ = false;
     bool fullscreen_ = false;
@@ -114,7 +86,6 @@ private:
 };
 
 App::~App() {
-    for (Pad &p : pads_) SDL_CloseGamepad(p.pad);
     if (audio_) SDL_DestroyAudioStream(audio_);
     if (texture_) SDL_DestroyTexture(texture_);
     if (renderer_) SDL_DestroyRenderer(renderer_);
@@ -127,11 +98,7 @@ void App::load_settings() {
     bool changed = false;
     for (const auto &[k, v] : kDefaultKeys)
         if (!ini_.has("keyboard", k)) ini_.set("keyboard", k, v), changed = true;
-    for (int p = 1; p <= 2; ++p) {
-        const std::string sec = "gamepad" + std::to_string(p);
-        for (const auto &[k, v] : kDefaultPad)
-            if (!ini_.has(sec, k)) ini_.set(sec, k, v), changed = true;
-    }
+    if (pads_.load(ini_, true)) changed = true;
     for (const DipSetting &d : game_.dip_settings())
         if (!ini_.has("dips", d.name)) changed = true;
     apply_dips(game_, ini_);
@@ -148,23 +115,6 @@ void App::load_settings() {
             else std::fprintf(stderr, "warning: [keyboard] %s: no key named '%s'\n", k, name.c_str());
         }
         keys_.push_back(std::move(b));
-    }
-    const std::pair<const char *, u32> actions[] = {
-        {"b1", kButton1}, {"b2", kButton2}, {"b3", kButton3}, {"coin", kCoin}, {"start", kStart}};
-    for (int p = 0; p < 2; ++p) {
-        const std::string sec = "gamepad" + std::to_string(p + 1);
-        for (const auto &[action, control] : actions) {
-            const std::string name = ini_.get(sec, action);
-            if (name.empty() || name == "none") continue;
-            PadBinding b{control};
-            b.button = SDL_GetGamepadButtonFromString(name.c_str());
-            if (b.button == SDL_GAMEPAD_BUTTON_INVALID) b.axis = SDL_GetGamepadAxisFromString(name.c_str());
-            if (b.button == SDL_GAMEPAD_BUTTON_INVALID && b.axis == SDL_GAMEPAD_AXIS_INVALID) {
-                std::fprintf(stderr, "warning: [%s] %s: no gamepad input named '%s'\n", sec.c_str(), action, name.c_str());
-                continue;
-            }
-            pad_bindings_[p].push_back(b);
-        }
     }
     const std::string shape = o_.feature("display_shape", ini_.get("display", "shape", "0"));
     shape_ = std::clamp(std::atoi(shape.c_str()), 0, 2);
@@ -213,42 +163,6 @@ bool App::init(std::string &error) {
     return true;
 }
 
-void App::pad_added(SDL_JoystickID id) {
-    for (const Pad &p : pads_)
-        if (p.id == id) return;
-    SDL_Gamepad *pad = SDL_OpenGamepad(id);
-    if (!pad) return;
-    // The player [controllers] names for this kind of pad ("<guid>", then
-    // "<guid>-2" for a second of the same kind), else the first free one.
-    const std::string guid = pad_guid(id);
-    int nth = 1;
-    for (const Pad &p : pads_)
-        if (pad_guid(p.id) == guid) ++nth;
-    const std::string key = nth == 1 ? guid : guid + "-" + std::to_string(nth);
-    int player = -1;
-    if (ini_.has("controllers", key)) player = std::clamp(std::atoi(ini_.get("controllers", key).c_str()) - 1, 0, 1);
-    if (player < 0) {
-        for (int p = 0; p < 2 && player < 0; ++p) {
-            bool taken = false;
-            for (const Pad &q : pads_) taken |= q.player == p;
-            if (!taken) player = p;
-        }
-    }
-    if (player < 0) player = 0;
-    pads_.push_back({pad, id, player});
-    std::fprintf(stderr, "gamepad %s: player %d\n", SDL_GetGamepadName(pad), player + 1);
-}
-
-void App::pad_removed(SDL_JoystickID id) {
-    for (auto it = pads_.begin(); it != pads_.end(); ++it) {
-        if (it->id == id) {
-            SDL_CloseGamepad(it->pad);
-            pads_.erase(it);
-            return;
-        }
-    }
-}
-
 Inputs App::read_inputs() {
     Inputs in;
     const bool *state = SDL_GetKeyboardState(nullptr);
@@ -260,33 +174,7 @@ Inputs App::read_inputs() {
             }
         }
     }
-    constexpr float kDeadzone = 0.4f;
-    for (const Pad &p : pads_) {
-        u32 &c = in.player[p.player];
-        if (SDL_GetGamepadButton(p.pad, SDL_GAMEPAD_BUTTON_DPAD_UP)) c |= kUp;
-        if (SDL_GetGamepadButton(p.pad, SDL_GAMEPAD_BUTTON_DPAD_DOWN)) c |= kDown;
-        if (SDL_GetGamepadButton(p.pad, SDL_GAMEPAD_BUTTON_DPAD_LEFT)) c |= kLeft;
-        if (SDL_GetGamepadButton(p.pad, SDL_GAMEPAD_BUTTON_DPAD_RIGHT)) c |= kRight;
-        const float lx = SDL_GetGamepadAxis(p.pad, SDL_GAMEPAD_AXIS_LEFTX) / 32767.0f;
-        const float ly = SDL_GetGamepadAxis(p.pad, SDL_GAMEPAD_AXIS_LEFTY) / 32767.0f;
-        if (lx < -kDeadzone) c |= kLeft;
-        if (lx > kDeadzone) c |= kRight;
-        if (ly < -kDeadzone) c |= kUp;
-        if (ly > kDeadzone) c |= kDown;
-        for (const PadBinding &b : pad_bindings_[p.player]) {
-            const bool on = b.button != SDL_GAMEPAD_BUTTON_INVALID
-                                ? SDL_GetGamepadButton(p.pad, b.button)
-                                : SDL_GetGamepadAxis(p.pad, b.axis) > 16000;
-            if (on) c |= b.control;
-        }
-        if (game_.uses_trackball()) {
-            // The right stick rolls the trackball.
-            const float rx = SDL_GetGamepadAxis(p.pad, SDL_GAMEPAD_AXIS_RIGHTX) / 32767.0f;
-            const float ry = SDL_GetGamepadAxis(p.pad, SDL_GAMEPAD_AXIS_RIGHTY) / 32767.0f;
-            if (std::fabs(rx) > 0.15f) in.trackball_x[p.player] += static_cast<int>(rx * 12);
-            if (std::fabs(ry) > 0.15f) in.trackball_y[p.player] += static_cast<int>(ry * 12);
-        }
-    }
+    pads_.read(in, game_.uses_trackball());
     if (game_.uses_trackball()) {
         in.trackball_x[0] += static_cast<int>(mouse_dx_);
         in.trackball_y[0] += static_cast<int>(mouse_dy_);
@@ -367,8 +255,8 @@ void App::run() {
         while (SDL_PollEvent(&e)) {
             switch (e.type) {
             case SDL_EVENT_QUIT: running = false; break;
-            case SDL_EVENT_GAMEPAD_ADDED: pad_added(e.gdevice.which); break;
-            case SDL_EVENT_GAMEPAD_REMOVED: pad_removed(e.gdevice.which); break;
+            case SDL_EVENT_GAMEPAD_ADDED: pads_.added(e.gdevice.which); break;
+            case SDL_EVENT_GAMEPAD_REMOVED: pads_.removed(e.gdevice.which); break;
             case SDL_EVENT_MOUSE_MOTION:
                 mouse_dx_ += e.motion.xrel;
                 mouse_dy_ += e.motion.yrel;
