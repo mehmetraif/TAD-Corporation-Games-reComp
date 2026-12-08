@@ -7,6 +7,7 @@
 // (inverted ones too, and in a zip), PNG pictures in and out, and pictures
 // of blocks, sheets, sprites and the palette written back (the palette into
 // the ROMs: a table the demo set's program copies, an instruction, PROMs).
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -25,6 +26,7 @@
 #include "frontend/png.h"
 #include "romset/crc32.h"
 #include "romset/patch.h"
+#include "romset/zip.h"
 #include "synthetic.h"
 
 using namespace tad;
@@ -344,8 +346,29 @@ void native(const fs::path &roms, const fs::path &tmp) {
     const u8 code[4] = {0x4e, 0x71, 0x4e, 0x75};
     doc.write_bytes("maincpu", 0x100000, code);
     check(doc.region("maincpu")[0x100001] == 0x71, "bytes past the PCB's program written");
-    check(!doc.export_rom_files(tmp / "native-files", error) && !doc.save_rom_zip(tmp / "native.zip", error),
-          "no ROM files, no zip");
+    check(!doc.export_rom_files(tmp / "native-files", error), "no ROM files (no EPROMs hold it)");
+    const fs::path zip = tmp / "bloodbro-native.zip";
+    check(doc.save_rom_zip(zip, error), "a ROM zip");
+    {
+        romset::ZipArchive z;
+        std::vector<std::string> names;
+        if (z.open(zip, error))
+            for (const auto &e : z.entries()) names.push_back(e.name);
+        const auto has = [&](const char *n) { return std::find(names.begin(), names.end(), n) != names.end(); };
+        check(has("maincpu.native") && has("sprites.native"), "with the room past the PCB's as .native files");
+        frontend::Session from_zip;
+        if (open(zip, from_zip, {}, "bloodbro")) {
+            Document again(from_zip);
+            std::vector<u8> read(256);
+            again.read_tile(bank, 0x2005, read.data());
+            check(again.native() && again.region("maincpu").size() == 0x200000 && read == pens &&
+                      again.region("maincpu")[0x100003] == 0x75 && !again.modified(),
+                  "the zip opens grown, with the edits, in native mode");
+            check(!again.set_native(false, error) && again.native(), "and can't leave it: its own files are native");
+        } else {
+            check(false, "the zip opens");
+        }
+    }
     const romset::Patch p = doc.patch();
     size_t run_bytes = 0;
     for (const romset::RegionPatch &rp : p.regions)

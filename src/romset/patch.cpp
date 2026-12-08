@@ -242,6 +242,17 @@ bool write_rom_files(const LoadedSet &set, const std::filesystem::path &dir, std
             return false;
         }
     }
+    for (const Region &r : set.def->regions) {
+        const std::span<const u8> region = set.region(r.name);
+        if (region.size() <= r.size) continue;
+        const std::filesystem::path p = dir / native_file(r.name);
+        std::ofstream f(p, std::ios::binary | std::ios::trunc);
+        f.write(reinterpret_cast<const char *>(region.data() + r.size), static_cast<std::streamsize>(region.size() - r.size));
+        if (!f) {
+            error = "couldn't write " + p.string();
+            return false;
+        }
+    }
     return true;
 }
 
@@ -257,6 +268,11 @@ bool write_rom_zip(const LoadedSet &set, const std::filesystem::path &path, cons
         // An optional file the dump didn't have reads as zeros: left out.
         if (rom.optional && std::all_of(data.begin(), data.end(), [](u8 b) { return b == 0; })) continue;
         files.push_back({rom.name, std::move(data)});
+    }
+    // A native mod's room: what's past the PCB's size, a file a region.
+    for (const Region &r : set.def->regions) {
+        const std::span<const u8> region = set.region(r.name);
+        if (region.size() > r.size) files.push_back({native_file(r.name), std::vector<u8>(region.begin() + r.size, region.end())});
     }
     return write_zip(path, files, comment, error);
 }

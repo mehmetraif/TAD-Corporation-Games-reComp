@@ -2078,23 +2078,23 @@ void App::menu_bar() {
                      doc_.mod_name().empty() ? patch_path_
                                              : patch_path_.parent_path() / (doc_.mod_file_stem() + ".tadpatch"));
         const bool native = doc_.native();
-        const auto native_says = [&] {
-            if (native && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-                ImGui::SetTooltip("Native mode is on: no ROM files hold this mod. Save it as a patch.");
-        };
-        if (ImGui::MenuItem("Save as ROM...", nullptr, false, !native)) {
+        if (ImGui::MenuItem("Save as ROM...")) {
             std::snprintf(mod_name_buf_, sizeof mod_name_buf_, "%s", doc_.mod_name().c_str());
             std::snprintf(mod_version_buf_, sizeof mod_version_buf_, "%s", doc_.mod_version().c_str());
             const fs::path zip = zip_suggestion();
             zip_suggested_ = zip.filename().string();
             ask_path(PathAction::SaveRomZip, "Write the ROMs, with the edits, into a zip that plays on its own", zip);
         }
-        native_says();
+        if (native && ImGui::IsItemHovered())
+            ImGui::SetTooltip("Native mode is on: the zip has the PCB's ROM files and, for the room past them,\n"
+                              "maincpu.native and sprites.native. It plays in TAD reComp (its programs, tadedit,\n"
+                              "its libretro core), not on a PCB or in another emulator.");
         if (ImGui::MenuItem("Export ROM files...", nullptr, false, !native))
             ask_path(PathAction::ExportRoms, "Write the set's ROM files, with the edits, into the folder",
                      work_dir() / (doc_.mod_name().empty() ? std::string(session_.set.def->name) + "-edited"
                                                            : doc_.mod_file_stem()));
-        native_says();
+        if (native && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip("Native mode is on: no EPROMs hold this mod. Save as ROM writes a zip TAD reComp plays.");
         ImGui::Separator();
         // More room than the PCB's ROMs: a mod for these programs only.
         if (const std::vector<NativeRoom> &room = doc_.native_room(); !room.empty()) {
@@ -2107,7 +2107,7 @@ void App::menu_bar() {
             }
             if (ImGui::IsItemHovered()) {
                 std::string tip = "ROMs bigger than the PCB's, for a mod that plays only in TAD reComp\n"
-                                  "and tadedit (it saves as a patch, not as ROM files):";
+                                  "and tadedit (it saves as a patch, or with Save as ROM as a zip with .native files):";
                 for (const NativeRoom &r : room) tip += "\n- " + r.what;
                 tip += "\nOff only while that room is empty. It undoes like an edit.";
                 ImGui::SetTooltip("%s", tip.c_str());

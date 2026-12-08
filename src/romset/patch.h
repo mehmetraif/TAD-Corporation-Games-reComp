@@ -69,6 +69,8 @@ std::vector<u8> rom_file(const LoadedSet &set, const Rom &rom);
 
 // Writes the set's ROM files, as the board's chips would hold them, into
 // `dir`: for burning EPROMs with the edits, or loading the files elsewhere.
+// A region grown past the PCB's (native mode) adds its native_file(): these
+// programs play it; a PCB or another emulator only has the PCB's part.
 bool write_rom_files(const LoadedSet &set, const std::filesystem::path &dir, std::string &error);
 // The same, into a zip (with `comment` as the archive's): every file of the
 // set, its parent's too, so the zip plays on its own (an optional file the

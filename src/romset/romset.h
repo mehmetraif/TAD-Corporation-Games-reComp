@@ -65,6 +65,8 @@ public:
     // The file with this CRC (any name), or else one with this name and size.
     // `crc_ok` tells which of the two it was.
     std::optional<std::vector<u8>> find(const Rom &rom, bool &crc_ok, std::string &error) const;
+    // The first file named `name` (any folder in a zip), whatever its size.
+    std::optional<std::vector<u8>> find_named(std::string_view name, std::string &error) const;
     // Every CRC32 the sources hold (for identifying a set). Loose files are
     // read only if their size is in `sizes` (when given), so that a big
     // folder isn't read whole.
@@ -75,11 +77,18 @@ private:
     std::vector<std::filesystem::path> paths_;
 };
 
+// A native mod's room (tadedit's native mode: a region grown past the
+// PCB's, which only these programs run), as a file beside the set's ROMs:
+// "maincpu.native" holds the region's bytes from its PCB size on. load()
+// grows the region with it; a PCB or another emulator never reads it.
+std::string native_file(std::string_view region);
+
 struct LoadReport {
     bool ok = false;
     std::vector<std::string> missing;    // files not found
     std::vector<std::string> wrong_crc;  // found by name, but a different dump
     std::vector<std::string> optional_missing;  // optional files not found (the set still loads)
+    std::vector<std::string> grown;  // regions grown past the PCB's by a native file (native_file())
     std::string error;
     std::string summary() const;
 };

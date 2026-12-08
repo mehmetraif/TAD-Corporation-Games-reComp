@@ -98,6 +98,25 @@ std::optional<std::vector<u8>> FileSource::find(const Rom &rom, bool &crc_ok, st
     return by_name;
 }
 
+std::optional<std::vector<u8>> FileSource::find_named(std::string_view name, std::string &error) const {
+    for (const auto &path : paths_) {
+        if (is_zip(path)) {
+            ZipArchive zip;
+            if (!zip.open(path, error)) continue;
+            for (const auto &e : zip.entries())
+                if (iequals(base_name(e.name), name)) return zip.read(e, error);
+        } else {
+            std::error_code ec;
+            for (const auto &entry : fs::directory_iterator(path, ec))
+                if (entry.is_regular_file(ec) && iequals(entry.path().filename().string(), name))
+                    return read_file(entry.path());
+        }
+    }
+    return std::nullopt;
+}
+
+std::string native_file(std::string_view region) { return std::string(region) + ".native"; }
+
 std::vector<u32> FileSource::all_crcs(const std::vector<u64> *sizes) const {
     std::vector<u32> out;
     std::string error;
@@ -174,6 +193,15 @@ LoadReport load(const SetDef &set, const FileSource &files, LoadedSet &out) {
             region[at] = (*data)[i];
         }
     }
+    // A native mod's room, past the PCB's (at most 16 MB a region).
+    for (const auto &r : set.regions) {
+        std::string error;
+        std::optional<std::vector<u8>> more = files.find_named(native_file(r.name), error);
+        if (!more || more->empty() || more->size() > (16u << 20)) continue;
+        std::vector<u8> &region = out.regions.find(r.name)->second;
+        region.insert(region.end(), more->begin(), more->end());
+        report.grown.push_back(r.name);
+    }
     report.ok = report.missing.empty();
     return report;
 }
@@ -186,8 +214,14 @@ std::string LoadReport::summary() const {
         for (const auto &m : missing) s += " " + m;
         s += "\n";
     }
+    if (!grown.empty()) {
+        s += "a native mod: grown past the PCB's by";
+        for (const auto &g : grown) s += " " + native_file(g);
+        s += "\n";
+    }
     if (!wrong_crc.empty()) {
-        s += "files with an unexpected CRC (a different or bad dump):";
+        s += grown.empty() ? "files with an unexpected CRC (a different or bad dump):"
+                           : "files the mod changed (their CRC isn't the dump's):";
         for (const auto &m : wrong_crc) s += " " + m;
         s += "\n";
     }

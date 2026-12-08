@@ -111,8 +111,10 @@ public:
 
     // Native mode: ROM regions bigger than the PCB's (Inspect::native_room),
     // for more room than its ROMs have. Such a mod plays only in these
-    // programs, so it saves as a patch, not as ROM files. Turning it on or
-    // off is an edit (it undoes); off only while the room is empty (0xff).
+    // programs: it saves as a patch, or as a ROM zip with the room past the
+    // PCB's in .native files (romset::native_file), not as EPROM files.
+    // Turning it on or off is an edit (it undoes); off only while the room
+    // is empty (0xff), and not when the set's own files are native.
     bool native() const;
     const std::vector<NativeRoom> &native_room() const { return native_room_; }
     bool set_native(bool on, std::string &error);

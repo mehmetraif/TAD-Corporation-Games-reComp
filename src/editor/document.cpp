@@ -206,9 +206,21 @@ size_t size_of(const std::vector<u8> &v) { return v[0] | (v[1] << 8) | (v[2] << 
 
 }  // namespace
 
+namespace {
+
+// A region's size on the PCB, as the set has it.
+size_t pcb_size(const romset::LoadedSet &set, std::string_view region) {
+    if (set.def)
+        for (const romset::Region &r : set.def->regions)
+            if (region == r.name) return r.size;
+    return 0;
+}
+
+}  // namespace
+
 bool Document::native() const {
     for (const NativeRoom &room : native_room_)
-        if (session_.set.region(room.region).size() > session_.dumped.region(room.region).size()) return true;
+        if (session_.set.region(room.region).size() > pcb_size(session_.set, room.region)) return true;
     return false;
 }
 
@@ -216,10 +228,15 @@ bool Document::set_native(bool on, std::string &error) {
     std::vector<TileEdit> step;
     for (const NativeRoom &room : native_room_) {
         const std::span<const u8> now = session_.set.region(room.region);
-        const size_t pcb = session_.dumped.region(room.region).size();
+        const size_t pcb = pcb_size(session_.set, room.region);
         if (now.empty() || pcb == 0 || room.size <= pcb) continue;
         const size_t want = on ? room.size : pcb;
         if (now.size() == want) continue;
+        if (!on && session_.dumped.region(room.region).size() > pcb) {
+            error = "Native mode can't go off: the set's own files are native (" + romset::native_file(room.region) +
+                    "). Open the PCB's ROMs for a mod without it.";
+            return false;
+        }
         if (!on && std::any_of(now.begin() + static_cast<std::ptrdiff_t>(pcb), now.end(), [](u8 b) { return b != 0xff; })) {
             error = "Native mode can't go off while " + room.what +
                     " holds edits. Undo them, or take out what uses that room.";
@@ -350,8 +367,8 @@ bool Document::save_patch(const std::filesystem::path &path, std::string &error)
 namespace {
 
 constexpr const char *kNativeFiles =
-    "Native mode is on: the ROMs are bigger than the PCB's, so no ROM files hold this mod. Save it as a patch "
-    "(File, Save patch), or turn native mode off (File, Native mode).";
+    "Native mode is on: the ROMs are bigger than the PCB's, so no EPROMs hold this mod. Save it as a ROM zip "
+    "(File, Save as ROM: it plays in TAD reComp) or as a patch, or turn native mode off (File, Native mode).";
 
 }  // namespace
 
@@ -364,14 +381,13 @@ bool Document::export_rom_files(const std::filesystem::path &dir, std::string &e
 }
 
 bool Document::save_rom_zip(const std::filesystem::path &path, std::string &error) const {
-    if (native()) {
-        error = kNativeFiles;
-        return false;
-    }
     std::string comment = mod_name_.empty() ? std::string("Edits") : mod_name_;
     if (!mod_version_.empty()) comment += " " + mod_version_;
     comment += " for " + std::string(set().name) + " (" + set().title +
                "), written by tadedit. The files hold the edits, so their CRCs aren't the dump's.";
+    if (native())
+        comment += " Native mode: the .native files hold the room past the PCB's ROMs, so it plays in TAD reComp "
+                   "(its programs, tadedit and its libretro core), not on a PCB or in another emulator.";
     return romset::write_rom_zip(rom_files(), path, comment, error);
 }
 

@@ -309,7 +309,8 @@ bool open_session(const Options &o, Session &session, std::string &error, bool k
         return false;
     }
     std::fprintf(stderr, "the set %s (%s)\n", def->name, def->title);
-    if (!report.wrong_crc.empty()) std::fprintf(stderr, "warning: %s\n", trim(report.summary()).c_str());
+    if (!report.grown.empty()) std::fprintf(stderr, "note: %s\n", trim(report.summary()).c_str());
+    else if (!report.wrong_crc.empty()) std::fprintf(stderr, "warning: %s\n", trim(report.summary()).c_str());
     for (const std::string &name : report.optional_missing)
         std::fprintf(stderr, "note: %s is not in the dump; the game doesn't need it\n", name.c_str());
     if (keep_dump) session.dumped = session.set;

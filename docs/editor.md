@@ -1000,11 +1000,17 @@ all of them. Clearing a pixel over another sprite shows that one there.
   higher one still its low 13 bits (four of the game's pieces carry such
   bits), so the game plays as it did.
 
-Such a mod plays only in these programs (`./bloodbro --roms bloodbro.zip
---patch mod.tadpatch`, and tadedit): it saves as a patch, which records the
-size each region grew to (version 3 of the format; one with no region grown
-is still written as version 2). *Save as ROM* and *Export ROM files* are off
-while it's on, and the menu bar shows *(native)*. Turning it on or off is an
+Such a mod plays only in these programs (the games' programs, tadedit and
+the libretro core), never on a PCB or in another emulator. It saves as a
+patch (`./bloodbro --roms bloodbro.zip --patch mod.tadpatch`), which records
+the size each region grew to (version 3 of the format; one with no region
+grown is still written as version 2), or with *Save as ROM* as a zip that
+plays on its own (`./bloodbro --roms bloodbro-MyMod-1.0.zip`): the PCB's
+ROM files with the edits, and for each region grown a file of what's past
+the PCB's size (`maincpu.native`, `sprites.native`), which the programs
+load after the region's ROMs. Opened in tadedit, such a zip is in native
+mode already (and can't leave it). *Export ROM files* is off while it's on
+(no EPROMs hold it), and the menu bar shows *(native)*. Turning it on or off is an
 edit and undoes like one; it goes off only while the room past the PCB's
 is empty (0xff) again.
 
