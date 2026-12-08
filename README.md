@@ -96,9 +96,10 @@ Gamepads:
 
 Every binding can be changed in `settings.ini`:
 - `[keyboard]`: SDL key names, comma-separated.
-- `[gamepad1]` to `[gamepad4]`: SDL gamepad button names, a section a player.
-- `[controllers]`: which pad is which player (1 to 4). The games have two;
-  pads 3 and 4 play where a mod gives the game more players.
+- `[gamepad1]` to `[gamepad6]`: SDL gamepad button names, a section a player.
+- `[controllers]`: which pad is which player (1 to 6). The games have two;
+  pads 3 to 6 play where a mod gives the game more players (Blood Bros.'
+  four or six: a pad plugged in takes the first free player).
 
 These are the sections OSD/OS writes.
 
