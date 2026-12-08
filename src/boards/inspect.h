@@ -420,6 +420,42 @@ struct SampleInfo {
     u32 start = 0, end = 0;
 };
 
+// A demo of the attract mode (Inspect::demos()): a scene played from
+// controls recorded on the PCB, the game set as the demo sets it.
+struct DemoInfo {
+    int scene = -1;      // its place in scenes() (-1: not one of them)
+    int difficulty = 3;  // as the demo forces it: 0 Easy, 1 Normal, 2 Hard, 3 Very hard
+    u32 data = 0;        // its controls in the program ROM: (input, frames) words, input ffff ends
+    u32 bytes = 0;       // ... with the end
+    int frames = 0;      // how long it plays
+    bool own = false;    // recorded in the editor: its data is in the editor's demo block
+};
+
+// A demo as Inspect::edit_demos() writes it: one of demos() (by its data)
+// or one just recorded (its data).
+struct DemoEdit {
+    int scene = 0;
+    int difficulty = 3;
+    u32 data = 0;            // demos()'s, or 0 and...
+    std::vector<u8> inputs;  // ... these: (input, frames) words with the end
+};
+
+// A screen of the attract mode, in the order they come (Inspect::attract()).
+struct AttractStep {
+    int screen = 0;    // as the game has it in RAM while it shows (its number)
+    u32 routine = 0;   // what shows it
+    std::string name;  // "High scores"...
+};
+struct Attract {
+    std::vector<AttractStep> steps;    // empty: not found
+    std::vector<AttractStep> screens;  // every screen the game has, as its own loop has them
+    // The notice screen's hidden parts: -1 not found, 0 off (as the game
+    // has them), 1 on. The scene select comes with the coin counts when
+    // player 1 holds up, right and both buttons as the screen begins; the
+    // FBI's "Winners don't use drugs" shows after.
+    int select = -1, fbi = -1;
+};
+
 // The sound board on its own, from its reset: it plays what it is asked for
 // as the game asks for it.
 class SoundTest {
@@ -596,6 +632,41 @@ public:
     // A sound board of its own, from the ROMs as they are now (none: the
     // board has no sound test).
     virtual std::unique_ptr<SoundTest> sound_test() const { return nullptr; }
+
+    // The attract mode's demos, in the order they play.
+    virtual std::vector<DemoInfo> demos() const { return {}; }
+    // The writes to the program ROM that make the demos `demos`, in that
+    // order: the game picks them through a table in free space (from
+    // `free_from`) that has each one's scene and difficulty, with the data
+    // of those recorded in the editor. False, and why: it can't.
+    virtual bool edit_demos(const std::vector<DemoEdit> &demos, u32 free_from, ScriptWrites &out,
+                            std::string &error) const {
+        (void)demos, (void)free_from, (void)out;
+        error = "This game's demos aren't known.";
+        return false;
+    }
+    // Records a demo of scenes()[scene] (-1: back to the game as it is): from
+    // reset, the game goes straight to a demo of it at `difficulty`, the
+    // demo's controls the ones played, which the game's own recorder keeps
+    // in work RAM. It changes the game: a timeline has to run again.
+    virtual bool record_demo(int scene, int difficulty) {
+        (void)scene, (void)difficulty;
+        return false;
+    }
+    virtual int recording_demo() const { return -1; }  // the scene; -1: none
+    // What it has recorded by now, as demo data ((input, frames) words with
+    // the end); `full`: its room in RAM is used up. Empty: nothing yet.
+    virtual std::vector<u8> recorded_demo(bool *full = nullptr) const {
+        if (full) *full = false;
+        return {};
+    }
+    // The attract mode's screens, and the writes that make them `flow`.
+    virtual Attract attract() const { return {}; }
+    virtual bool edit_attract(const Attract &flow, u32 free_from, ScriptWrites &out, std::string &error) const {
+        (void)flow, (void)free_from, (void)out;
+        error = "This game's attract mode isn't known.";
+        return false;
+    }
 };
 
 }  // namespace tad

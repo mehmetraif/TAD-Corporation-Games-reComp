@@ -96,11 +96,11 @@ public:
     bool edit_script(int scene, const ScriptEdit &edit, u32 free_from, ScriptWrites &out,
                      std::string &error) const override;
     bool add_scene(int scene, bool empty, u32 free_from, ScriptWrites &out, std::string &error) const override {
-        return bloodbro::add_scene(main_rom_, scene, empty, free_from, out, error);
+        return bloodbro::add_scene(rom(), scene, empty, free_from, out, error);
     }
     bool hide_objects(int scene, const std::vector<u32> &hide, const std::vector<u32> &show, u32 free_from,
                       ScriptWrites &out, std::string &error) const override {
-        return bloodbro::hide_objects(main_rom_, scene, hide, show, free_from, out, error);
+        return bloodbro::hide_objects(rom(), scene, hide, show, free_from, out, error);
     }
     std::vector<LivePicture> enemy_pictures() const override;
     void before_frame() override { before_ = slots_before(work_ram()); }
@@ -117,6 +117,18 @@ public:
     std::vector<SampleInfo> samples() const override;
     std::vector<s16> sample_audio(int number, int &rate) const override;
     std::unique_ptr<SoundTest> sound_test() const override;
+    std::vector<DemoInfo> demos() const override { return bloodbro::demos(rom()); }
+    bool edit_demos(const std::vector<DemoEdit> &demos, u32 free_from, ScriptWrites &out,
+                    std::string &error) const override {
+        return bloodbro::edit_demos(rom(), demos, free_from, out, error);
+    }
+    bool record_demo(int scene, int difficulty) override;
+    int recording_demo() const override { return record_scene_; }
+    std::vector<u8> recorded_demo(bool *full) const override;
+    Attract attract() const override { return bloodbro::attract(rom()); }
+    bool edit_attract(const Attract &flow, u32 free_from, ScriptWrites &out, std::string &error) const override {
+        return bloodbro::edit_attract(rom(), flow, free_from, out, error);
+    }
 
     static constexpr u32 kMainClock = 10'000'000;   // 20 MHz / 2
     static constexpr u32 kSoundClock = 3'579'545;   // 7.15909 MHz / 2: Z80, YM3812
@@ -165,7 +177,14 @@ private:
     u16 input_word(u32 a) const;
     void sync_sound() { sound_.sync(main_cycles(), kMainClock); }
 
+    // The program ROM as the 68000 reads it: the set's, or while a demo is
+    // recorded (record_demo()), a copy of it with record_patches().
     std::span<const u8> main_rom_;
+    std::vector<u8> record_rom_;
+    // The set's, as the editor changes it (what its edits are made on).
+    std::span<const u8> rom() const { return set_->region("maincpu"); }
+    int record_scene_ = -1, record_difficulty_ = 0;
+    void use_program();  // main_rom_ as it should be, and the code run for it
     MainBus main_bus_;
     m68k::Cpu main_;
     seibu::OplSound sound_;

@@ -891,6 +891,179 @@ int main() {
         }
     }
 
+    // The attract mode: its loop of screens, the demo's pick, setup,
+    // playback and the recorder left in the program, put together here.
+    {
+        constexpr u32 kFree = 0x4000, kEntry = 0x3300, kOut = kEntry + 120, kHigh = kEntry + 0x200,
+                      kTitle = kEntry + 0x240, kNotice = kEntry + 0x280, kFbi = kEntry + 0x2c0, kNoticeEnd = kEntry + 0x2e0,
+                      kFrame = kEntry + 0x300, kFade = kEntry + 0x310, kDips = kEntry + 0x320, kLogo = kEntry + 0x340,
+                      kPick = kEntry + 0x400, kAfterPick = kPick + 52, kDatas = kEntry + 0x500, kRecordInit = kEntry + 0x620,
+                      kPlayInit = kEntry + 0x640, kSetup = kPlayInit + 26, kForce = kEntry + 0x670,
+                      kRecorder = kEntry + 0x720, kFrameCall = kEntry + 0x760, kPlayer = kEntry + 0x780;
+        std::vector<u8> rom = program().bytes;
+        check(std::all_of(rom.begin() + kEntry, rom.begin() + 0x4000, [](u8 b) { return b == 0; }), "room for it");
+        rom.resize(0x6000, 0xff);
+        const auto put = [&](u32 at, std::initializer_list<u16> ws) {
+            for (u16 w : ws) {
+                rom[at++] = static_cast<u8>(w >> 8);
+                rom[at++] = static_cast<u8>(w);
+            }
+        };
+        const auto word = [&](u32 a) { return static_cast<u16>(rom[a] << 8 | rom[a + 1]); };
+        const auto long_at = [&](u32 a) { return static_cast<u32>(word(a) << 16 | word(a + 2)); };
+        // The loop: high scores, the notice, the logo, the title, the demo;
+        // a coin: out to the game.
+        const std::pair<u16, u32> screens[] = {{0, kHigh}, {1, kNotice}, {4, kLogo}, {2, kTitle}, {1, kPick}};
+        for (u32 k = 0; k < 5; ++k) {
+            const u32 at = kEntry + 24 * k;
+            put(at, {0x13fc, screens[k].first, 0x0008, 0x5aeb, 0x4eb9, static_cast<u16>(screens[k].second >> 16),
+                     static_cast<u16>(screens[k].second), 0x0839, 0x0007, 0x0008, 0x5aea});
+            put(at + 22, {static_cast<u16>(k < 4 ? 0x6600 | (kOut - (at + 24)) : 0x6700 | ((kEntry - (at + 24)) & 0xff))});
+        }
+        put(kOut, {0x08b9, 0x0007, 0x0008, 0x5aea, 0x4ef9, 0x0000, 0x0100});
+        put(kHigh, {0x4e75});
+        put(kLogo, {0x4e75});
+        // The title ends with its fade out: a frame, a step of the fade.
+        put(kTitle, {0x4eb9, 0x0000, kFrame, 0x0839, 0x0007, 0x0008, 0x5aea, 0x660e, 0x4eb9, 0x0000, kFade, 0x4a39, 0x0008,
+                     0x6c52, 0x6ae2, 0x4e75});
+        // The notice: both hidden parts cut off.
+        put(kNotice, {0x6000, kFbi - (kNotice + 2), 0x3039, 0x000e, 0x0002, 0x4640, 0x0c40, 0x0039, 0x6600,
+                      kFbi - (kNotice + 18), 0x4e75});
+        put(kFbi, {0x6000, kNoticeEnd - (kFbi + 2), 0x4e71, 0x4e71});
+        put(kNoticeEnd, {0x4e75});
+        // The demo: the pick (4 of them, by $85aea & 3), then the setup.
+        put(kPick - 4, {0xff01, 0x00ff});  // the scenes' places - 1: 1-1, 2-1, 1-2, 1-1
+        put(kPick, {0x1039, 0x0008, 0x5aea, 0x0240, 0x0003, 0x41fa, 0xfff0, 0x13f0, 0x0000, 0x0008, 0x5c28, 0xe548, 0x41f9,
+                    0x0000, kDatas, 0x23f0, 0x0000, 0x0008, 0x5aee, 0x5239, 0x0008, 0x5aea, 0x0239, 0x0083, 0x0008, 0x5aea});
+        put(kAfterPick, {0x4eb9, 0x0000, kDips, 0x6100, kSetup - (kAfterPick + 8), 0x4e75});
+        for (u32 k = 0; k < 4; ++k) {
+            const u32 data = kDatas + 0x40 + 0x20 * k;
+            put(kDatas + 4 * k, {0x0000, static_cast<u16>(data)});
+            put(data, {0x0000, 5, 0x0010, static_cast<u16>(3 + k), 0xffff, 0xffff});
+        }
+        put(kRecordInit, {0x33fc, 0x0000, 0x0008, 0x5af4, 0x33fc, 0x0001, 0x0008, 0x5af2, 0x4e75});
+        put(kPlayInit, {0x2079, 0x0008, 0x5aee, 0x33d8, 0x0008, 0x5af4, 0x33d8, 0x0008, 0x5af2, 0x23c8, 0x0008, 0x5aee, 0x4e75});
+        put(kSetup, {0x61e4, 0x4e71});
+        put(kForce, {0x13fc, 0x003c, 0x0008, 0x000c, 0x23fc, 0x1234, 0x5678, 0x0008, 0x0054, 0x4e75});
+        put(kRecorder, {0x48e7, 0x0080, 0x3c39, 0x000e, 0x0002, 0x4646, 0xbc79, 0x0008, 0x5af4, 0x4e75});
+        put(kFrameCall, {static_cast<u16>(0x6100 | (kPlayer - (kFrameCall + 2))), 0x4e75});
+        put(kPlayer, {0x48e7, 0x0080, 0x3c39, 0x000e, 0x0002, 0x4646, 0x5379, 0x0008, 0x5af2, 0x4e75});
+        const std::vector<u8> before = rom;
+        const std::vector<SceneInfo> scenes3 = bloodbro::find_scenes(rom);
+
+        std::vector<DemoInfo> d = bloodbro::demos(rom);
+        check(d.size() == 4 && d[0].scene == 0 && d[1].scene == 2 && d[2].scene == 1 && d[3].scene == 0 &&
+                  d[0].difficulty == 3 && d[1].data == kDatas + 0x60 && d[1].frames == 5 + 4 && d[1].bytes == 12 && !d[1].own,
+              "the game's demos: their scenes, Very hard, their data");
+        Attract a = bloodbro::attract(rom);
+        check(a.steps.size() == 5 && a.steps[0].name == "High scores" && a.steps[1].name == "Notice" &&
+                  a.steps[2].name == "TAD logo" && a.steps[3].name == "Title" && a.steps[4].name == "Demo" &&
+                  a.steps[4].routine == kPick && a.screens.size() == 5 && a.select == 0 && a.fbi == 0,
+              "the attract mode's screens, the notice's parts off");
+
+        // Recording: from reset straight to a demo of 2-1 at Normal, after
+        // a fade out as the screens end, the recorder in the playback's place.
+        const auto patches = bloodbro::record_patches(rom, 2, 1, 0x87800);
+        check(patches.size() == 4, "four changes to record a demo");
+        if (patches.size() == 4) {
+            const std::vector<u8> &c = patches[0].second;
+            const auto cw = [&](size_t i) { return static_cast<u16>(c[2 * i] << 8 | c[2 * i + 1]); };
+            check(patches[0].first == kEntry && c.size() == 62 && cw(0) == 0x13fc && cw(3) == 0x6c52 && cw(6) == kFrame &&
+                      cw(9) == kFade && cw(13) == 0x6aec && cw(14) == 0x13fc && cw(19) == 0x0001 && cw(20) == 0x0008 &&
+                      cw(21) == 0x5c28 && cw(23) == 0x0008 && cw(24) == 0x7800 && cw(28) == 0x0000 &&
+                      cw(29) == kAfterPick && cw(30) == 0x60fe,
+                  "at the attract mode's start: the fade out, the scene (its place - 1), where to record, the demo");
+            check(patches[1].first == kSetup && patches[1].second == std::vector<u8>{0x61, static_cast<u8>(kRecordInit - (kSetup + 2))},
+                  "the setup starts the recorder");
+            check(patches[2].first == kFrameCall && patches[2].second == std::vector<u8>{0x61, static_cast<u8>(kRecorder - (kFrameCall + 2))},
+                  "each frame's input through the recorder");
+            check(patches[3].first == kForce && patches[3].second == std::vector<u8>{0x13, 0xfc, 0x00, 0x14, 0x00, 0x08, 0x00, 0x0c},
+                  "the difficulty asked for");
+        }
+        check(bloodbro::record_patches(rom, 3, 1, 0x87800).empty(), "no such scene: none");
+
+        // The demos edited: one recorded first, the game's second at Easy;
+        // the others out.
+        const std::vector<u8> recorded = {0x00, 0x00, 0x00, 0x07, 0x00, 0x18, 0x00, 0x02, 0xff, 0xff, 0xff, 0xff};
+        const auto apply = [&](const ScriptWrites &out) {
+            for (const ScriptWrites::Write &w : out.writes) std::copy(w.bytes.begin(), w.bytes.end(), rom.begin() + w.address);
+        };
+        ScriptWrites out;
+        std::string error;
+        check(bloodbro::edit_demos(rom, {{2, 1, 0, recorded}, {2, 0, kDatas + 0x60, {}}}, kFree, out, error), "two demos");
+        apply(out);
+        d = bloodbro::demos(rom);
+        const u32 block = long_at(kPick + 2);
+        check(d.size() == 2 && d[0].scene == 2 && d[0].difficulty == 1 && d[0].own && d[0].frames == 9 && d[0].bytes == 12 &&
+                  d[1].scene == 2 && d[1].difficulty == 0 && !d[1].own && d[1].data == kDatas + 0x60,
+              "read back: the recorded one in the block, the game's where it was");
+        check(word(kPick) == 0x4eb9 && block >= kFree && word(kPick + 6) == 0x6000 &&
+                  kPick + 8 + static_cast<s16>(word(kPick + 8)) == kAfterPick && word(kForce) == 0x4eb9 &&
+                  long_at(kForce + 2) == block + 70 && word(kForce + 6) == 0x4e71,
+              "the game picks them, and sets their difficulty, through the block");
+        // Its routines, run: the pick takes the demo $85aea counts (0 past
+        // the last), keeps its bit 7 (a coin), counts on; the difficulty is
+        // the one picked's.
+        {
+            Memory mem;
+            mem.words(0, {0x0000, 0xf000, 0x0000, 0x0100});
+            mem.words(0x100, {0x4eb9, static_cast<u16>(block >> 16), static_cast<u16>(block), 0x4eb9,
+                              static_cast<u16>((block + 70) >> 16), static_cast<u16>(block + 70), 0x4e72, 0x2700});
+            std::copy(rom.begin() + block, rom.begin() + block + 0x100, mem.m.begin() + (block & 0xffff));
+            const auto run = [&](u8 count) {
+                mem.write8(0x5aea, count);
+                m68k::Cpu cpu(mem);
+                cpu.reset();
+                for (int i = 0; i < 200 && !cpu.regs().stopped; ++i) cpu.step();
+                return cpu.regs().stopped;
+            };
+            const auto l = [&](u32 a) { return static_cast<u32>(mem.read16(a) << 16 | mem.read16(a + 2)); };
+            check(run(0x81) && mem.m[0x5aea] == 0x82 && mem.m[0x5c28] == 1 && l(0x5aee) == kDatas + 0x60 && mem.m[0x000c] == 0,
+                  "demo 2: its scene, data and difficulty; the coin's bit kept");
+            check(run(0x02) && mem.m[0x5aea] == 0x01 && mem.m[0x5c28] == 1 && l(0x5aee) == d[0].data && mem.m[0x000c] == 0x14,
+                  "past the last: the first again");
+        }
+        // Again, the recorded one alone: the block written again, the old one free.
+        check(bloodbro::edit_demos(rom, {{2, 3, d[0].data, {}}}, kFree, out, error), "one demo");
+        apply(out);
+        {
+            int blocks = 0;
+            for (size_t at = 0; at + 6 <= rom.size(); at += 2) blocks += std::equal(rom.begin() + at, rom.begin() + at + 6, "TADDMO");
+            const std::vector<DemoInfo> one = bloodbro::demos(rom);
+            check(blocks == 1 && one.size() == 1 && one[0].own && one[0].difficulty == 3 && one[0].frames == 9 &&
+                      std::equal(recorded.begin(), recorded.end(), rom.begin() + one[0].data),
+                  "its data moved with the block");
+        }
+        check(!bloodbro::edit_demos(rom, {}, kFree, out, error), "none: refused");
+        check(!bloodbro::edit_demos(rom, {{2, 3, 0, {0x00, 0x00}}}, kFree, out, error), "an empty recording: refused");
+        // A scene added before it: the demo's scene is where it went.
+        check(bloodbro::add_scene(rom, 0, true, kFree, out, error), "a scene added after 1-1");
+        apply(out);
+        d = bloodbro::demos(rom);
+        check(d.size() == 1 && d[0].scene == 3, "the demo of 2-1 plays it still");
+
+        // The screens: the title, the notice, two demos; the notice's parts on.
+        rom = before;
+        a.steps = {a.steps[3], a.steps[1], a.steps[4], a.steps[4]};
+        a.select = a.fbi = 1;
+        check(bloodbro::edit_attract(rom, a, kFree, out, error), "the screens edited");
+        apply(out);
+        Attract b = bloodbro::attract(rom);
+        check(b.steps.size() == 4 && b.steps[0].name == "Title" && b.steps[1].name == "Notice" && b.steps[2].name == "Demo" &&
+                  b.steps[3].name == "Demo" && b.screens.size() == 5 && b.select == 1 && b.fbi == 1 && word(kEntry) == 0x4ef9 &&
+                  word(kNotice) == 0x4e71 && word(kFbi) == 0x4e71,
+              "read back: in a loop in the free space, the parts on");
+        check(bloodbro::record_patches(rom, 0, 3, 0x87800).size() == 4, "a demo recorded from the new loop's start");
+        b.steps = b.screens;
+        b.select = b.fbi = 0;
+        check(bloodbro::edit_attract(rom, b, kFree, out, error), "as the game has them");
+        apply(out);
+        check(rom == before, "the program as it was");
+        b.steps = {};
+        check(!bloodbro::edit_attract(rom, b, kFree, out, error), "no screens: refused");
+        (void)scenes3;
+    }
+
     r.byte(ram::kSceneId, 0x55);
     check(bloodbro::game_state(r.view(), scenes).section == "ending", "the ending");
     check(bloodbro::game_state(r.view(), {}).section.empty(), "no scenes known: nothing told");

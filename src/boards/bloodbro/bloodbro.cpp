@@ -342,26 +342,70 @@ std::vector<u16> Board::palette_words() const { return {ram_.begin() + kPalette,
 
 void Board::graphics_changed() {
     video_.decode(set_->region("txtiles"), set_->region("bgtiles"), set_->region("sprites"));
-    // The program edited (an instruction's operand, say): code generated from
-    // the dump would run the dump's, so it's interpreted until it's back.
-    if (!trace_ && (!main_.program() || !m68k::program_matches(*main_.program(), main_rom_)))
-        main_.attach(m68k::find_program(main_rom_));
+    use_program();
     scenes_ = find_scenes(main_rom_);
     const FrameTables ft = find_frame_tables(main_rom_);
     frames_ = ft.main;
     frames_alt_ = ft.alt;
 }
 
+void Board::use_program() {
+    const std::span<const u8> rom = set_->region("maincpu");
+    main_rom_ = rom;
+    if (record_scene_ >= 0) {
+        const auto patches = record_patches(rom, record_scene_, record_difficulty_, ram::kDemoBuffer);
+        if (patches.empty()) {
+            record_scene_ = -1;
+        } else {
+            record_rom_.assign(rom.begin(), rom.end());
+            for (const auto &[at, bytes] : patches) std::copy(bytes.begin(), bytes.end(), record_rom_.begin() + at);
+            main_rom_ = record_rom_;
+        }
+    }
+    if (record_scene_ < 0) record_rom_ = {};
+    // The program edited (an instruction's operand, say): code generated from
+    // the dump would run the dump's, so it's interpreted until it's back.
+    if (!trace_ && (!main_.program() || !m68k::program_matches(*main_.program(), main_rom_)))
+        main_.attach(m68k::find_program(main_rom_));
+}
+
+bool Board::record_demo(int scene, int difficulty) {
+    record_scene_ = scene < 0 ? -1 : scene;
+    record_difficulty_ = difficulty;
+    use_program();
+    return scene < 0 || record_scene_ >= 0;
+}
+
+// The recorder (12d80) keeps the input it has had and for how many frames,
+// and writes them out when the input changes: the data, as the demo's
+// playback reads it, is what it wrote, those two, and the end.
+std::vector<u8> Board::recorded_demo(bool *full) const {
+    if (full) *full = false;
+    const RamView ram = work_ram();
+    if (record_scene_ < 0) return {};
+    const u32 at = static_cast<u32>(ram.word(ram::kDemoData) << 16 | ram.word(ram::kDemoData + 2));
+    if (at < ram::kDemoBuffer || at > ram::kDemoBufferEnd || (at & 1)) return {};
+    std::vector<u8> out;
+    for (u32 a = ram::kDemoBuffer; a < at; ++a) out.push_back(ram.byte(a));
+    for (const u32 a : {ram::kDemoInput, ram::kDemoFrames}) {
+        out.push_back(ram.byte(a));
+        out.push_back(ram.byte(a + 1));
+    }
+    out.insert(out.end(), 4, u8{0xff});
+    if (full) *full = at + 8 > ram::kDemoBufferEnd;
+    return out;
+}
+
 GameState Board::game_state() const { return bloodbro::game_state(work_ram(), scenes_); }
 
 bool Board::edit_script(int scene, const ScriptEdit &edit, u32 free_from, ScriptWrites &out,
                         std::string &error) const {
-    return bloodbro::edit_script(main_rom_, scene, edit, free_from, out, error);
+    return bloodbro::edit_script(rom(), scene, edit, free_from, out, error);
 }
 
 bool Board::move_tile_object(int scene, int object, int dx, int dy, std::span<const u8> program, ScriptWrites &out,
                              std::string &error) const {
-    return bloodbro::move_tile_object(program.empty() ? std::span<const u8>(main_rom_) : program, scene, object, dx, dy,
+    return bloodbro::move_tile_object(program.empty() ? rom() : program, scene, object, dx, dy,
                                       out, error);
 }
 

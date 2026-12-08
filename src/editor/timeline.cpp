@@ -398,6 +398,27 @@ size_t Timeline::snapshot_bytes() const {
     return n;
 }
 
+Timeline::Kept Timeline::kept() const {
+    Kept k;
+    k.inputs = inputs_;
+    k.pokes = pokes_;
+    k.shield = shield_;
+    k.dips = game_.dips();
+    if (const Inspect *inspect = game_.inspect()) k.start_scene = inspect->start_scene();
+    k.current = current_;
+    return k;
+}
+
+void Timeline::put_back(const Kept &k) {
+    inputs_ = k.inputs;
+    pokes_ = k.pokes;
+    shield_ = k.shield;
+    game_.set_dips(k.dips);
+    if (Inspect *inspect = game_.inspect()) inspect->set_start_scene(k.start_scene);
+    invalidate_from(0);
+    rerun(std::min(k.current, length()));
+}
+
 bool Timeline::save(const std::filesystem::path &path, std::string &error) const {
     std::ofstream out(path, std::ios::trunc);
     if (!out) {

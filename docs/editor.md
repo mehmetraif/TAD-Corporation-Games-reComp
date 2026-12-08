@@ -77,6 +77,7 @@ games' own graphics. `scripts/editor-screenshots.sh` takes them again.
 | Lists | In the Scenes, Enemies, Objects and Sprites lists, Up and Down pick the row before or after (Shift+Up and Shift+Down grow a run picked, where Shift+click does), Home and End the first and last, while the list's window has the keyboard. A scene picked this way shows on the game where the timeline plays it (or a new game is all the timeline holds), else only in the tabs. |
 | Scenes | Blood Bros. only: the game's scenes, where new games begin, and each scene's enemy script and objects. See below. |
 | Database | Blood Bros. only: what each level brings, found by playing it, with each thing moving as it does in the game. See below. |
+| Attract | Blood Bros. only: the attract mode's demos, recording new ones, and its screens (Windows menu). See below. |
 | Sounds | Blood Bros. only: every sound the sound program has, which of them the game asks for, and the OKI's samples; each plays and goes out as a WAV. See below. |
 | Memory | The main CPU's work RAM as the game has it now, 16 bytes a row (Windows menu). The places the editor knows are tinted; hover over a byte for its name and what it's for, or pick one from the list. Click a byte and type a value: see *RAM edits* below. |
 
@@ -470,6 +471,60 @@ The kinds are worked out from what was seen, so the scan names them, not
 the game: a thing the scan never met isn't there, and a scan that played
 differently may count differently. A scene cleared quickly can leave out
 what comes late in it.
+
+## The attract mode
+
+Blood Bros. shows its attract mode until a coin goes in: a loop of
+screens, the last one a demo. The **Attract** window (Windows menu) has
+both.
+
+**Demos.** A demo isn't played by the program: it plays back controls
+recorded on the PCB, both players' (each change of the inputs and how
+many frames it lasted, until an input of `ffff`). The game sets it up the
+same way each time: two players with 3 lives each, the random numbers
+from the same seed, and the difficulty forced, whatever the DIP switches
+say (they are back when it ends). The game's four play 1-1, 2-3, 3-2 and
+2-4, one per round of the attract mode, at *Very hard*: the difficulty
+byte the game keeps (`8000c`) is 00 Easy, 14 Normal, 28 Hard and 3c Very
+hard, the offset of a row of the rank table (which the DIP switches set
+through the table at `4c92`).
+
+The list shows each demo's scene, difficulty, length and data. *Up* and
+*Down* change the order, *Delete* takes one out (the game's data stays in
+the program ROM), and each one's *Difficulty* can be changed. The game
+then picks them through a table in the free space, with a small routine
+that sets each one's difficulty; adding a scene before a demo's keeps it
+on its scene. Each change is one undo step.
+
+**Recording a demo.** The game has its own recorder, left in the program
+with nothing calling it (`12d80`): it keeps the controls, as the demos
+have them, while a demo plays. Pick a scene and a difficulty and press
+*Record*: the game starts again from reset and goes straight to a demo of
+that scene (as at the end of an attract screen, so it plays back the same
+way), the recorder in the playback's place, keeping the data in work RAM
+the game doesn't use. Play it on Game once the scene fades in (the
+controls of both players count). *Stop and add* adds it at the end of the
+list with the controls up to the frame on Game (go back on the timeline
+to leave the end out); *Cancel* doesn't. The timeline you had comes back
+either way. The recorder has room for about 3500 changes of the inputs:
+when it's full, the demo is added there. A demo plays what was recorded:
+if its scene changes after, the players do the same things, which may no
+longer fit.
+
+**Screens.** The screens in their order: *High scores*, *Notice*, *TAD
+logo*, *Title* and *Demo* (the next demo of the list each time).
+Move them, *Duplicate* one (two *Demo* screens: two demos in a row),
+*Delete* one or add one back; *As the game has them* puts them back. The
+*Notice* screen shows nothing as the game has it: its two parts are cut
+off, and can be turned on:
+
+- *Scene select*: hold up, right and both buttons of player 1 as the
+  screen begins. The coin counts come up (power on time, income, starts,
+  joins and continues for one and two players, the DIP switches) with
+  "Scene ?": tap button 1 for the next scene and button 2 for the one
+  before (counted from 1), still holding a direction. Let go of all to
+  leave; the next game begins at that scene.
+- *FBI notice*: the FBI's "Winners don't use drugs".
 
 ## Sounds
 

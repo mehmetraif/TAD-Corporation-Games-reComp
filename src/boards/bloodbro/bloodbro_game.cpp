@@ -11,6 +11,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <tuple>
 
 namespace tad::bloodbro {
 
@@ -1035,6 +1036,537 @@ std::optional<std::vector<u8>> copy_setup(std::vector<u8> &rom, u32 setup, u32 s
 
 }  // namespace
 
+// ---------------------------------------------------------------------------
+// The attract mode: its screens, one after another in a loop (106c6), the
+// last of them a demo (12b88). Found by their code, like the scenes.
+// ---------------------------------------------------------------------------
+namespace {
+
+// A screen of the loop:
+//   move.b #screen, $85aeb; jsr routine; btst #7, $85aea (a coin: on to the
+//   game); bne.b out (the last: beq.b back to the first)
+// The editor's loop has bne.w out, and goes back with bra.w.
+constexpr std::array<int, 22> kFlowStep = {0x13, 0xfc, 0x00, -1,   0x00, 0x08, 0x5a, 0xeb, 0x4e, 0xb9, -1,
+                                           -1,   -1,   -1,   0x08, 0x39, 0x00, 0x07, 0x00, 0x08, 0x5a, 0xea};
+// The way out to the game: bclr #7, $85aea; jmp game
+constexpr std::array<int, 10> kFlowOut = {0x08, 0xb9, 0x00, 0x07, 0x00, 0x08, 0x5a, 0xea, 0x4e, 0xf9};
+// The notice screen (1123e): bra.w its end (the hidden scene select: off),
+// move.w $e0002, d0; not.w d0; cmpi.w #$39, d0; bne.w fbi (up, right and
+// both buttons: the coin counts and the scene select).
+constexpr std::array<int, 18> kNotice = {-1,   -1,   -1,   -1,   0x30, 0x39, 0x00, 0x0e, 0x00,
+                                         0x02, 0x46, 0x40, 0x0c, 0x40, 0x00, 0x39, 0x66, 0x00};
+constexpr std::array<u8, 6> kFlowMagic = {'T', 'A', 'D', 'F', 'L', 'W'};
+// How a screen ends (the title's, 12b64): a frame (1074c), a step of the
+// fade out (1085e), till it's over:
+//   jsr frame; btst #7, $85aea; bne.b out; jsr fade; tst.b $86c52; bpl.b back
+constexpr std::array<int, 30> kFadeOut = {0x4e, 0xb9, -1,   -1,   -1,   -1,   0x08, 0x39, 0x00, 0x07,
+                                          0x00, 0x08, 0x5a, 0xea, 0x66, -1,   0x4e, 0xb9, -1,   -1,
+                                          -1,   -1,   0x4a, 0x39, 0x00, 0x08, 0x6c, 0x52, 0x6a, -1};
+
+// The demo's routines. Its playback's start: the first (input, frames)
+// from the data (12caa); the setup's first instruction calls it.
+constexpr std::array<int, 26> kPlayInit = {0x20, 0x79, 0x00, 0x08, 0x5a, 0xee, 0x33, 0xd8, 0x00,
+                                           0x08, 0x5a, 0xf4, 0x33, 0xd8, 0x00, 0x08, 0x5a, 0xf2,
+                                           0x23, 0xc8, 0x00, 0x08, 0x5a, 0xee, 0x4e, 0x75};
+// The recorder's start (12c98, called by nothing): input 0, 1 frame.
+constexpr std::array<int, 18> kRecordInit = {0x33, 0xfc, 0x00, 0x00, 0x00, 0x08, 0x5a, 0xf4, 0x33,
+                                             0xfc, 0x00, 0x01, 0x00, 0x08, 0x5a, 0xf2, 0x4e, 0x75};
+// A frame's input (d6) from the data (12dc8), or from the controls, kept
+// in the data as it goes (12d80, called by nothing).
+constexpr std::array<int, 18> kPlayer = {0x48, 0xe7, 0x00, 0x80, 0x3c, 0x39, 0x00, 0x0e, 0x00,
+                                         0x02, 0x46, 0x46, 0x53, 0x79, 0x00, 0x08, 0x5a, 0xf2};
+constexpr std::array<int, 18> kRecorder = {0x48, 0xe7, 0x00, 0x80, 0x3c, 0x39, 0x00, 0x0e, 0x00,
+                                           0x02, 0x46, 0x46, 0xbc, 0x79, 0x00, 0x08, 0x5a, 0xf4};
+// The setup's difficulty: move.b #d, $8000c; move.l #$12345678, $80054
+// (the random number's seed). The editor's: jsr (its block); nop.
+constexpr std::array<int, 18> kForce = {0x13, 0xfc, 0x00, -1,   0x00, 0x08, 0x00, 0x0c, 0x23,
+                                        0xfc, 0x12, 0x34, 0x56, 0x78, 0x00, 0x08, 0x00, 0x54};
+constexpr std::array<int, 18> kForceCall = {0x4e, 0xb9, -1,   -1,   -1,   -1,   0x4e, 0x71, 0x23,
+                                            0xfc, 0x12, 0x34, 0x56, 0x78, 0x00, 0x08, 0x00, 0x54};
+// The pick (12b88): n = $85aea & 3; the scene (its place - 1; 565a adds 1)
+// and the data from two tables:
+//   move.b $85aea, d0; andi.w #3, d0; lea scenes(pc), a0; move.b (a0,d0.w), $85c28;
+//   lsl.w #2, d0; lea datas, a0; move.l (a0,d0.w), $85aee; addq.b #1, $85aea; andi.b #$83, $85aea
+constexpr std::array<int, 18> kDemo = {0x10, 0x39, 0x00, 0x08, 0x5a, 0xea, 0x02, 0x40, 0x00,
+                                       0x03, 0x41, 0xfa, -1,   -1,   0x13, 0xf0, 0x00, 0x00};
+constexpr std::array<u8, 6> kDemoMagic = {'T', 'A', 'D', 'D', 'M', 'O'};
+// The editor's demo block: its pick, the difficulty's routine, then the
+// magic, the count and the table (8 bytes a demo: the scene's place - 1,
+// the difficulty as $8000c has it, 0, the data), then the data of those
+// recorded in the editor.
+constexpr u32 kPickCode = 0, kForceCode = 70, kDemoHead = 116;
+constexpr int kMaxDemos = 127;  // the pick counts them in $85aea's bits 0-6
+constexpr u8 kLevelStep = 0x14;  // $8000c: 0, 14, 28, 3c (Easy to Very hard)
+
+bool matches(std::span<const u8> p, u32 a, std::span<const int> pattern) { return find(p, pattern, a, a + pattern.size()).has_value(); }
+u32 short_target(std::span<const u8> p, u32 a) { return static_cast<u32>(a + 2 + static_cast<s8>(p[a + 1])); }
+u32 word_target(std::span<const u8> p, u32 a) { return static_cast<u32>(a + 2 + static_cast<s16>(word_at(p, a + 2))); }
+
+struct FlowCode {
+    u32 entry = 0, out = 0;           // the loop's first screen and the way out to the game
+    u32 block = 0, block_end = 0;     // the editor's loop in free space (the entry jumps to it)
+    std::vector<std::pair<int, u32>> steps;   // screen, routine
+    std::vector<std::pair<int, u32>> screens; // every screen the game's own loop has
+    u32 notice = 0;                   // kNotice's routine
+    u32 fbi = 0, fbi_end = 0;         // its branch past the FBI's screen, and where to
+};
+
+// The steps of a loop from `a`, and where they end.
+u32 flow_steps(std::span<const u8> p, u32 a, std::vector<std::pair<int, u32>> &steps) {
+    while (a + 26 <= p.size() && matches(p, a, kFlowStep)) {
+        steps.emplace_back(p[a + 3], long_at(p, a + 10));
+        const u16 w = word_at(p, a + 22);
+        if (w == 0x6600) {
+            a += 26;
+            continue;
+        }
+        if ((w >> 8) == 0x66 && (w & 0xff)) {
+            a += 24;
+            continue;
+        }
+        if ((w >> 8) == 0x67 && (w & 0xff)) a += 24;
+        break;
+    }
+    return a;
+}
+
+std::optional<FlowCode> flow_code(std::span<const u8> p) {
+    const auto out = find(p, kFlowOut);
+    if (!out) return std::nullopt;
+    FlowCode f;
+    f.out = static_cast<u32>(*out);
+    for (u32 a = f.out > 0x100 ? f.out - 0x100 : 0; a < f.out; a += 2) {
+        if (word_at(p, a) == 0x4ef9 && matches(p, long_at(p, a + 2), kFlowStep)) {
+            f.entry = a;
+            f.block = long_at(p, a + 2);
+            break;
+        }
+        if (matches(p, a, kFlowStep) && ((p[a + 22] == 0x66 && short_target(p, a + 22) == f.out) ||
+                                          (p[a + 22] == 0x67 && short_target(p, a + 22) == a))) {
+            f.entry = a;
+            break;
+        }
+    }
+    if (!f.entry) return std::nullopt;
+    if (f.block) {
+        u32 end = flow_steps(p, f.block, f.steps);
+        if (word_at(p, end) != 0x6000 || word_at(p, end + 4) != 0x4ef9 ||
+            !std::equal(kFlowMagic.begin(), kFlowMagic.end(), p.begin() + end + 10))
+            return std::nullopt;
+        end += 16;
+        const u16 n = word_at(p, end);
+        end += 2;
+        for (u16 i = 0; i < n && end + 6 <= p.size(); ++i, end += 6)
+            f.screens.emplace_back(word_at(p, end), long_at(p, end + 2));
+        f.block_end = end;
+    } else {
+        flow_steps(p, f.entry, f.steps);
+        f.screens = f.steps;
+    }
+    if (f.steps.empty()) return std::nullopt;
+    for (const auto &[screen, routine] : f.screens)
+        if (routine + kNotice.size() <= p.size() && matches(p, routine, kNotice)) {
+            f.notice = routine;
+            f.fbi = word_target(p, routine + 16);
+            if (f.fbi + 4 > p.size() || (word_at(p, f.fbi) != 0x6000 && word_at(p, f.fbi) != 0x4e71)) {
+                f.fbi = 0;
+                break;
+            }
+            // Its end: the routine's rts.
+            for (u32 a = f.fbi + 4; a < f.fbi + 0x200 && a + 2 <= p.size(); a += 2)
+                if (word_at(p, a) == 0x4e75) {
+                    f.fbi_end = a;
+                    break;
+                }
+            if (!f.fbi_end) f.fbi = 0;
+            break;
+        }
+    return f;
+}
+
+struct DemoCode {
+    u32 pick = 0, after_pick = 0;  // the demo's routine picks one (12b88), then goes on (12bbc)
+    u32 setup = 0;                 // its call of the playback's start (12cc4)
+    u32 frame_call = 0;            // its call of each frame's input (12d76)
+    u32 record_init = 0, recorder = 0;
+    u32 force = 0;                 // the setup's difficulty (12d22)
+    u32 scenes = 0, datas = 0;     // the game's own tables (by kDemo)
+    int count = 0;
+    u32 block = 0, table = 0, block_end = 0;  // the editor's
+};
+
+std::optional<DemoCode> demo_code(std::span<const u8> p) {
+    DemoCode d;
+    const auto init = find(p, kPlayInit);
+    if (!init) return std::nullopt;
+    d.setup = static_cast<u32>(*init + kPlayInit.size());
+    if (p[d.setup] != 0x61 || !p[d.setup + 1] || short_target(p, d.setup) != *init) return std::nullopt;
+    const auto player = find(p, kPlayer);
+    if (!player) return std::nullopt;
+    for (u32 a = *player > 0x100 ? static_cast<u32>(*player) - 0x100 : 0; a < *player; a += 2)
+        if (p[a] == 0x61 && p[a + 1] && short_target(p, a) == *player) d.frame_call = a;
+    for (u32 a = 6; a + 4 <= d.setup; a += 2)
+        if (word_at(p, a) == 0x6100 && word_target(p, a) == d.setup && word_at(p, a - 6) == 0x4eb9) {
+            d.after_pick = a - 6;
+            break;
+        }
+    if (const auto f = find(p, kForce, d.setup, d.setup + 0x100)) d.force = static_cast<u32>(*f);
+    else if (const auto c = find(p, kForceCall, d.setup, d.setup + 0x100)) d.force = static_cast<u32>(*c);
+    if (!d.frame_call || !d.after_pick || !d.force) return std::nullopt;
+    if (const auto r = find(p, kRecordInit)) d.record_init = static_cast<u32>(*r);
+    if (const auto r = find(p, kRecorder)) d.recorder = static_cast<u32>(*r);
+    // The pick: the game's, or a call of the editor's.
+    const u32 from = d.after_pick > 0x40 ? d.after_pick - 0x40 : 0;
+    if (const auto at = find(p, kDemo, from, d.after_pick); at && word_at(p, *at + 0x18) == 0x41f9) {
+        d.pick = static_cast<u32>(*at);
+        d.scenes = word_target(p, d.pick + 10);
+        d.datas = long_at(p, d.pick + 0x1a);
+        d.count = (word_at(p, d.pick + 8) & 0x7f) + 1;
+        if (d.scenes + static_cast<u32>(d.count) > p.size() || d.datas + 4u * static_cast<u32>(d.count) > p.size())
+            return std::nullopt;
+        return d;
+    }
+    for (u32 a = from; a + 10 <= d.after_pick; a += 2) {
+        const u32 b = long_at(p, a + 2);
+        if (word_at(p, a) != 0x4eb9 || word_at(p, a + 6) != 0x6000 || word_target(p, a + 6) != d.after_pick ||
+            b + kDemoHead > p.size() || !std::equal(kDemoMagic.begin(), kDemoMagic.end(), p.begin() + b + kDemoHead - 8))
+            continue;
+        d.pick = a;
+        d.block = b;
+        d.table = b + kDemoHead;
+        d.count = word_at(p, b + kDemoHead - 2);
+        if (d.count < 1 || d.count > kMaxDemos || d.table + 8u * static_cast<u32>(d.count) > p.size()) return std::nullopt;
+        // The data recorded in the editor come after the table, one after
+        // another.
+        u32 end = d.table + 8u * static_cast<u32>(d.count);
+        for (bool more = true; more;) {
+            more = false;
+            for (int k = 0; k < d.count; ++k)
+                if (long_at(p, d.table + 8u * static_cast<u32>(k) + 4) == end) {
+                    u32 a2 = end;
+                    while (a2 + 4 <= p.size() && word_at(p, a2) != 0xffff) a2 += 4;
+                    end = std::min<u32>(a2 + 4, static_cast<u32>(p.size()));
+                    more = true;
+                    break;
+                }
+        }
+        d.block_end = end;
+        return d;
+    }
+    return std::nullopt;
+}
+
+// A demo's data from `a`: its bytes with the end, and its frames.
+std::pair<u32, int> demo_length(std::span<const u8> p, u32 a) {
+    int frames = 0;
+    u32 at = a;
+    while (at + 4 <= p.size() && word_at(p, at) != 0xffff) {
+        frames += word_at(p, at + 2);
+        at += 4;
+    }
+    return {at + 4 - a, frames};
+}
+
+std::string screen_name(const FlowCode &f, const DemoCode *d, int screen, u32 routine) {
+    if (d && routine == d->pick) return "Demo";
+    if (routine == f.notice) return "Notice";
+    switch (screen) {
+    case 0: return "High scores";
+    case 2: return "Title";
+    case 4: return "TAD logo";
+    default: return "Screen " + std::to_string(screen);
+    }
+}
+
+}  // namespace
+
+std::vector<DemoInfo> demos(std::span<const u8> p) {
+    std::vector<DemoInfo> out;
+    const std::optional<DemoCode> d = demo_code(p);
+    if (!d) return out;
+    const size_t scenes = find_scenes(p).size();
+    for (int k = 0; k < d->count; ++k) {
+        DemoInfo i;
+        const u32 at = d->block ? d->table + 8u * static_cast<u32>(k) : 0;
+        const u8 place = static_cast<u8>((d->block ? p[at] : p[d->scenes + static_cast<u32>(k)]) + 1);
+        i.scene = place < scenes ? place : -1;
+        const u8 level = d->block ? p[at + 1] : p[d->force + 3];
+        i.difficulty = std::min(level / kLevelStep, 3);
+        i.data = d->block ? long_at(p, at + 4) : long_at(p, d->datas + 4u * static_cast<u32>(k));
+        if (i.data + 4 > p.size()) i.data = 0;
+        if (i.data) std::tie(i.bytes, i.frames) = demo_length(p, i.data);
+        i.own = d->block && i.data >= d->table && i.data < d->block_end;
+        out.push_back(i);
+    }
+    return out;
+}
+
+bool edit_demos(std::span<const u8> p, const std::vector<DemoEdit> &list, u32 free_from, ScriptWrites &out,
+                std::string &error) {
+    out = {};
+    const std::optional<DemoCode> d = demo_code(p);
+    if (!d) {
+        error = "The game's demos weren't found.";
+        return false;
+    }
+    if (list.empty()) {
+        error = "The attract mode needs a demo: take the Demo screen out of its screens instead.";
+        return false;
+    }
+    if (static_cast<int>(list.size()) > kMaxDemos) {
+        error = "The game can't have more demos.";
+        return false;
+    }
+    const std::vector<DemoInfo> old = demos(p);
+    const size_t scenes = find_scenes(p).size();
+    // Each one's data: the program ROM's (where it is), or bytes for the block.
+    std::vector<std::vector<u8>> bytes(list.size());
+    for (size_t k = 0; k < list.size(); ++k) {
+        const DemoEdit &e = list[k];
+        if (e.scene < 0 || static_cast<size_t>(e.scene) >= scenes || e.difficulty < 0 || e.difficulty > 3) {
+            error = "A demo's scene or difficulty isn't one the game has.";
+            return false;
+        }
+        if (!e.data) {
+            if (e.inputs.size() < 8 || e.inputs.size() % 4 || word_at(e.inputs, e.inputs.size() - 4) != 0xffff) {
+                error = "A demo's recording is empty.";
+                return false;
+            }
+            bytes[k] = e.inputs;
+            continue;
+        }
+        const auto was = std::find_if(old.begin(), old.end(), [&](const DemoInfo &i) { return i.data == e.data; });
+        if (was == old.end()) {
+            error = "A demo's data isn't one of the game's.";
+            return false;
+        }
+        if (was->own) bytes[k].assign(p.begin() + was->data, p.begin() + was->data + was->bytes);
+    }
+    if (!free_from) {
+        error = "The program ROM has no room left for it.";
+        return false;
+    }
+    std::vector<u8> rom(p.begin(), p.end());
+    if (d->block) std::fill(rom.begin() + d->block, rom.begin() + d->block_end, u8{0xff});
+
+    std::vector<u8> b;
+    const auto b16 = [&](u32 v) {
+        b.push_back(static_cast<u8>(v >> 8));
+        b.push_back(static_cast<u8>(v));
+    };
+    const u32 n = static_cast<u32>(list.size());
+    // The pick: n = $85aea & $7f (0 past the last), the scene and the data
+    // from the table, $85aea's count n + 1 (its bit 7, a coin, kept).
+    for (const u32 v : {0x48e7u, 0x8080u, 0x7000u, 0x1039u, 0x0008u, 0x5aeau, 0x0200u, 0x007fu, 0x0c00u, n, 0x6502u,
+                        0x7000u, 0x41fau})
+        b16(v);
+    b16(kDemoHead - static_cast<u32>(b.size()));
+    for (const u32 v : {0xe748u, 0x13f0u, 0x0000u, ram::kScene >> 16, ram::kScene & 0xffff, 0x23f0u, 0x0004u, 0x0008u,
+                        0x5aeeu, 0xe648u, 0x5200u, 0x0239u, 0x0080u, 0x0008u, 0x5aeau, 0x8139u, 0x0008u, 0x5aeau,
+                        0x4cdfu, 0x0101u, 0x4e75u})
+        b16(v);
+    // The difficulty: the table's, of the demo picked ($85aea's count - 1).
+    for (const u32 v : {0x48e7u, 0x8080u, 0x7000u, 0x1039u, 0x0008u, 0x5aeau, 0x0200u, 0x007fu, 0x5300u, 0x41fau})
+        b16(v);
+    b16(kDemoHead - static_cast<u32>(b.size()));
+    for (const u32 v : {0xe748u, 0x13f0u, 0x0001u, 0x0008u, 0x000cu, 0x4cdfu, 0x0101u, 0x4e75u}) b16(v);
+    b.insert(b.end(), kDemoMagic.begin(), kDemoMagic.end());
+    b16(n);
+    if (b.size() != kDemoHead) {
+        error = "The editor's demo block came out wrong.";
+        return false;
+    }
+    size_t size = b.size() + 8 * n;
+    for (const auto &bs : bytes) size += bs.size();
+    const std::optional<u32> block = free_place(rom, free_from, size);
+    if (!block) {
+        error = "The program ROM has no room left for it.";
+        return false;
+    }
+    u32 data_at = *block + kDemoHead + 8 * n;
+    std::vector<u8> datas;
+    for (size_t k = 0; k < list.size(); ++k) {
+        const DemoEdit &e = list[k];
+        b.push_back(static_cast<u8>(e.scene - 1));
+        b.push_back(static_cast<u8>(e.difficulty * kLevelStep));
+        b16(0);
+        const u32 at = bytes[k].empty() ? e.data : data_at;
+        b16(at >> 16);
+        b16(at & 0xffff);
+        datas.insert(datas.end(), bytes[k].begin(), bytes[k].end());
+        data_at += static_cast<u32>(bytes[k].size());
+    }
+    b.insert(b.end(), datas.begin(), datas.end());
+    std::copy(b.begin(), b.end(), rom.begin() + *block);
+
+    // The game picks through it, and sets the difficulty by it.
+    const auto put16 = [&](u32 at, u32 v) {
+        rom[at] = static_cast<u8>(v >> 8);
+        rom[at + 1] = static_cast<u8>(v);
+    };
+    put16(d->pick, 0x4eb9);
+    put16(d->pick + 2, (*block + kPickCode) >> 16);
+    put16(d->pick + 4, (*block + kPickCode) & 0xffff);
+    put16(d->pick + 6, 0x6000);
+    put16(d->pick + 8, (d->after_pick - (d->pick + 8)) & 0xffff);
+    put16(d->force, 0x4eb9);
+    put16(d->force + 2, (*block + kForceCode) >> 16);
+    put16(d->force + 4, (*block + kForceCode) & 0xffff);
+    put16(d->force + 6, 0x4e71);
+    changes(p, rom, out);
+    return true;
+}
+
+std::vector<std::pair<u32, std::vector<u8>>> record_patches(std::span<const u8> p, int scene, int difficulty, u32 buffer) {
+    const std::optional<FlowCode> f = flow_code(p);
+    const std::optional<DemoCode> d = demo_code(p);
+    if (!f || !d || !d->record_init || !d->recorder || scene < 0 || scene >= static_cast<int>(find_scenes(p).size()))
+        return {};
+    const auto bsr = [&](u32 at, u32 to) -> std::vector<u8> {
+        const s32 disp = static_cast<s32>(to) - static_cast<s32>(at + 2);
+        if (disp < -128 || disp > 127 || !disp) return {};
+        return {0x61, static_cast<u8>(disp)};
+    };
+    const auto fade = find(p, kFadeOut);
+    if (!fade) return {};
+    const u32 frame = long_at(p, *fade + 2), fade_step = long_at(p, *fade + 18);
+    std::vector<std::pair<u32, std::vector<u8>>> out;
+    // From reset straight to the demo, of the scene asked for, kept from
+    // `buffer` on; when it's over, nothing more. It begins as it does after
+    // a screen of the attract mode, at the same time in the frame: as the
+    // screen's fade out ends. (The frames' interrupts the demo's setup
+    // counts from then, $8004d, move some enemies.)
+    std::vector<u8> code;
+    const auto c16 = [&](u32 v) {
+        code.push_back(static_cast<u8>(v >> 8));
+        code.push_back(static_cast<u8>(v));
+    };
+    for (const u32 v : {0x13fcu, 0x0001u, 0x0008u, 0x6c52u, 0x4eb9u, frame >> 16, frame & 0xffff, 0x4eb9u,
+                        fade_step >> 16, fade_step & 0xffff, 0x4a39u, 0x0008u, 0x6c52u, 0x6aecu})
+        c16(v);
+    for (const u32 v : {0x13fcu, 0x0001u, 0x0008u, 0x5aebu, 0x13fcu, static_cast<u32>((scene - 1) & 0xff), 0x0008u,
+                        0x5c28u, 0x23fcu, buffer >> 16, buffer & 0xffff, 0x0008u, 0x5aeeu, 0x4eb9u, d->after_pick >> 16,
+                        d->after_pick & 0xffff, 0x60feu})
+        c16(v);
+    out.emplace_back(f->entry, code);
+    // Its setup starts the recorder, not the playback; its frames read the
+    // controls through the recorder; it forces the difficulty asked for.
+    out.emplace_back(d->setup, bsr(d->setup, d->record_init));
+    out.emplace_back(d->frame_call, bsr(d->frame_call, d->recorder));
+    out.push_back({d->force, {0x13, 0xfc, 0x00, static_cast<u8>(std::clamp(difficulty, 0, 3) * kLevelStep), 0x00, 0x08,
+                              0x00, 0x0c}});
+    for (const auto &[at, bytes] : out)
+        if (bytes.empty()) return {};
+    return out;
+}
+
+Attract attract(std::span<const u8> p) {
+    Attract a;
+    const std::optional<FlowCode> f = flow_code(p);
+    if (!f) return a;
+    const std::optional<DemoCode> d = demo_code(p);
+    for (const auto &[screen, routine] : f->steps)
+        a.steps.push_back({screen, routine, screen_name(*f, d ? &*d : nullptr, screen, routine)});
+    for (const auto &[screen, routine] : f->screens)
+        a.screens.push_back({screen, routine, screen_name(*f, d ? &*d : nullptr, screen, routine)});
+    if (f->notice) a.select = word_at(p, f->notice) == 0x4e71 ? 1 : 0;
+    if (f->fbi) a.fbi = word_at(p, f->fbi) == 0x4e71 ? 1 : 0;
+    return a;
+}
+
+bool edit_attract(std::span<const u8> p, const Attract &flow, u32 free_from, ScriptWrites &out, std::string &error) {
+    out = {};
+    const std::optional<FlowCode> f = flow_code(p);
+    if (!f) {
+        error = "The attract mode's screens weren't found.";
+        return false;
+    }
+    if (flow.steps.empty()) {
+        error = "The attract mode needs a screen.";
+        return false;
+    }
+    for (const AttractStep &s : flow.steps)
+        if (std::none_of(f->screens.begin(), f->screens.end(),
+                         [&](const auto &k) { return k.first == s.screen && k.second == s.routine; })) {
+            error = "A screen isn't one of the game's.";
+            return false;
+        }
+    std::vector<u8> rom(p.begin(), p.end());
+    const auto put16 = [&](u32 at, u32 v) {
+        rom[at] = static_cast<u8>(v >> 8);
+        rom[at + 1] = static_cast<u8>(v);
+    };
+    // The screens: as the game has them, or in a loop of the editor's.
+    std::vector<std::pair<int, u32>> steps;
+    for (const AttractStep &s : flow.steps) steps.emplace_back(s.screen, s.routine);
+    if (steps == f->screens) {
+        if (f->block) {
+            std::fill(rom.begin() + f->block, rom.begin() + f->block_end, u8{0xff});
+            put16(f->entry, 0x13fc);
+            put16(f->entry + 2, static_cast<u32>(f->screens[0].first));
+            put16(f->entry + 4, 0x0008);
+        }
+    } else if (!f->block || steps != f->steps) {
+        if (f->block) std::fill(rom.begin() + f->block, rom.begin() + f->block_end, u8{0xff});
+        if (!free_from) {
+            error = "The program ROM has no room left for it.";
+            return false;
+        }
+        std::vector<u8> b;
+        const auto b16 = [&](u32 v) {
+            b.push_back(static_cast<u8>(v >> 8));
+            b.push_back(static_cast<u8>(v));
+        };
+        const u32 n = static_cast<u32>(steps.size()), exit = 26 * n + 4;
+        for (const auto &[screen, routine] : steps) {
+            for (const u32 v : {0x13fcu, static_cast<u32>(screen), 0x0008u, 0x5aebu, 0x4eb9u, routine >> 16, routine & 0xffff,
+                                0x0839u, 0x0007u, 0x0008u, 0x5aeau, 0x6600u})
+                b16(v);
+            b16(exit - static_cast<u32>(b.size()));
+        }
+        b16(0x6000);
+        b16((0u - static_cast<u32>(b.size())) & 0xffff);
+        for (const u32 v : {0x4ef9u, f->out >> 16, f->out & 0xffff}) b16(v);
+        b.insert(b.end(), kFlowMagic.begin(), kFlowMagic.end());
+        b16(static_cast<u32>(f->screens.size()));
+        for (const auto &[screen, routine] : f->screens) {
+            b16(static_cast<u32>(screen));
+            b16(routine >> 16);
+            b16(routine & 0xffff);
+        }
+        const std::optional<u32> block = free_place(rom, free_from, b.size());
+        if (!block) {
+            error = "The program ROM has no room left for it.";
+            return false;
+        }
+        std::copy(b.begin(), b.end(), rom.begin() + *block);
+        put16(f->entry, 0x4ef9);
+        put16(f->entry + 2, *block >> 16);
+        put16(f->entry + 4, *block & 0xffff);
+    }
+    // The notice's hidden screens.
+    if (f->notice && flow.select >= 0) {
+        if (flow.select) {
+            put16(f->notice, 0x4e71);
+            put16(f->notice + 2, 0x4e71);
+        } else {
+            put16(f->notice, 0x6000);
+            put16(f->notice + 2, (f->fbi - (f->notice + 2)) & 0xffff);
+        }
+    }
+    if (f->fbi && flow.fbi >= 0) {
+        if (flow.fbi) {
+            put16(f->fbi, 0x4e71);
+            put16(f->fbi + 2, 0x4e71);
+        } else {
+            put16(f->fbi, 0x6000);
+            put16(f->fbi + 2, (f->fbi_end - (f->fbi + 2)) & 0xffff);
+        }
+    }
+    changes(p, rom, out);
+    return true;
+}
+
 bool add_scene(std::span<const u8> p, int scene, bool empty, u32 free_from, ScriptWrites &out, std::string &error) {
     out = {};
     const std::vector<SceneInfo> scenes = find_scenes(p);
@@ -1215,15 +1747,13 @@ bool add_scene(std::span<const u8> p, int scene, bool empty, u32 free_from, Scri
             rom[a + 7] = 0x71;
         }
     }
-    // The demo's scenes (12b88: their places - 1, by the demo; 565a adds 1):
-    //   move.b $85aea, d0; andi.w #3, d0; lea scenes(pc), a0; move.b (a0,d0.w), $85c28
-    static constexpr std::array<int, 18> kDemo = {0x10, 0x39, 0x00, 0x08, 0x5a, 0xea, 0x02, 0x40, 0x00,
-                                                  0x03, 0x41, 0xfa, -1,   -1,   0x13, 0xf0, 0x00, 0x00};
-    if (const auto d = find(p, kDemo)) {
-        const u32 list = static_cast<u32>(*d + 12 + static_cast<u32>(static_cast<s16>(word_at(p, *d + 12))));
-        for (u32 k = 0; k < 4 && list + k < rom.size(); ++k) {
-            const size_t place = static_cast<u8>(p[list + k] + 1);
-            if (place < t->count && place >= at) rom[list + k] = static_cast<u8>(place);  // (place + 1) - 1
+    // The demos' scenes (their places - 1; 565a adds 1), in the game's table
+    // or the editor's.
+    if (const std::optional<DemoCode> d = demo_code(p)) {
+        for (int k = 0; k < d->count; ++k) {
+            const u32 a = d->block ? d->table + 8u * static_cast<u32>(k) : d->scenes + static_cast<u32>(k);
+            const size_t place = static_cast<u8>(p[a] + 1);
+            if (place < t->count && place >= at) rom[a] = static_cast<u8>(place);  // (place + 1) - 1
         }
     }
     // The hidden level select's last scene (cmpi.b #n, $85c24: n + 1).

@@ -26,7 +26,14 @@ constexpr u32 kScene = 0x85c28;         // the scene, counted from 0
 constexpr u32 kSceneId = 0x85c29;       // the scene as stage and screen: 0x23 is 2-3; 0x55 the ending
 constexpr u32 kScript = 0x859e4;        // the step the enemy script is at (a long)
 constexpr u32 kScriptWait = 0x859e8;    // the frames till it runs that step (18306)
-constexpr u32 kFade = 0x86c5a;          // the palette's fade: 1-3 while it fades in or out (1158, 11c8)
+constexpr u32 kFade = 0x86c5a;
+// The demo's controls: where the data is read from (or recorded to), the
+// input of the frames now and how many frames are left of it (or have
+// had it). As record_demo() runs the game, the recording is kept from
+// kDemoBuffer on, where the game keeps nothing.
+constexpr u32 kDemoData = 0x85aee;
+constexpr u32 kDemoInput = 0x85af4, kDemoFrames = 0x85af2;
+constexpr u32 kDemoBuffer = 0x87800, kDemoBufferEnd = 0x8ae00;          // the palette's fade: 1-3 while it fades in or out (1158, 11c8)
 // Set as a scene begins (14a32: 3c, and the rank's step from a table),
 // counted down by its main loop's first routine (14ae6) from its first frame.
 constexpr u32 kRankTimer = 0x80062;      // a word: frames till the rank's second (3c)
@@ -62,6 +69,19 @@ bool move_tile_object(std::span<const u8> program, int scene, int object, int dx
                       std::string &error);
 // The enemies on screen, and the objects of the scene (`scene` in scenes).
 std::vector<LiveObject> live_objects(const RamView &ram, const std::vector<SceneInfo> &scenes, int scene);
+
+// Inspect::demos(), edit_demos(), attract() and edit_attract() on `program`.
+std::vector<DemoInfo> demos(std::span<const u8> program);
+bool edit_demos(std::span<const u8> program, const std::vector<DemoEdit> &demos, u32 free_from, ScriptWrites &out,
+                std::string &error);
+Attract attract(std::span<const u8> program);
+bool edit_attract(std::span<const u8> program, const Attract &flow, u32 free_from, ScriptWrites &out, std::string &error);
+// What Inspect::record_demo() changes in the program ROM, as the board runs
+// it (not in the ROMs): from reset straight to a demo of scenes[scene] at
+// `difficulty`, which the game's own recorder keeps from `buffer` (work RAM)
+// on. Empty: it can't.
+std::vector<std::pair<u32, std::vector<u8>>> record_patches(std::span<const u8> program, int scene, int difficulty,
+                                                            u32 buffer);
 
 // The animation frame tables (a frame's sprites): frames below 0x1000 in
 // `main`, those with bit 12 in `alt`. 0 where not found.

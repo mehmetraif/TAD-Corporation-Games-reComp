@@ -234,6 +234,19 @@ public:
     Copy copy(int at) const;
     Timeline(Game &game, Copy copy);
 
+    // The timeline as it is (its inputs, settings and the frame on screen),
+    // kept aside while another runs (a demo recorded), then put back; the
+    // frames run again.
+    struct Kept {
+        std::vector<Inputs> inputs;
+        std::map<int, std::map<u32, u8>> pokes;
+        bool shield = false;
+        u32 dips = 0;
+        int start_scene = 0, current = 0;
+    };
+    Kept kept() const;
+    void put_back(const Kept &k);
+
     // Snapshots held, and their bytes (for the status line).
     size_t snapshot_count() const { return snapshots_.size(); }
     size_t snapshot_bytes() const;

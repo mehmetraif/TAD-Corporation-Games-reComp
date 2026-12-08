@@ -346,6 +346,14 @@ private:
     void database_window();
     void sounds_window();
     void memory_window();
+    // The Attract window: the demos (and recording one) and the screens.
+    void attract_window();
+    void demos_tab();
+    void screens_tab();
+    void write_demos(const std::vector<DemoEdit> &demos, const std::string &done);
+    void write_attract(const Attract &flow, const std::string &done);
+    void start_recording();
+    void stop_recording(bool add);
     // A byte of work RAM as the game has it now, to type a new value in:
     // the timeline writes it as this frame is reached (Timeline::poke()).
     void ram_input(u32 address, const std::vector<RamName> &names, const char *about = nullptr);
@@ -484,6 +492,20 @@ private:
     // (the game's sound waits meanwhile).
     bool show_sounds_ = false;
     bool show_memory_ = false;
+    bool show_attract_ = false;
+    u64 attract_revision_ = ~0ull;  // the document's revision the demos and screens were read at
+    std::vector<DemoInfo> demos_;
+    Attract attract_;
+    int demo_pick_ = -1, screen_pick_ = -1;
+    int record_scene_ = 0, record_difficulty_ = 3;  // what the next demo recorded plays
+    // A demo being recorded: the game runs to it from reset, and the
+    // timeline it took the place of is put back after.
+    struct Recording {
+        int scene = 0, difficulty = 3;
+        Timeline::Kept kept;
+        bool paused = false;
+    };
+    std::optional<Recording> recording_;
     u32 memory_go_ = 0;    // the Memory window shows this address, once
     u32 memory_pick_ = 0;  // ... the byte picked there, to type in
     u64 sounds_revision_ = ~0ull;  // the document's revision they were read at
@@ -1203,6 +1225,11 @@ void App::run_game() {
     }
     timeline_.advance(in);
     push_audio();
+    if (recording_) {
+        bool full = false;
+        doc_.inspect().recorded_demo(&full);
+        if (full) stop_recording(true);
+    }
     if (step_run_) {
         // There: the script is at the step, or sent it in (a spawn the
         // script goes on from at once, in the same frame).
@@ -1671,6 +1698,7 @@ void App::draw_ui() {
     if (show_enemy_) enemy_window();
     if (show_database_) database_window();
     if (show_sounds_) sounds_window();
+    if (show_attract_) attract_window();
     if (show_memory_) memory_window();
     if (show_library_) library_window();
     path_popup();
@@ -1726,7 +1754,7 @@ void App::dock_space() {
         ImGui::DockBuilderSplitNode(mid, ImGuiDir_Up, 0.55f, &tiles, &maps);
         ImGui::DockBuilderSplitNode(bottom, ImGuiDir_Left, 0.615f, &timeline, &side);
         const std::pair<const char *, ImGuiID> places[] = {
-            {"Game", game},         {"Tiles", tiles},  {"Tilemaps", maps},   {"Editor", right},  {"Scenes", right}, {"Database", right}, {"Sounds", right},
+            {"Game", game},         {"Tiles", tiles},  {"Tilemaps", maps},   {"Editor", right},  {"Scenes", right}, {"Database", right}, {"Sounds", right}, {"Attract", right},
             {"Timeline", timeline}, {"Enemy", side},   {"Sprites", side},    {"Palette", side},  {"Step library", side},
         };
         for (const auto &[name, node] : places) ImGui::DockBuilderDockWindow(name, node);
@@ -1845,6 +1873,7 @@ void App::menu_bar() {
         if (ImGui::MenuItem("Database", nullptr, &show_database_, !doc_.inspect().catalog_tables().empty()) && show_database_)
             focus_database_ = true;
         ImGui::MenuItem("Sounds", nullptr, &show_sounds_);
+        ImGui::MenuItem("Attract", nullptr, &show_attract_, !doc_.inspect().scenes().empty());
         ImGui::MenuItem("Memory", nullptr, &show_memory_);
         ImGui::MenuItem("Step library", nullptr, &show_library_, !doc_.inspect().scenes().empty());
         ImGui::Separator();
@@ -5156,10 +5185,15 @@ void App::trace_scene(int scene) {
     // The game again, from its ROMs as edited, where new games begin, and
     // the timeline's frames from the snapshot before the scene.
     job->thread = std::thread([j = job.get(), set = doc_.loaded_set(), start = doc_.inspect().start_scene(),
+                               rec = recording_ ? std::optional<std::pair<int, int>>({recording_->scene, recording_->difficulty})
+                                                : std::nullopt,
                                copy = timeline_.copy(traced_.from)]() mutable {
         std::string error;
         if (std::unique_ptr<Game> game = create_game(set, error)) {
-            if (Inspect *ins = game->inspect()) ins->set_start_scene(start);
+            if (Inspect *ins = game->inspect()) {
+                ins->set_start_scene(start);
+                if (rec) ins->record_demo(rec->first, rec->second);
+            }
             Timeline t(*game, std::move(copy));
             j->lives = trace_slots(*game, t, j->from, j->to, &j->stop, false);
         }
@@ -6211,6 +6245,357 @@ void App::memory_window() {
     }
     ImGui::EndChild();
     ImGui::End();
+}
+
+// ---------------------------------------------------------------------------
+// Attract: the attract mode's demos (with recording one) and screens
+// ---------------------------------------------------------------------------
+
+namespace {
+constexpr const char *kDifficulties[] = {"Easy", "Normal", "Hard", "Very hard"};
+
+// A demo's data: its frames, (input, frames) words to the input ffff.
+int demo_frames(const std::vector<u8> &data) {
+    int frames = 0;
+    for (size_t i = 0; i + 4 <= data.size() && !(data[i] == 0xff && data[i + 1] == 0xff); i += 4)
+        frames += data[i + 2] << 8 | data[i + 3];
+    return frames;
+}
+}  // namespace
+
+void App::attract_window() {
+    if (!ImGui::Begin("Attract", &show_attract_)) {
+        ImGui::End();
+        return;
+    }
+    Inspect &in = doc_.inspect();
+    if (attract_revision_ != doc_.revision()) {
+        attract_revision_ = doc_.revision();
+        demos_ = in.demos();
+        attract_ = in.attract();
+    }
+    if (demos_.empty() && attract_.steps.empty()) {
+        ImGui::TextWrapped("The attract mode is known for Blood Bros. for now.");
+        ImGui::End();
+        return;
+    }
+    if (ImGui::BeginTabBar("attract")) {
+        if (ImGui::BeginTabItem("Demos")) {
+            demos_tab();
+            ImGui::EndTabItem();
+        }
+        if (ImGui::BeginTabItem("Screens")) {
+            screens_tab();
+            ImGui::EndTabItem();
+        }
+        ImGui::EndTabBar();
+    }
+    ImGui::End();
+}
+
+void App::demos_tab() {
+    Inspect &in = doc_.inspect();
+    const std::vector<SceneInfo> &scenes = in.scenes();
+    const auto scene_name = [&](int sc) {
+        return sc >= 0 && sc < static_cast<int>(scenes.size()) ? scenes[static_cast<size_t>(sc)].name : std::string("?");
+    };
+    const double hz = doc_.game().video().refresh_hz;
+    std::vector<DemoEdit> list;
+    for (const DemoInfo &d : demos_) list.push_back({d.scene, d.difficulty, d.data, {}});
+    ImGui::TextWrapped("Each time round the attract mode the next one plays: the controls recorded for it, both players', "
+                       "the game set as for every demo (two players with 3 lives, the random numbers from the same seed) "
+                       "and at its own difficulty.");
+    const ImGuiTableFlags flags = ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_ScrollY |
+                                  ImGuiTableFlags_SizingFixedFit;
+    const float list_h = std::clamp(ImGui::GetFrameHeightWithSpacing() * (static_cast<float>(demos_.size()) + 1.5f),
+                                    ImGui::GetFrameHeightWithSpacing() * 3, ImGui::GetContentRegionAvail().y * 0.5f);
+    std::optional<std::pair<std::vector<DemoEdit>, std::string>> change;
+    if (ImGui::BeginTable("demos", 5, flags, ImVec2(0, list_h))) {
+        ImGui::TableSetupScrollFreeze(0, 1);
+        ImGui::TableSetupColumn("#");
+        ImGui::TableSetupColumn("Scene");
+        ImGui::TableSetupColumn("Difficulty");
+        ImGui::TableSetupColumn("Length");
+        ImGui::TableSetupColumn("Controls", ImGuiTableColumnFlags_WidthStretch);
+        ImGui::TableHeadersRow();
+        for (size_t k = 0; k < demos_.size(); ++k) {
+            const DemoInfo &d = demos_[k];
+            ImGui::PushID(static_cast<int>(k));
+            ImGui::TableNextRow();
+            index_cell(k);
+            ImGui::TableNextColumn();
+            if (ImGui::Selectable(scene_name(d.scene).c_str(), demo_pick_ == static_cast<int>(k),
+                                  ImGuiSelectableFlags_SpanAllColumns | ImGuiSelectableFlags_AllowOverlap))
+                demo_pick_ = static_cast<int>(k);
+            ImGui::TableNextColumn();
+            int level = d.difficulty;
+            ImGui::SetNextItemWidth(110 * scale_);
+            if (ImGui::Combo("##difficulty", &level, kDifficulties, 4) && level != d.difficulty) {
+                list[k].difficulty = level;
+                change = {list, "Demo " + std::to_string(k + 1) + " plays at " + kDifficulties[level] + "."};
+            }
+            ImGui::SetItemTooltip("The difficulty the game is set to while it plays (the game's demos: Very hard), "
+                                  "whatever the DIP switches say; they're back as it ends.");
+            ImGui::TableNextColumn();
+            ImGui::Text("%.1f s", d.frames / hz);
+            ImGui::SetItemTooltip("%d frames", d.frames);
+            ImGui::TableNextColumn();
+            if (d.own) ImGui::Text("recorded in the editor, %u bytes", d.bytes);
+            else ImGui::Text("the game's, %u bytes at %05x", d.bytes, d.data);
+            ImGui::PopID();
+        }
+        ImGui::EndTable();
+    }
+    const int pick = demo_pick_ >= 0 && demo_pick_ < static_cast<int>(demos_.size()) ? demo_pick_ : -1;
+    const auto move = [&](int to) {
+        std::swap(list[static_cast<size_t>(pick)], list[static_cast<size_t>(to)]);
+        change = {list, "Moved the demo of " + scene_name(demos_[static_cast<size_t>(pick)].scene) + " to " +
+                            std::to_string(to + 1) + "."};
+        demo_pick_ = to;
+    };
+    ImGui::BeginDisabled(pick <= 0);
+    if (ImGui::Button("Up")) move(pick - 1);
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    ImGui::BeginDisabled(pick < 0 || pick + 1 >= static_cast<int>(demos_.size()));
+    if (ImGui::Button("Down")) move(pick + 1);
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    ImGui::BeginDisabled(pick < 0 || demos_.size() < 2);
+    if (ImGui::Button("Delete")) {
+        list.erase(list.begin() + pick);
+        change = {list, "Took out the demo of " + scene_name(demos_[static_cast<size_t>(pick)].scene) + "."};
+        demo_pick_ = -1;
+    }
+    ImGui::EndDisabled();
+    if (demos_.size() < 2)
+        ImGui::SetItemTooltip("The attract mode needs a demo: take the Demo screen out of Screens instead.");
+    else
+        ImGui::SetItemTooltip("Takes it out of the list. The data of one of the game's stays in the program ROM.");
+    if (change) write_demos(change->first, change->second);
+
+    ImGui::SeparatorText("Record a demo");
+    if (!recording_) {
+        ImGui::SetNextItemWidth(90 * scale_);
+        if (ImGui::BeginCombo("Scene", scene_name(record_scene_).c_str())) {
+            for (size_t i = 0; i < scenes.size(); ++i)
+                if (ImGui::Selectable(scenes[i].name.c_str(), record_scene_ == static_cast<int>(i)))
+                    record_scene_ = static_cast<int>(i);
+            ImGui::EndCombo();
+        }
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(110 * scale_);
+        ImGui::Combo("Difficulty", &record_difficulty_, kDifficulties, 4);
+        ImGui::SameLine();
+        if (ImGui::Button("Record")) start_recording();
+        ImGui::SetItemTooltip("The game starts again from reset and goes straight to a demo of the scene, the game's "
+                              "own recorder keeping the controls you play on Game. Stop and add puts it at the end of "
+                              "the list; the timeline you had comes back.");
+        return;
+    }
+    bool full = false;
+    const std::vector<u8> data = in.recorded_demo(&full);
+    ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.4f, 1.0f), "Recording a demo of %s (%s)", scene_name(recording_->scene).c_str(),
+                       kDifficulties[recording_->difficulty]);
+    if (data.empty())
+        ImGui::TextDisabled("It begins as the scene fades in: play it on Game then.");
+    else
+        ImGui::Text("%.1f s recorded, %zu bytes", demo_frames(data) / hz, data.size());
+    if (ImGui::Button("Stop and add")) stop_recording(true);
+    ImGui::SetItemTooltip("Up to the frame on Game: go back on the timeline first to leave the end out.");
+    ImGui::SameLine();
+    if (ImGui::Button("Cancel")) stop_recording(false);
+}
+
+void App::screens_tab() {
+    ImGui::TextWrapped("The screens of the attract mode, one after another till a coin goes in. The Demo screen plays "
+                       "the next demo of the list each time.");
+    std::vector<AttractStep> &steps = attract_.steps;
+    const ImGuiTableFlags flags = ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_ScrollY |
+                                  ImGuiTableFlags_SizingFixedFit;
+    const float list_h = std::clamp(ImGui::GetFrameHeightWithSpacing() * (static_cast<float>(steps.size()) + 1.5f),
+                                    ImGui::GetFrameHeightWithSpacing() * 3, ImGui::GetContentRegionAvail().y * 0.5f);
+    if (ImGui::BeginTable("screens", 2, flags, ImVec2(0, list_h))) {
+        ImGui::TableSetupScrollFreeze(0, 1);
+        ImGui::TableSetupColumn("#");
+        ImGui::TableSetupColumn("Screen", ImGuiTableColumnFlags_WidthStretch);
+        ImGui::TableHeadersRow();
+        for (size_t k = 0; k < steps.size(); ++k) {
+            ImGui::PushID(static_cast<int>(k));
+            ImGui::TableNextRow();
+            index_cell(k);
+            ImGui::TableNextColumn();
+            if (ImGui::Selectable(steps[k].name.c_str(), screen_pick_ == static_cast<int>(k), ImGuiSelectableFlags_SpanAllColumns))
+                screen_pick_ = static_cast<int>(k);
+            if (steps[k].name == "Notice" && attract_.select <= 0 && attract_.fbi <= 0)
+                ImGui::SetItemTooltip("Shows nothing as the game has it: its parts are off (below).");
+            ImGui::PopID();
+        }
+        ImGui::EndTable();
+    }
+    const int pick = screen_pick_ >= 0 && screen_pick_ < static_cast<int>(steps.size()) ? screen_pick_ : -1;
+    Attract flow = attract_;
+    std::string done;
+    if (pick >= 0) {
+        const std::string name = steps[static_cast<size_t>(pick)].name;
+        ImGui::BeginDisabled(pick == 0);
+        if (ImGui::Button("Up")) {
+            std::swap(flow.steps[static_cast<size_t>(pick)], flow.steps[static_cast<size_t>(pick) - 1]);
+            done = "Moved " + name + " up.";
+            screen_pick_ = pick - 1;
+        }
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        ImGui::BeginDisabled(pick + 1 >= static_cast<int>(steps.size()));
+        if (ImGui::Button("Down")) {
+            std::swap(flow.steps[static_cast<size_t>(pick)], flow.steps[static_cast<size_t>(pick) + 1]);
+            done = "Moved " + name + " down.";
+            screen_pick_ = pick + 1;
+        }
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        if (ImGui::Button("Duplicate")) {
+            flow.steps.insert(flow.steps.begin() + pick + 1, flow.steps[static_cast<size_t>(pick)]);
+            done = name + " comes twice.";
+            screen_pick_ = pick + 1;
+        }
+        ImGui::SetItemTooltip("It comes again right after (two Demo screens: two demos in a row).");
+        ImGui::SameLine();
+        ImGui::BeginDisabled(steps.size() < 2);
+        if (ImGui::Button("Delete")) {
+            flow.steps.erase(flow.steps.begin() + pick);
+            done = "Took " + name + " out of the attract mode.";
+            screen_pick_ = -1;
+        }
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+    }
+    ImGui::SetNextItemWidth(130 * scale_);
+    if (ImGui::BeginCombo("##add", "Add a screen")) {
+        for (const AttractStep &s : attract_.screens)
+            if (ImGui::Selectable(s.name.c_str())) {
+                flow.steps.insert(pick >= 0 ? flow.steps.begin() + pick + 1 : flow.steps.end(), s);
+                done = "Added " + s.name + ".";
+                screen_pick_ = pick >= 0 ? pick + 1 : static_cast<int>(flow.steps.size()) - 1;
+            }
+        ImGui::EndCombo();
+    }
+    ImGui::SetItemTooltip("After the one picked (or at the end).");
+    ImGui::SameLine();
+    {
+        bool as_game = flow.steps.size() == attract_.screens.size();
+        for (size_t i = 0; as_game && i < flow.steps.size(); ++i)
+            as_game = flow.steps[i].routine == attract_.screens[i].routine && flow.steps[i].screen == attract_.screens[i].screen;
+        ImGui::BeginDisabled(as_game);
+        if (ImGui::Button("As the game has them")) {
+            flow.steps = attract_.screens;
+            done = "The attract mode's screens are the game's again.";
+        }
+        ImGui::EndDisabled();
+    }
+
+    if (attract_.select >= 0 || attract_.fbi >= 0) ImGui::SeparatorText("The Notice screen's hidden parts");
+    if (attract_.select >= 0) {
+        bool on = attract_.select > 0;
+        if (ImGui::Checkbox("Scene select", &on)) {
+            flow.select = on;
+            done = on ? "The scene select is on." : "The scene select is off.";
+        }
+        ImGui::SetItemTooltip("Left in the game, but cut off. On: hold up, right and both buttons of player 1 as the Notice "
+                              "screen begins. The coin counts come (power on time, income, starts, joins, continues), "
+                              "with \"Scene ?\": tap button 1 for the next scene, button 2 for the one before (counted "
+                              "from 1), still holding a direction. Let go of all to leave; the next game begins there.");
+    }
+    if (attract_.fbi >= 0) {
+        if (attract_.select >= 0) ImGui::SameLine();
+        bool on = attract_.fbi > 0;
+        if (ImGui::Checkbox("FBI notice", &on)) {
+            flow.fbi = on;
+            done = on ? "The Notice screen shows the FBI's \"Winners don't use drugs\"." : "The FBI notice is off.";
+        }
+        ImGui::SetItemTooltip("\"Winners don't use drugs\": left in the game, but cut off. On, the Notice screen shows it.");
+    }
+    if (!done.empty()) write_attract(flow, done);
+}
+
+void App::write_demos(const std::vector<DemoEdit> &demos, const std::string &done) {
+    ScriptWrites out;
+    std::string error;
+    if (!doc_.inspect().edit_demos(demos, free_from(), out, error)) {
+        message(error);
+        return;
+    }
+    doc_.begin_edit();
+    for (const ScriptWrites::Write &w : out.writes) doc_.write_bytes("maincpu", w.address, w.bytes);
+    doc_.end_edit();
+    if (doc_.take_bytes_changed()) rom_changed(0);
+    message(done);
+}
+
+void App::write_attract(const Attract &flow, const std::string &done) {
+    ScriptWrites out;
+    std::string error;
+    if (!doc_.inspect().edit_attract(flow, free_from(), out, error)) {
+        message(error);
+        return;
+    }
+    doc_.begin_edit();
+    for (const ScriptWrites::Write &w : out.writes) doc_.write_bytes("maincpu", w.address, w.bytes);
+    doc_.end_edit();
+    if (doc_.take_bytes_changed()) rom_changed(0);
+    message(done);
+}
+
+void App::start_recording() {
+    Inspect &in = doc_.inspect();
+    if (!in.record_demo(record_scene_, record_difficulty_)) {
+        message("This game's demos can't be recorded.");
+        return;
+    }
+    recording_ = Recording{record_scene_, record_difficulty_, timeline_.kept(), paused_};
+    // A timeline of its own, from reset: no writes to RAM, no shield (the
+    // demo plays without them), the DIP switches as they are.
+    Timeline::Kept fresh;
+    fresh.dips = timeline_.dips();
+    timeline_.put_back(fresh);
+    traced_.stale = true;
+    go_to(0);
+    paused_ = false;
+    ImGui::SetWindowFocus("Game");
+    message("Recording a demo of " + in.scenes()[static_cast<size_t>(record_scene_)].name +
+            ": play it on Game as the scene fades in, then Stop and add (Attract > Demos).");
+}
+
+void App::stop_recording(bool add) {
+    if (!recording_) return;
+    Inspect &in = doc_.inspect();
+    bool full = false;
+    const std::vector<u8> data = in.recorded_demo(&full);
+    const Recording r = *recording_;
+    recording_.reset();
+    in.record_demo(-1, 0);
+    timeline_.put_back(r.kept);
+    traced_.stale = true;
+    go_to(r.kept.current);
+    paused_ = r.paused;
+    if (!add) {
+        message("The demo wasn't added.");
+        return;
+    }
+    const int frames = demo_frames(data);
+    if (!frames) {
+        message("Nothing was recorded: the demo hadn't begun.");
+        return;
+    }
+    std::vector<DemoEdit> list;
+    for (const DemoInfo &d : in.demos()) list.push_back({d.scene, d.difficulty, d.data, {}});
+    list.push_back({r.scene, r.difficulty, 0, data});
+    char what[96];
+    std::snprintf(what, sizeof what, "%.1f s", frames / doc_.game().video().refresh_hz);
+    write_demos(list, std::string(full ? "The recorder's room in RAM is full: added" : "Added") + " a demo of " +
+                          in.scenes()[static_cast<size_t>(r.scene)].name + " (" + what + ") as demo " +
+                          std::to_string(list.size()) + ".");
+    demo_pick_ = static_cast<int>(list.size()) - 1;
 }
 
 void App::sounds_window() {
