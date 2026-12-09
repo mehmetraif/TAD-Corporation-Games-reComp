@@ -42,6 +42,7 @@ ctest --test-dir build
 | Linux x86_64 / arm64 (Raspberry Pi OS 64-bit, SteamOS) | for SDL3 from source: the X11/Wayland, ALSA/PulseAudio and DRM/GBM development packages |
 | Windows 11 x64 | Visual Studio 2022: `cmake -S . -B build -A x64`, then `cmake --build build --config Release` |
 | Windows 11 x64, from Linux | MinGW-w64 (`mingw-w64`, `g++-mingw-w64-x86-64-posix`): `cmake -S . -B build-win -DCMAKE_TOOLCHAIN_FILE=cmake/mingw-w64-x86_64.cmake -DCMAKE_BUILD_TYPE=Release -DTADRECOMP_TESTS=OFF`; the programs need no DLLs beside them |
+| Linux arm64, from Linux x86_64 | Debian's or Ubuntu's cross compiler (`g++-aarch64-linux-gnu`) and SDL3's development packages for arm64 (`dpkg --add-architecture arm64`; the list is in `cmake/aarch64-linux-gnu.cmake`): `cmake -S . -B build-arm64 -DCMAKE_TOOLCHAIN_FILE=cmake/aarch64-linux-gnu.cmake -DCMAKE_BUILD_TYPE=Release -DTADRECOMP_TESTS=OFF` |
 | macOS (Apple silicon) | Xcode command-line tools |
 | FreeBSD 15 | `pkg install cmake-core ninja pkgconf sdl3` |
 | OpenBSD 8.0 | `pkg_add cmake ninja sdl3` |
@@ -172,7 +173,7 @@ The programs follow OSD/OS's recomp program contract: a program per game, starte
 }
 ```
 
-Release archives (`TADreComp-<version>-LINUX_ARM64`, `LINUX_X86_64`, `WINDOWS_X64`, `MACOS`) are still to be set up.
+`scripts/package.sh <build folder> <system> <out folder>` makes a release archive as OSD/OS downloads it, from a release build with no generated code: `TADreComp-windows-x64.zip`, `TADreComp-linux-x86_64.tar.gz` or `TADreComp-linux-arm64.tar.gz`, each one folder, `TADreComp/`, with `tadrecomp` and a program per set beside it, `tadedit`, the libretro core in `libretro/`, and `SOURCE.txt` naming the source's tag (`.../tree/v<version>`) and commit. macOS's (`TADreComp-macOS.zip`, with `TAD reComp.app`) is still to be made.
 
 ### The libretro core (LAN)
 
