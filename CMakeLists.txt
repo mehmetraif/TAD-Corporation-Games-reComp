@@ -303,6 +303,12 @@ if(TADRECOMP_TESTS)
   target_include_directories(romset_test PRIVATE tests)
   add_test(NAME romset COMMAND romset_test)
 
+  # games/<set>/game.cfg, what OSD/OS reads of a release's sets, as the set
+  # table makes them (game_cfg --write games, after a change to the table).
+  add_executable(game_cfg tests/game_cfg.cpp)
+  target_link_libraries(game_cfg PRIVATE tadcore)
+  add_test(NAME game_cfg COMMAND game_cfg --check ${CMAKE_CURRENT_SOURCE_DIR}/games)
+
   # What the editor reads of Blood Bros.' program and RAM (its scenes), on a
   # program put together by the test.
   add_executable(bloodbro_game_test tests/bloodbro_game_test.cpp)

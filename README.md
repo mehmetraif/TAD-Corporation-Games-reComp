@@ -158,22 +158,27 @@ Stage layouts can't be saved yet: they come from level data in the program ROMs,
 
 ## OSD/OS
 
-The programs follow OSD/OS's recomp program contract: a program per game, started as `<set> --roms <rom> --settings <data>/settings.ini --saves <data>/saves --fullscreen --features …`. An entry for `modules/arcade/recomp-projects.json` would be:
+The programs follow OSD/OS's recomp program contract: a program per set, started as `<set> --roms <rom> --settings <data>/settings.ini --saves <data>/saves --fullscreen --features …`. Its row in `modules/arcade/recomp-projects.json`:
 
 ```json
 {
-  "id": "tadrecomp", "name": "TAD reComp", "license": "GPL-3.0",
+  "id": "tadrecomp", "name": "TAD reComp",
+  "about": "Native programs for TAD Corporation's Blood Bros., Cabal, Toki and Exzisus, a program per set, with the tadedit editor",
+  "license": "GPL-3.0-or-later", "size": "some 140 MB",
   "repo": "mehmetraif/TAD-Corporation-Games-reComp", "pins": "TADRECOMP",
   "archive": "TADreComp", "app": "TAD reComp", "launcher": "tadrecomp",
-  "romOption": "--roms",
+  "romOption": "--roms", "romFormats": ["zip", "folder"],
   "dataArgs": ["--settings", "{data}/settings.ini", "--saves", "{data}/saves"],
   "dataFolders": ["saves"],
   "shape": { "cabinet": ["--features", "display_shape=0"], "fill": ["--features", "display_shape=2"] },
-  "pad": { "settings": "settings.ini", "actions": ["b1", "b2", "b3", "", "", "", "", "", "coin", "start"] }
+  "pad": { "settings": "settings.ini", "actions": ["b1", "b2", "b3", "", "", "", "", "", "coin", "start"] },
+  "sets": "tadrecomp-sets.json", "tag": "TAD", "prereleases": false
 }
 ```
 
-`scripts/package.sh <build folder> <system> <out folder>` makes a release archive as OSD/OS downloads it, from a release build with no generated code: `TADreComp-windows-x64.zip`, `TADreComp-linux-x86_64.tar.gz` or `TADreComp-linux-arm64.tar.gz`, each one folder, `TADreComp/`, with `tadrecomp` and a program per set beside it, `tadedit`, the libretro core in `libretro/`, and `SOURCE.txt` naming the source's tag (`.../tree/v<version>`) and commit. macOS's (`TADreComp-macOS.zip`, with `TAD reComp.app`) is still to be made.
+`games/<id>/game.cfg` is what OSD/OS's `scripts/make-recomp-sets.py` makes its list of sets from, at a release's tag: a file for each parent set's program, its clones as `other_set` lines (that program plays them too: it takes the set whose files are there), and a file of its own for a clone whose sound ROMs aren't its parent's (OSD/OS checks those for each of a game's sets). The `game_cfg` test checks that they are what the set table makes; `game_cfg --write games` writes them after a change to it.
+
+`scripts/package.sh <build folder> <system> <out folder>` makes a release archive as OSD/OS downloads it, from a release build with no generated code: `TADreComp-windows-x64.zip`, `TADreComp-linux-x86_64.tar.gz` or `TADreComp-linux-arm64.tar.gz`, each one folder, `TADreComp/`, with `tadrecomp` and a program per set beside it, `tadedit`, the libretro core in `libretro/`, and `SOURCE.txt` naming the source's tag (`.../tree/v<version>`) and commit. A release has them with `SHA256SUMS.txt` (`sha256sum TADreComp-* > SHA256SUMS.txt`), which OSD/OS pins them by. macOS's (`TADreComp-macOS.zip`, with `TAD reComp.app`) is still to be made.
 
 ### The libretro core (LAN)
 
@@ -200,6 +205,8 @@ The programs follow OSD/OS's recomp program contract: a program per game, starte
 | `src/editor` | `tadedit`: the graphics editor (Dear ImGui) and its model |
 | `src/libretro` | `tadrecomp_libretro`: the libretro core (`libretro/` its `.info`) |
 | `tests` | ROM set tests, a test per board on hand-made programs, the editor's tests and demo set, the recompiler's lockstep tests, CPU test runners (`scripts/fetch-cpu-tests.sh` fetches their data) |
+| `games` | a `game.cfg` for each parent set's program, for OSD/OS's list of sets (`tests/game_cfg.cpp` writes them) |
+| `scripts/package.sh`, `cmake/*.cmake` | release archives; cross builds for Windows and Linux arm64 |
 | `docs/hardware` | hardware notes; `bloodbro-program.md`: what is where in Blood Bros.' ROMs |
 | `docs/images` | the editor's screenshots (`scripts/editor-screenshots.sh` takes them again) |
 
