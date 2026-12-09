@@ -1,7 +1,7 @@
 # Builds the programs and runs the tests on every system OSD/OS runs them on:
 # Linux (x86_64, arm64), Windows x64, macOS (Apple silicon), FreeBSD and
 # OpenBSD (amd64, in a VM). No ROM data is used: the tests run hand-made
-# test programs.
+# test programs. A release (release.yml) runs them too, on its tag.
 name: CI
 
 on:
@@ -9,6 +9,7 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read

@@ -1,0 +1,4 @@
+# OSD/OS's list of sets is made from these (scripts/make-recomp-sets.py), and
+# tests/game_cfg.cpp compares them byte for byte with what it writes: LF in
+# every checkout, a Windows one's too.
+games/*/game.cfg text eol=lf

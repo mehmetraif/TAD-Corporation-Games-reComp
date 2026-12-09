@@ -178,7 +178,9 @@ The programs follow OSD/OS's recomp program contract: a program per set, started
 
 `games/<id>/game.cfg` is what OSD/OS's `scripts/make-recomp-sets.py` makes its list of sets from, at a release's tag: a file for each parent set's program, its clones as `other_set` lines (that program plays them too: it takes the set whose files are there), and a file of its own for a clone whose sound ROMs aren't its parent's (OSD/OS checks those for each of a game's sets). The `game_cfg` test checks that they are what the set table makes; `game_cfg --write games` writes them after a change to it.
 
-`scripts/package.sh <build folder> <system> <out folder>` makes a release archive as OSD/OS downloads it, from a release build with no generated code: `TADreComp-windows-x64.zip`, `TADreComp-linux-x86_64.tar.gz` or `TADreComp-linux-arm64.tar.gz`, each one folder, `TADreComp/`, with `tadrecomp` and a program per set beside it, `tadedit`, the libretro core in `libretro/`, and `SOURCE.txt` naming the source's tag (`.../tree/v<version>`) and commit. A release has them with `SHA256SUMS.txt` (`sha256sum TADreComp-* > SHA256SUMS.txt`), which OSD/OS pins them by. macOS's (`TADreComp-macOS.zip`, with `TAD reComp.app`) is still to be made.
+`tools/release/build.sh <system> <out folder> [work folder]` builds a release archive as OSD/OS downloads it: a release build with no generated code and no tests, with SDL built in from SDL's release archive of the version in `tools/release/lib.sh` (checked against its SHA-256), packaged by `scripts/package.sh <build folder> <system> <out folder>`: `TADreComp-windows-x64.zip` (from Linux with MinGW-w64), `TADreComp-linux-x86_64.tar.gz` or `TADreComp-linux-arm64.tar.gz`, each one folder, `TADreComp/`, with `tadrecomp` and a program per set beside it, `tadedit`, the libretro core in `libretro/`, and `SOURCE.txt` naming the source's tag (`.../tree/v<version>`) and commit. Then it checks that no file in it names a folder of the computer it was built on, and, on the system it is for, that `tadrecomp` gives its version and sets. A release has the three with `SHA256SUMS.txt`, which OSD/OS pins them by; OSD/OS reads `SDL_VERSION` and `SDL_SHA256` in `tools/release/lib.sh` too, for its SDL for the games on a console. macOS's (`TADreComp-macOS.zip`, with `TAD reComp.app`) is still to be made.
+
+A release is made on GitHub by `.github/workflows/release.yml`: push a tag `v<version>`, the project's version in `CMakeLists.txt`, or publish a release with that tag on the Releases page. It builds the three archives, runs the tests on every system (`ci.yml`), and publishes the release with them and `SHA256SUMS.txt`; one published on the Releases page waits as a draft until then. Run by hand (Run workflow), it builds the archives alone, as the run's artifacts.
 
 ### The libretro core (LAN)
 
@@ -206,7 +208,7 @@ The programs follow OSD/OS's recomp program contract: a program per set, started
 | `src/libretro` | `tadrecomp_libretro`: the libretro core (`libretro/` its `.info`) |
 | `tests` | ROM set tests, a test per board on hand-made programs, the editor's tests and demo set, the recompiler's lockstep tests, CPU test runners (`scripts/fetch-cpu-tests.sh` fetches their data) |
 | `games` | a `game.cfg` for each parent set's program, for OSD/OS's list of sets (`tests/game_cfg.cpp` writes them) |
-| `scripts/package.sh`, `cmake/*.cmake` | release archives; cross builds for Windows and Linux arm64 |
+| `tools/release`, `scripts/package.sh`, `cmake/*.cmake` | release archives (`.github/workflows/release.yml` builds and publishes them); cross builds for Windows and Linux arm64 |
 | `docs/hardware` | hardware notes; `bloodbro-program.md`: what is where in Blood Bros.' ROMs |
 | `docs/images` | the editor's screenshots (`scripts/editor-screenshots.sh` takes them again) |
 
