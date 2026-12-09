@@ -634,6 +634,11 @@ std::vector<SlotTable> Board::slot_tables() const {
     enemies.dying = {0x16, 0x1b, 0x1c};
     enemies.hits = 0x4c;
     enemies.flash = 0x05;
+    // Its frame, attribute (+07 its colour) and place, as the database's.
+    enemies.frame = 0x08;
+    enemies.attr = 0x06;
+    enemies.x = 0x18;
+    enemies.y = 0x1c;
     // What enemies fire and throw, and what's left as they go (a blast):
     // types 04-40, run by the handler table at 18814 (a long each).
     SlotTable fired = table("Fired and thrown", 0x800a0, 20);

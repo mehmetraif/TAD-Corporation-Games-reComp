@@ -313,6 +313,10 @@ struct SlotTable {
     // The slot's byte of hits left (-1: none): a hit takes from it, and
     // puts the byte `flash` up (to count down as it flashes; -1: none).
     int hits = -1, flash = -1;
+    // Its look and place (as CatalogTable has them; -1: none): a trace keeps
+    // each value they took, for the editor to play its animation and draw
+    // where it went.
+    int frame = -1, attr = -1, x = -1, y = -1;
 };
 
 // A slot table for the editor's database of the game's things: what its

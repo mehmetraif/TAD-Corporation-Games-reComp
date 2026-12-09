@@ -11,6 +11,17 @@ const TracedField *SlotLife::field(int offset) const {
     return nullptr;
 }
 
+const TracedField::Change *SlotLife::change_at(int offset, int f) const {
+    const TracedField *t = field(offset);
+    if (!t) return nullptr;
+    const TracedField::Change *c = nullptr;
+    for (const TracedField::Change &x : t->changes) {
+        if (x.frame > f) break;
+        c = &x;
+    }
+    return c;
+}
+
 std::vector<SlotLife> trace_slots(Game &game, Timeline &timeline, int from, int to, const std::atomic<bool> *stop,
                                   bool put_back) {
     const auto stopped = [&] { return stop && stop->load(std::memory_order_relaxed); };
@@ -101,6 +112,16 @@ std::vector<SlotLife> trace_slots(Game &game, Timeline &timeline, int from, int 
             last_frame = frame;
             if (off == t.origin && w.found) move_now[it->second] = w.rom;
             auto f = std::find_if(l.fields.begin(), l.fields.end(), [&](const TracedField &x) { return x.offset == off; });
+            const bool kept = off >= 0 && (off == t.frame || off == t.attr || (t.attr >= 0 && off == t.attr + 1) ||
+                                           off == t.x || off == t.y || off == t.origin);
+            const auto keep = [&](TracedField &field) {
+                if (!kept || field.changes.size() >= TracedField::kMostChanges) return;
+                const u32 rom = w.found ? w.rom : 0;
+                if (!field.changes.empty() && field.changes.back().value == w.value && field.changes.back().size == w.size &&
+                    field.changes.back().rom == rom)
+                    return;
+                field.changes.push_back({frame - l.first, w.value, w.size, rom});
+            };
             if (f == l.fields.end()) {
                 TracedField n;
                 n.offset = off;
@@ -110,10 +131,12 @@ std::vector<SlotLife> trace_slots(Game &game, Timeline &timeline, int from, int 
                 n.rom = w.rom;
                 n.immediate = w.immediate;
                 n.writes = 1;
+                keep(n);
                 l.fields.push_back(n);
                 if (off == t.origin && w.found) l.origin = w.rom;
             } else {
                 ++f->writes;
+                keep(*f);
                 if (w.found && (!f->found || w.rom != f->rom) && !f->later.count(w.rom)) f->later[w.rom] = frame - l.first;
             }
             return;

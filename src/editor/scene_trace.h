@@ -27,6 +27,19 @@ struct TracedField {
     // Other ROM places it took values from later (offset in the ROM ->
     // the frame since the life began).
     std::map<u32, int> later;
+    // For the table's look and place (SlotTable::frame, attr, x, y; attr+1
+    // too) and its origin field: each value written that changed it (or, for
+    // the origin, came from another ROM place: each step of an enemy's
+    // moves), from the first, in order (frames since the life began; at
+    // most kMostChanges).
+    struct Change {
+        int frame = 0;
+        u32 value = 0;
+        int size = 1;
+        u32 rom = 0;  // where it came from in the ROM (0: not from there)
+    };
+    static constexpr size_t kMostChanges = 4096;
+    std::vector<Change> changes;
 };
 
 struct SlotLife {
@@ -50,6 +63,9 @@ struct SlotLife {
     std::vector<std::pair<int, u32>> points;
     std::vector<TracedField> fields;  // by offset
     const TracedField *field(int offset) const;
+    // A field kept (TracedField::changes) as it was `f` frames after the
+    // life began: the last write by then (null: none yet).
+    const TracedField::Change *change_at(int offset, int f) const;
 };
 
 // A life's parent is the thing whose slot the game wrote last before this

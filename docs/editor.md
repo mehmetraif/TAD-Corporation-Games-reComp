@@ -392,8 +392,21 @@ Enemies tab (an object: the Objects tab). An enemy is over the blue boxes, so pr
 saloon's doorway with an enemy in it and the enemy moves; the marks are
 over the enemies.
 
+**Enemy moves** (on the Game window, by *Scene layout*) shows the enemy
+picked as the trace of its scene saw it, without the game running: its
+way as a green line from where it came in, pictures of it left along that
+way (one every so many pixels, set by the slider beside it: *8* to *160
+px apart*), each playing round and round the frames it showed there (it
+stood and fired there: that, again and again), a small numbered mark
+where each step of its moves began (its +30 took a value from another
+place in its moves; hover for the move, its ROM place and the frame), and
+a yellow ring where it is in the frame shown. The scene is traced when
+it's turned on, if it hasn't been.
+
 **The Enemy window** shows the enemy of the spawn picked (in the Enemies
-tab, or its mark on the game): how it looks as it comes in, when it came
+tab, or its mark on the game): how it looks, playing round and round
+every frame and colour it took over its life as the trace saw it (a look
+held long, two seconds of it; hover for how many), when it came
 in and went, and every number the game put in its slot, with where in the
 program ROM that number came from. To find that, the editor runs the
 scene's frames of the timeline again, interpreted, and watches each write

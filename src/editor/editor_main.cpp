@@ -460,7 +460,23 @@ private:
     std::vector<SpriteInfo> look_;
     void frame_preview(u32 frame, u32 attr, float zoom);
     // Drawn with `tex` (one a picture, for several in a frame), or preview_tex_.
-    void sprites_preview(const std::vector<SpriteInfo> &parts, float zoom, Texture *tex = nullptr);
+    // `box` (x0, y0, x1, y1): the picture's, fixed (for the steps of an
+    // animation); else the sprites'.
+    void sprites_preview(const std::vector<SpriteInfo> &parts, float zoom, Texture *tex = nullptr,
+                         const std::array<int, 4> *box = nullptr);
+    // A traced life's animation, round and round: each frame and attribute
+    // it took (SlotLife::changes), for as long as it had it.
+    struct LifeLook {
+        u64 revision = ~0ull;
+        int scene = -1, first = -1, slot = -1, to = -1;
+        std::vector<std::pair<std::vector<SpriteInfo>, int>> steps;  // the sprites, the frames shown
+        int total = 0;
+        std::array<int, 4> box{};
+        Texture tex;
+    };
+    LifeLook life_look_;
+    // Draws `life`'s look as it moved (false: no frames kept, nothing drawn).
+    bool life_animation(const SlotLife &life, int scene, float zoom);
     // PNG out and in of sprites put together: `sprites` are kept for the
     // path asked for; `name` suggests the file.
     // `palette`: the colours to write and read the picture in (none: as
@@ -862,6 +878,28 @@ private:
     u32 record_of(const LiveObject &o) const;
     bool hit_boxes_ = false;  // what can hit or be hit, as the game has it now
     bool layout_ = true;      // the scene's objects and where its enemies come in, from the ROM
+    bool moves_ = false;      // the enemy picked: where it went, a mark at each step of its moves
+    int moves_apart_ = 40;    // and a picture of it every so many pixels of its way
+    void enemy_moves(int scene, const SceneInfo &sc, ImVec2 origin, float sx, float sy);
+    // Enemy moves' pictures of the enemy picked, left along its way: one
+    // every so many pixels it went, each playing round and round the
+    // frames it showed there (as the trace saw them).
+    struct MovesLook {
+        u64 revision = ~0ull;
+        int scene = -1, first = -1, slot = -1, to = -1, apart = -1;
+        struct Pic {
+            SpritesPicture sp;
+            std::unique_ptr<Texture> tex;
+        };
+        std::vector<Pic> pics;
+        struct Ghost {
+            int x = 0, y = 0, from = 0;  // where (with the screen's dy), the frame of its life it was there
+            std::vector<std::pair<int, int>> steps;  // a picture (pics), the frames it shows
+            int total = 0;
+        };
+        std::vector<Ghost> ghosts;
+    };
+    MovesLook moves_look_;
     struct Drag {
         RomValue x, y;  // as they were when the drag began
         int scene = -1;
@@ -2376,6 +2414,18 @@ void App::game_window() {
         ImGui::SetItemTooltip("The scene's objects (blue) and where its enemies come in (marks), as the program\n"
                               "ROM has them. Drag one to move it there: the scene has it so when it begins again.");
         ImGui::SameLine();
+        ImGui::Checkbox("Enemy moves", &moves_);
+        ImGui::SetItemTooltip("The enemy picked (a timeline row, a step in the Enemies tab, its mark): the way it went\n"
+                              "as the trace of the scene saw it, from where it came in, a numbered mark at each step\n"
+                              "of its moves (where the step began) and a ring where it is now.");
+        if (moves_) {
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(110 * scale_);
+            ImGui::SliderInt("##apart", &moves_apart_, 8, 160, "%d px apart");
+            ImGui::SetItemTooltip("How far apart its pictures are on its way, in pixels: fewer to the right.\n"
+                                  "Ctrl+click to type it.");
+        }
+        ImGui::SameLine();
     }
     if (!hud_parts().parts.empty()) {
         ImGui::Checkbox("HUD", &hud_on_game_);
@@ -2491,6 +2541,7 @@ void App::game_window() {
     }
     if (layout_ && in_scene)
         scene_layout(scenes, g.scene, origin, sx, sy, live && live->kind == LiveObject::Kind::Enemy, &took);
+    if (moves_ && in_scene) enemy_moves(g.scene, scenes[static_cast<size_t>(g.scene)], origin, sx, sy);
     if ((hud_on_game_ || (hud_drag_ && hud_drag_->on == ImGui::GetItemID())) && hud_boxes(origin, sx, sy)) took = true;
     if (!took && (texts_on_game_ || (text_drag_ && text_drag_->on == ImGui::GetItemID())) && text_boxes(origin, sx, sy))
         took = true;
@@ -6274,12 +6325,81 @@ void App::stop_traces() {
 // A frame of the game's animations, as it draws it, `zoom` times.
 void App::frame_preview(u32 frame, u32 attr, float zoom) { sprites_preview(doc_.inspect().frame_sprites(frame, attr), zoom); }
 
-void App::sprites_preview(const std::vector<SpriteInfo> &parts, float zoom, Texture *tex) {
+bool App::life_animation(const SlotLife &life, int scene, float zoom) {
+    LifeLook &l = life_look_;
+    const int to = traced_.to;
+    if (l.revision != doc_.revision() || l.scene != scene || l.first != life.first || l.slot != life.slot || l.to != to) {
+        l.revision = doc_.revision();
+        l.scene = scene;
+        l.first = life.first;
+        l.slot = life.slot;
+        l.to = to;
+        l.steps.clear();
+        l.total = 0;
+        const SlotTable *t = nullptr;
+        const std::vector<SlotTable> tables = doc_.inspect().slot_tables();
+        if (life.table >= 0 && life.table < static_cast<int>(tables.size())) t = &tables[static_cast<size_t>(life.table)];
+        if (!t || t->frame < 0) return false;
+        // Each change of its frame or attribute starts a step.
+        std::vector<int> at;
+        for (const int off : {t->frame, t->attr, t->attr >= 0 ? t->attr + 1 : -1})
+            if (const TracedField *f = off >= 0 ? life.field(off) : nullptr)
+                for (const TracedField::Change &c : f->changes) at.push_back(c.frame);
+        std::sort(at.begin(), at.end());
+        at.erase(std::unique(at.begin(), at.end()), at.end());
+        const int end = (life.last >= 0 ? life.last : to) - life.first;
+        bool any = false;
+        for (size_t k = 0; k < at.size(); ++k) {
+            const TracedField::Change *fr = life.change_at(t->frame, at[k]);
+            if (!fr) continue;
+            const TracedField::Change *aw = t->attr >= 0 ? life.change_at(t->attr, at[k]) : nullptr;
+            const TracedField::Change *col = t->attr >= 0 ? life.change_at(t->attr + 1, at[k]) : nullptr;
+            u32 attr = 0;
+            if (aw) attr = aw->size == 1 ? aw->value << 8 : aw->size == 4 ? aw->value >> 16 : aw->value;
+            if (col && col->size == 1 && (!aw || aw->size == 1 || col->frame >= aw->frame)) attr = (attr & 0xff00) | col->value;
+            const u32 frame = fr->size == 4 ? fr->value >> 16 : fr->value;
+            const int next = k + 1 < at.size() ? at[k + 1] : std::max(end, at[k] + 1);
+            const int frames = std::clamp(next - at[k], 1, 120);  // a long hold: two seconds of it
+            std::vector<SpriteInfo> parts = doc_.inspect().frame_sprites(frame, attr);
+            for (const SpriteInfo &s : parts) {
+                const int w = s.w * doc_.tile_w(s.bank), h = s.h * doc_.tile_h(s.bank);
+                l.box = any ? std::array<int, 4>{std::min(l.box[0], s.x), std::min(l.box[1], s.y), std::max(l.box[2], s.x + w),
+                                                 std::max(l.box[3], s.y + h)}
+                            : std::array<int, 4>{s.x, s.y, s.x + w, s.y + h};
+                any = true;
+            }
+            // The same picture again: the step before shows longer.
+            if (!l.steps.empty() && l.steps.back().first.size() == parts.size() &&
+                std::equal(parts.begin(), parts.end(), l.steps.back().first.begin(), [](const SpriteInfo &a, const SpriteInfo &b) {
+                    return a.tiles == b.tiles && a.x == b.x && a.y == b.y && a.colour == b.colour && a.flip_x == b.flip_x &&
+                           a.flip_y == b.flip_y;
+                })) {
+                l.steps.back().second += frames;
+            } else {
+                l.steps.push_back({std::move(parts), frames});
+            }
+            l.total += frames;
+        }
+        if (!any) l.steps.clear();
+    }
+    if (l.steps.empty()) return false;
+    int t = static_cast<int>(ImGui::GetTime() * doc_.game().video().refresh_hz) % std::max(l.total, 1);
+    size_t step = 0;
+    while (step + 1 < l.steps.size() && t >= l.steps[step].second) t -= l.steps[step++].second;
+    sprites_preview(l.steps[step].first, zoom, &l.tex, &l.box);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("As the trace saw it, round and round: %zu pictures, %d frames%s", l.steps.size(), l.total,
+                          l.steps.size() == 1 ? " (it kept one look)" : "");
+    return true;
+}
+
+void App::sprites_preview(const std::vector<SpriteInfo> &parts, float zoom, Texture *tex, const std::array<int, 4> *box) {
     const std::vector<GfxBank> &banks = doc_.banks();
     int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
-    bool any = false;
+    bool any = box != nullptr;
+    if (box) x0 = (*box)[0], y0 = (*box)[1], x1 = (*box)[2], y1 = (*box)[3];
     for (const SpriteInfo &s : parts) {
-        if (s.bank < 0 || s.bank >= static_cast<int>(banks.size())) continue;
+        if (box || s.bank < 0 || s.bank >= static_cast<int>(banks.size())) continue;
         const gfx::Layout &l = banks[static_cast<size_t>(s.bank)].layout;
         const int w = s.w * l.width, h = s.h * l.height;
         x0 = any ? std::min(x0, s.x) : s.x;
@@ -7001,6 +7121,170 @@ const SlotLife *App::traced_life(const SpawnStep &st) const {
     return nullptr;
 }
 
+// The enemy picked, as the trace of its scene saw it: the way it went (each
+// place it took, from where it came in), a numbered mark where each step of
+// its moves began (its origin field took a value from another place in its
+// moves) and a ring where it is in the frame shown.
+void App::enemy_moves(int scene, const SceneInfo &sc, ImVec2 origin, float sx, float sy) {
+    const SpawnStep *st = nullptr;
+    for (const SpawnStep &x : sc.steps)
+        if (x.at == hot_step_ && x.kind == SpawnStep::Kind::Spawn) st = &x;
+    if (!st) return;
+    if (traced_.scene != scene) {
+        trace_scene(scene);
+        return;
+    }
+    if (traced_.tracing) return;
+    const SlotLife *life = traced_life(*st);
+    const std::vector<SlotTable> tables = doc_.inspect().slot_tables();
+    if (!life || tables.empty() || tables[0].x < 0 || tables[0].y < 0) return;
+    const SlotTable &t = tables[0];
+    const TracedField *fx = life->field(t.x), *fy = life->field(t.y);
+    if (!fx || !fy) return;
+    const auto whole = [](const TracedField::Change &c) {
+        return static_cast<int>(static_cast<s16>(c.size == 4 ? c.value >> 16 : c.value));
+    };
+    // Its places in order: where x or y changed, once both are known.
+    std::vector<std::pair<int, ImVec2>> path;
+    size_t i = 0, j = 0;
+    int x = 0, y = 0;
+    bool has_x = false, has_y = false;
+    while (i < fx->changes.size() || j < fy->changes.size()) {
+        const int f = std::min(i < fx->changes.size() ? fx->changes[i].frame : INT_MAX,
+                               j < fy->changes.size() ? fy->changes[j].frame : INT_MAX);
+        for (; i < fx->changes.size() && fx->changes[i].frame == f; ++i, has_x = true) x = whole(fx->changes[i]);
+        for (; j < fy->changes.size() && fy->changes[j].frame == f; ++j, has_y = true) y = whole(fy->changes[j]);
+        if (has_x && has_y) path.push_back({f, ImVec2(origin.x + x * sx, origin.y + (y + st->screen_dy) * sy)});
+    }
+    if (path.empty()) return;
+    const auto place = [&](int f) {
+        auto it = std::upper_bound(path.begin(), path.end(), f, [](int v, const auto &p) { return v < p.first; });
+        return it == path.begin() ? path.front().second : std::prev(it)->second;
+    };
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    std::vector<ImVec2> line;
+    for (const auto &p : path) line.push_back(p.second);
+    dl->AddPolyline(line.data(), static_cast<int>(line.size()), IM_COL32(0, 0, 0, 170), 0, 3.5f * scale_);
+    dl->AddPolyline(line.data(), static_cast<int>(line.size()), IM_COL32(120, 255, 140, 230), 0, 1.5f * scale_);
+
+    // Its pictures along the way.
+    MovesLook &ml = moves_look_;
+    if (ml.revision != doc_.revision() || ml.scene != scene || ml.first != life->first || ml.slot != life->slot ||
+        ml.to != traced_.to || ml.apart != moves_apart_) {
+        ml.apart = moves_apart_;
+        ml.revision = doc_.revision();
+        ml.scene = scene;
+        ml.first = life->first;
+        ml.slot = life->slot;
+        ml.to = traced_.to;
+        ml.pics.clear();
+        ml.ghosts.clear();
+        std::vector<int> at;
+        for (const int off : {t.x, t.y, t.frame, t.attr, t.attr >= 0 ? t.attr + 1 : -1})
+            if (const TracedField *f = off >= 0 ? life->field(off) : nullptr)
+                for (const TracedField::Change &c : f->changes) at.push_back(c.frame);
+        std::sort(at.begin(), at.end());
+        at.erase(std::unique(at.begin(), at.end()), at.end());
+        const int end = (life->last >= 0 ? life->last : traced_.to) - life->first;
+        // A picture every `apart` pixels of its way (Enemy moves' slider), or
+        // more for a long way (200 pictures at most).
+        float way = 0;
+        for (size_t k = 1; k < path.size(); ++k)
+            way += std::hypot((path[k].second.x - path[k - 1].second.x) / sx, (path[k].second.y - path[k - 1].second.y) / sy);
+        const float apart = std::max(static_cast<float>(std::clamp(moves_apart_, 1, 1000)), way / 200.0f);
+        std::map<u32, int> pic_of;
+        const PenColour pen = pens();
+        for (size_t k = 0; k < at.size(); ++k) {
+            const TracedField::Change *cx = life->change_at(t.x, at[k]), *cy = life->change_at(t.y, at[k]);
+            const TracedField::Change *fr = t.frame >= 0 ? life->change_at(t.frame, at[k]) : nullptr;
+            if (!cx || !cy || !fr) continue;
+            const TracedField::Change *aw = t.attr >= 0 ? life->change_at(t.attr, at[k]) : nullptr;
+            const TracedField::Change *col = t.attr >= 0 ? life->change_at(t.attr + 1, at[k]) : nullptr;
+            u32 attr = 0;
+            if (aw) attr = aw->size == 1 ? aw->value << 8 : aw->size == 4 ? aw->value >> 16 : aw->value;
+            if (col && col->size == 1 && (!aw || aw->size == 1 || col->frame >= aw->frame)) attr = (attr & 0xff00) | col->value;
+            const u32 frame = (fr->size == 4 ? fr->value >> 16 : fr->value) & 0xffff;
+            const u32 key = frame << 16 | (attr & 0xffff);
+            auto pi = pic_of.find(key);
+            if (pi == pic_of.end()) {
+                MovesLook::Pic pic;
+                pic.sp = sprites_picture(doc_, doc_.inspect().frame_sprites(frame, attr), pen);
+                pic.tex = std::make_unique<Texture>();
+                if (pic.sp.picture.w > 0 && pic.sp.picture.h > 0)
+                    pic.tex->update(renderer_, pic.sp.picture.w, pic.sp.picture.h, pic.sp.picture.px.data());
+                pi = pic_of.emplace(key, static_cast<int>(ml.pics.size())).first;
+                ml.pics.push_back(std::move(pic));
+            }
+            const int gx = whole(*cx), gy = whole(*cy) + st->screen_dy;
+            if (ml.ghosts.empty() || std::hypot(static_cast<float>(gx - ml.ghosts.back().x),
+                                                static_cast<float>(gy - ml.ghosts.back().y)) >= apart)
+                ml.ghosts.push_back({gx, gy, at[k], {}, 0});
+            MovesLook::Ghost &g = ml.ghosts.back();
+            const int next = k + 1 < at.size() ? at[k + 1] : std::max(end, at[k] + 1);
+            const int frames = std::clamp(next - at[k], 1, 120);  // a long hold: two seconds of it
+            if (!g.steps.empty() && g.steps.back().first == pi->second) g.steps.back().second += frames;
+            else g.steps.push_back({pi->second, frames});
+            g.total += frames;
+        }
+    }
+    const int tick = static_cast<int>(ImGui::GetTime() * doc_.game().video().refresh_hz);
+    const ImGuiPlatformIO &pio = ImGui::GetPlatformIO();
+    if (pio.DrawCallback_SetSamplerNearest) dl->AddCallback(pio.DrawCallback_SetSamplerNearest, nullptr);
+    for (const MovesLook::Ghost &g : ml.ghosts) {
+        if (g.steps.empty()) continue;
+        int tt = tick % std::max(g.total, 1);
+        size_t k = 0;
+        while (k + 1 < g.steps.size() && tt >= g.steps[k].second) tt -= g.steps[k++].second;
+        const MovesLook::Pic &p = ml.pics[static_cast<size_t>(g.steps[k].first)];
+        if (!*p.tex) continue;
+        const ImVec2 a(origin.x + static_cast<float>(g.x + p.sp.x) * sx, origin.y + static_cast<float>(g.y + p.sp.y) * sy);
+        const ImVec2 b(a.x + static_cast<float>(p.sp.picture.w) * sx, a.y + static_cast<float>(p.sp.picture.h) * sy);
+        dl->AddImage(p.tex->id(), a, b, ImVec2(0, 0), ImVec2(1, 1), IM_COL32(255, 255, 255, 200));
+    }
+    if (pio.DrawCallback_SetSamplerLinear) dl->AddCallback(pio.DrawCallback_SetSamplerLinear, nullptr);
+    // Each step of its moves where it began.
+    const ImVec2 mouse = ImGui::GetIO().MousePos;
+    const bool over = ImGui::IsItemHovered();
+    std::string tip;
+    if (const TracedField *mv = t.origin >= 0 ? life->field(t.origin) : nullptr) {
+        u32 before = 0;
+        int k = 0;
+        std::vector<ImVec2> marks;  // where each began: those at one place stacked under the first
+        for (const TracedField::Change &c : mv->changes) {
+            if (!c.rom || c.rom == before) continue;
+            before = c.rom;
+            ++k;
+            const ImVec2 at = place(c.frame);
+            const float r = 5.5f * scale_;
+            int same = 0;
+            for (const ImVec2 &m : marks) same += std::fabs(m.x - at.x) < 3 && std::fabs(m.y - at.y) < 3;
+            marks.push_back(at);
+            const ImVec2 p(at.x, at.y + static_cast<float>(same) * (2 * r + 3 * scale_));
+            if (same) dl->AddLine(at, p, IM_COL32(0, 0, 0, 200), 2.0f * scale_);
+            dl->AddCircleFilled(p, r + 1.5f * scale_, IM_COL32(0, 0, 0, 220));
+            dl->AddCircleFilled(p, r, IM_COL32(60, 170, 80, 255));
+            char n[12];
+            std::snprintf(n, sizeof n, "%d", k);
+            const ImVec2 ts = ImGui::CalcTextSize(n);
+            dl->AddText(ImVec2(p.x - ts.x / 2, p.y - ts.y / 2), IM_COL32(255, 255, 255, 255), n);
+            if (over && std::fabs(mouse.x - p.x) <= r && std::fabs(mouse.y - p.y) <= r) {
+                char b[128];
+                std::snprintf(b, sizeof b, "move %d: %02x, from %05x\n%d frames after it came in (frame %d)", k, c.value & 0xff,
+                              c.rom, c.frame, life->first + c.frame);
+                tip = b;
+            }
+        }
+    }
+    // Where it is now.
+    const int now = timeline_.current() - 1 - life->first;
+    if (now >= 0 && (life->last < 0 || now <= life->last - life->first)) {
+        const ImVec2 p = place(now);
+        dl->AddCircle(p, 9.0f * scale_, IM_COL32(0, 0, 0, 220), 0, 4.0f * scale_);
+        dl->AddCircle(p, 9.0f * scale_, IM_COL32(255, 230, 60, 255), 0, 2.0f * scale_);
+    }
+    if (!tip.empty()) ImGui::SetTooltip("%s", tip.c_str());
+}
+
 // The sprites of an enemy on screen, as the sprite list has them: each of
 // its frame's, the one nearest where it should be with the same tiles.
 std::vector<SpriteInfo> App::screen_sprites_of(const LivePicture &e) const {
@@ -7150,7 +7434,7 @@ void App::enemy_window() {
     if (colour && (!attr_w || attr_w->size == 1)) attr |= colour->value;
     ImGui::BeginGroup();
     if (frame) {
-        frame_preview(frame->value, attr, 2.0f);
+        if (!life_animation(*life, scene, 2.0f)) frame_preview(frame->value, attr, 2.0f);
         char name[64];
         std::snprintf(name, sizeof name, "%s-frame-%04x", session_.set.def->name, frame->value);
         sprites_png_buttons(doc_.inspect().frame_sprites(frame->value, attr), name);
