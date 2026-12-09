@@ -158,8 +158,15 @@ show them (hover over the frame number to see how many there are).
   marks each shot and a blue square each thing it left. Right-click a row
   to hide it, with the others its step sent in (or, sent by no step, the
   others of its type), or all the others; right-click the enemies row to
-  show them all again. Only the frames run since the last edit are
-  known: run on to see the rest.
+  show them all again. Their sprites go from the Game too: a row hidden
+  hides its enemies' sprites, and *Hide all the others* leaves no sprite
+  on the Game but those of the row kept (the players' and the objects'
+  gone as well), till *Show all*. Only the picture changes: the game runs
+  the same. The enemy picked (a row clicked, a step in the Enemies tab, its
+  mark on the Game) is drawn bold on the Game: its mark big and yellow, a
+  thick line back to where it came in, a yellow box round its picture and
+  its hit box thick, each with a dark edge. Only the frames run since the
+  last edit are known: run on to see the rest.
 - **Record from here** throws away the inputs after now: play on and
   you're recording. It asks first: the timeline's edits have no undo yet.
 - **Save** and **Load** write and read the inputs as a `.tadtimeline` text

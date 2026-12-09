@@ -269,8 +269,14 @@ void Board::run_frame(const Inputs &in) {
             // The editor's hidden layers on top of the CRTC's own.
             const u16 hidden = static_cast<u16>(((hidden_layers_ & 1) ? 0x01 : 0) | ((hidden_layers_ & 2) ? 0x02 : 0) |
                                                 ((hidden_layers_ & 4) ? 0x10 : 0) | ((hidden_layers_ & 8) ? 0x08 : 0));
-            const Video::State state = {&ram_[kBgVram],    &ram_[kFgVram],  &ram_[kTextVram],
-                                        &ram_[kSpriteRam], &ram_[kPalette], static_cast<u16>(crtc_[kCrtcLayerDisable] | hidden),
+            // And the enemies' sprites it hides, or all but theirs.
+            const std::vector<u16> sprites = sprite_only_ || !sprite_slots_.empty() ? enemy_sprites() : std::vector<u16>{};
+            const Video::State state = {&ram_[kBgVram],
+                                        &ram_[kFgVram],
+                                        &ram_[kTextVram],
+                                        sprites.empty() ? &ram_[kSpriteRam] : sprites.data(),
+                                        &ram_[kPalette],
+                                        static_cast<u16>(crtc_[kCrtcLayerDisable] | hidden),
                                         &crtc_[kCrtcScroll]};
             video_.render(state, frame_.data());
             main_.set_irq_level(4);
@@ -575,6 +581,34 @@ std::vector<SpriteInfo> Board::sprites() const {
         out.push_back(std::move(s));
     }
     return out;
+}
+
+// The sprite list with the editor's enemies' sprites hidden, or all but
+// theirs (set_enemy_sprites()): an enemy's are those of its frame, each the
+// entry nearest where it should be with its tiles (as App::screen_sprites_of).
+std::vector<u16> Board::enemy_sprites() const {
+    std::vector<u16> w(ram_.begin() + kSpriteRam, ram_.begin() + kSpriteRam + 512 * 4);
+    std::array<bool, 512> theirs{};
+    const std::vector<SpriteInfo> list = sprites();
+    for (const LivePicture &e : enemy_pictures()) {
+        if (std::find(sprite_slots_.begin(), sprite_slots_.end(), e.slot) == sprite_slots_.end()) continue;
+        for (const SpriteInfo &part : e.parts) {
+            const SpriteInfo *best = nullptr;
+            int best_d = 33;
+            for (const SpriteInfo &s : list) {
+                if (s.tiles != part.tiles || theirs[static_cast<size_t>(s.index)]) continue;
+                const int d = std::abs(s.x - part.x) + std::abs(s.y - part.y);
+                if (d < best_d) {
+                    best = &s;
+                    best_d = d;
+                }
+            }
+            if (best) theirs[static_cast<size_t>(best->index)] = true;
+        }
+    }
+    for (size_t i = 0; i < theirs.size(); ++i)
+        if (theirs[i] != sprite_only_) w[i * 4] |= 0x8000;
+    return w;
 }
 
 std::vector<SlotTable> Board::slot_tables() const {

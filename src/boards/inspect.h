@@ -789,6 +789,11 @@ public:
     // the same. Hidden layers show from the next frame drawn.
     virtual std::vector<std::string> layers() const { return {}; }
     virtual void set_hidden_layers(u32 mask) { (void)mask; }
+    // The editor's: the sprites of enemies (LivePicture::slot) drawn or not.
+    // `only`: no sprite but those of the enemies in `slots`; else all but
+    // theirs (none in `slots`: all, as the game draws them). As for hidden
+    // layers, only the picture changes, from the next frame drawn.
+    virtual void set_enemy_sprites(const std::vector<u32> &slots, bool only) { (void)slots, (void)only; }
 
     // Where palette()'s colours come from, and (Program) the palette RAM's
     // words as they are now.

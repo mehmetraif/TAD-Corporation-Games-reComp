@@ -704,6 +704,12 @@ private:
     // type for those of no step known).
     std::set<u32> tl_hidden_;
     u32 tl_menu_key_ = 0;  // the row the right-click menu is about
+    u32 tl_only_ = 0;      // the row kept by "Hide all the others": on Game, its enemies' sprites alone
+    // On Game, the sprites of the enemies whose rows are hidden go too (or
+    // all but those of the row kept): what the board was told last.
+    std::vector<u32> sprite_slots_;
+    bool sprite_only_ = false;
+    void sync_enemy_sprites();
     int tl_new_length_ = 8;   // frames a new press holds
     int tl_drag_ = 0;         // a press dragged: 1 moved, 2 made longer or shorter
     Press tl_press_;
@@ -1262,6 +1268,25 @@ bool App::dip_combo(const DipSetting &d, float width) {
     return changed;
 }
 
+// Timeline rows hidden ("Hide the rows of...", "Hide all the others"): their
+// enemies' sprites go from the Game too, or all but the kept row's. The
+// enemies on screen as the frame shown has them; a new one from the next.
+void App::sync_enemy_sprites() {
+    std::vector<u32> slots;
+    const bool only = tl_only_ != 0;
+    if (only || !tl_hidden_.empty())
+        for (const LivePicture &e : doc_.inspect().enemy_pictures()) {
+            const u32 step = timeline_.spawn_step(e.slot, timeline_.current() - 1);
+            const u32 key = step ? step : 0xff000000u | static_cast<u32>(e.type);
+            if (only ? key == tl_only_ : tl_hidden_.count(key) != 0) slots.push_back(e.slot);
+        }
+    if (only == sprite_only_ && slots == sprite_slots_) return;
+    sprite_only_ = only;
+    sprite_slots_ = slots;
+    doc_.inspect().set_enemy_sprites(slots, only);
+    if (paused_) timeline_.redraw();  // else the next frame shows it
+}
+
 void App::set_hidden_layers(u32 mask) {
     hidden_layers_ = mask;
     doc_.inspect().set_hidden_layers(mask);
@@ -1640,6 +1665,7 @@ std::optional<fs::path> App::run(int frames, const fs::path &screenshot) {
                 return s.x >= v.width || s.y >= v.height || s.x + s.w * doc_.tile_w(s.bank) <= 0 ||
                        s.y + s.h * doc_.tile_h(s.bank) <= 0;
             });
+            sync_enemy_sprites();
         }
 
         ImGui_ImplSDLRenderer3_NewFrame();
@@ -2405,7 +2431,10 @@ void App::game_window() {
         const ImVec2 a(origin.x + s.x * sx, origin.y + s.y * sy);
         const ImVec2 b(a.x + s.w * doc_.tile_w(s.bank) * sx, a.y + s.h * doc_.tile_h(s.bank) * sy);
         const ImU32 c = hot ? IM_COL32(255, 220, 0, 255) : grouped ? IM_COL32(60, 220, 255, 230) : IM_COL32(255, 64, 160, 200);
-        dl->AddRect(a, b, c, 0, 0, hot || grouped ? 2.0f : 1.0f);
+        // The sprite picked and its group (an enemy's parts): thick, with a
+        // dark edge, to tell them among the others.
+        if (hot || grouped) dl->AddRect(a, b, IM_COL32(0, 0, 0, 220), 0, 0, 4.5f * scale_);
+        dl->AddRect(a, b, c, 0, 0, hot || grouped ? 2.5f * scale_ : 1.0f);
     }
     if (hit_boxes_ && !scenes.empty()) {
         // The object picked (in the Objects tab or on the game) is drawn thick.
@@ -2419,7 +2448,12 @@ void App::game_window() {
             const ImU32 c = o.broken                               ? IM_COL32(150, 150, 150, 150)
                             : o.kind == LiveObject::Kind::Enemy ? IM_COL32(255, 70, 60, 230)
                                                                 : IM_COL32(255, 210, 0, 220);
-            dl->AddRect(a, b, c, 0, 0, hot_slot && o.slot == hot_slot ? 3.0f * scale_ : 1.0f);
+            // The enemy picked (its spawn's step) thick too.
+            const bool thick = (hot_slot && o.slot == hot_slot) ||
+                               (hot_step_ && o.kind == LiveObject::Kind::Enemy &&
+                                timeline_.spawn_step(o.slot, timeline_.current() - 1) == hot_step_);
+            if (thick) dl->AddRect(a, b, IM_COL32(0, 0, 0, 220), 0, 0, 5.0f * scale_);
+            dl->AddRect(a, b, c, 0, 0, thick ? 3.0f * scale_ : 1.0f);
             if (!o.broken && o.kind == LiveObject::Kind::Object) {
                 char hits[8];
                 std::snprintf(hits, sizeof hits, "%d", o.hp);
@@ -4036,7 +4070,7 @@ void App::timeline_window() {
     // or all but it; on the enemies row, show them all again.
     if (hovered && enemy_rows && m.y >= y_enemies && ImGui::IsMouseClicked(ImGuiMouseButton_Right) && !tl_drag_) {
         const size_t r = static_cast<size_t>((m.y - y_enemies) / lane_h);
-        if (r == 0 && !tl_hidden_.empty()) {
+        if (r == 0 && (!tl_hidden_.empty() || tl_only_)) {
             tl_menu_key_ = 0;
             ImGui::OpenPopup("enemy rows");
         } else if (r >= 1 && r - 1 < rows_of.size()) {
@@ -4050,14 +4084,25 @@ void App::timeline_window() {
             char what[64];
             if (by_step) std::snprintf(what, sizeof what, "Hide the rows of step %05x", tl_menu_key_);
             else std::snprintf(what, sizeof what, "Hide the rows of type %02x (no step)", tl_menu_key_ & 0xff);
-            if (ImGui::MenuItem(what)) tl_hidden_.insert(tl_menu_key_);
-            if (ImGui::MenuItem("Hide all the others"))
+            if (ImGui::MenuItem(what)) {
+                tl_hidden_.insert(tl_menu_key_);
+                if (tl_only_ == tl_menu_key_) tl_only_ = 0;
+            }
+            ImGui::SetItemTooltip("Their sprites go from the Game too.");
+            if (ImGui::MenuItem("Hide all the others")) {
                 for (const EnemyLife &l : lives)
                     if (lane_key(l) != tl_menu_key_) tl_hidden_.insert(lane_key(l));
+                tl_hidden_.erase(tl_menu_key_);
+                tl_only_ = tl_menu_key_;
+            }
+            ImGui::SetItemTooltip("On the Game, no sprite but this one's (or its step's) either.");
         }
         char all[48];
         std::snprintf(all, sizeof all, "Show all (%zu hidden)", tl_hidden_.size());
-        if (ImGui::MenuItem(all, nullptr, false, !tl_hidden_.empty())) tl_hidden_.clear();
+        if (ImGui::MenuItem(all, nullptr, false, !tl_hidden_.empty() || tl_only_)) {
+            tl_hidden_.clear();
+            tl_only_ = 0;
+        }
         ImGui::EndPopup();
     }
     if (hovered && m.x >= left && mf >= 0) {
@@ -4265,11 +4310,21 @@ void App::scene_layout(const std::vector<SceneInfo> &scenes, int scene, ImVec2 o
         dl->AddQuad(ImVec2(c.x, c.y - r), ImVec2(c.x + r, c.y), ImVec2(c.x, c.y + r), ImVec2(c.x - r, c.y),
                     filled ? IM_COL32(0, 0, 0, 200) : col, filled ? 1.0f : 1.5f * scale_);
     };
+    // The enemy picked (on the timeline, in the Enemies tab, on the game):
+    // its mark big and thick, a dark edge round it, to tell it among many.
+    const auto picked = [&](ImVec2 c, bool filled) {
+        const float r = 7.0f * scale_;
+        const ImVec2 q[4] = {ImVec2(c.x, c.y - r), ImVec2(c.x + r, c.y), ImVec2(c.x, c.y + r), ImVec2(c.x - r, c.y)};
+        dl->AddQuad(q[0], q[1], q[2], q[3], IM_COL32(0, 0, 0, 230), 5.0f * scale_);
+        if (filled) dl->AddQuadFilled(q[0], q[1], q[2], q[3], IM_COL32(255, 230, 60, 255));
+        dl->AddQuad(q[0], q[1], q[2], q[3], IM_COL32(255, 255, 255, 255), 2.5f * scale_);
+    };
     // The enemies on screen that came in from a spawn of the scene: its mark
     // goes with each, a line back to where it came in.
     struct Follow {
         const SpawnStep *st;
         ImVec2 c;
+        ImVec2 a, b;  // its picture's box (a == b: none drawn now)
     };
     std::vector<Follow> follows;
     std::vector<u32> on;  // spawns with an enemy on screen
@@ -4277,14 +4332,14 @@ void App::scene_layout(const std::vector<SceneInfo> &scenes, int scene, ImVec2 o
         const u32 step = timeline_.spawn_step(e.slot, timeline_.current() - 1);
         const auto st = std::find_if(sc.steps.begin(), sc.steps.end(), [&](const SpawnStep &x) { return step && x.at == step; });
         if (st == sc.steps.end()) continue;
-        follows.push_back({&*st, clamped(e.x, e.y)});
+        follows.push_back({&*st, clamped(e.x, e.y), at(e.x0, e.y0), at(e.x1, e.y1)});
         on.push_back(step);
     }
     for (const auto &[pos, list] : points) {
         const int x = std::clamp(pos.first, 2 - margin_x(v), v.width + margin_x(v) - 3);
         const auto hot = std::find_if(list.begin(), list.end(), [&](const SpawnStep *st) { return st->at == hot_step_; });
         const ImVec2 c = clamped(pos.first, pos.second);
-        const float r = (hot != list.end() ? 5.0f : 3.5f) * scale_;
+        const float r = (hot != list.end() ? 7.0f : 3.5f) * scale_;
         const bool hidden = std::all_of(list.begin(), list.end(), [](const SpawnStep *st) { return st->hidden; });
         const ImU32 col = hot != list.end() ? IM_COL32(255, 255, 255, 255)
                           : hidden          ? IM_COL32(150, 150, 150, 200)
@@ -4293,7 +4348,8 @@ void App::scene_layout(const std::vector<SceneInfo> &scenes, int scene, ImVec2 o
         const bool gone = std::all_of(list.begin(), list.end(), [&](const SpawnStep *st) {
             return std::find(on.begin(), on.end(), st->at) != on.end();
         });
-        diamond(c, r, col, !gone);
+        if (hot != list.end()) picked(c, !gone);
+        else diamond(c, r, col, !gone);
         if (pos.first != x) {  // outside: an arrow out to it
             const float d = pos.first < x ? -1.0f : 1.0f;
             dl->AddTriangleFilled(ImVec2(c.x + d * (r + 5 * scale_), c.y), ImVec2(c.x + d * (r + 1), c.y - 3 * scale_),
@@ -4307,14 +4363,28 @@ void App::scene_layout(const std::vector<SceneInfo> &scenes, int scene, ImVec2 o
             under = Hit{st->at, 0, buf};
         }
     }
+    // The picked one last, over the others.
+    std::stable_partition(follows.begin(), follows.end(), [&](const Follow &f) { return f.st->at != hot_step_; });
     for (const Follow &f : follows) {
         const SpawnStep &st = *f.st;
         const bool hot = st.at == hot_step_;
         const ImVec2 from = clamped(st.x.value, st.y.value + st.screen_dy);
         const ImU32 col = hot ? IM_COL32(255, 255, 255, 255) : IM_COL32(255, 120, 220, 230);
-        dl->AddLine(from, f.c, hot ? IM_COL32(255, 255, 255, 150) : IM_COL32(255, 120, 220, 90), 1.0f);
-        const float r = (hot ? 5.0f : 3.5f) * scale_;
-        diamond(f.c, r, col, true);
+        const float r = (hot ? 7.0f : 3.5f) * scale_;
+        if (hot) {
+            // A box round its picture, and the line back thick.
+            if (f.a.x < f.b.x) {
+                const ImVec2 a(f.a.x - 2 * scale_, f.a.y - 2 * scale_), b(f.b.x + 2 * scale_, f.b.y + 2 * scale_);
+                dl->AddRect(a, b, IM_COL32(0, 0, 0, 230), 0, 0, 5.0f * scale_);
+                dl->AddRect(a, b, IM_COL32(255, 230, 60, 255), 0, 0, 2.5f * scale_);
+            }
+            dl->AddLine(from, f.c, IM_COL32(0, 0, 0, 200), 4.0f * scale_);
+            dl->AddLine(from, f.c, IM_COL32(255, 255, 255, 255), 2.0f * scale_);
+            picked(f.c, true);
+        } else {
+            dl->AddLine(from, f.c, IM_COL32(255, 120, 220, 90), 1.0f);
+            diamond(f.c, r, col, true);
+        }
         if (over && std::fabs(mouse.x - f.c.x) <= r + 2 && std::fabs(mouse.y - f.c.y) <= r + 2) {
             std::snprintf(buf, sizeof buf, "enemy %02x of step %05x, where it is now (it came in at %d,%d)\n"
                           "click: its step; drag to move where it comes in", st.type.value, st.at, st.x.value,

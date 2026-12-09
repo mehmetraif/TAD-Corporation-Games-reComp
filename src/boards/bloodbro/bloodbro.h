@@ -82,6 +82,10 @@ public:
     std::vector<SpriteInfo> sprites() const override;
     std::vector<std::string> layers() const override;
     void set_hidden_layers(u32 mask) override { hidden_layers_ = mask; }
+    void set_enemy_sprites(const std::vector<u32> &slots, bool only) override {
+        sprite_slots_ = slots;
+        sprite_only_ = only;
+    }
     PaletteSource palette_source() const override;
     std::vector<CatalogTable> catalog_tables() const override;
     std::vector<CatalogExtra> catalog_extras() const override { return bloodbro::catalog_extras(rom(), scenes_); }
@@ -288,6 +292,11 @@ private:
     Inputs in_{};
 
     u32 hidden_layers_ = 0;  // the editor's: bit n hides layer n
+    // The editor's (set_enemy_sprites()): the enemies whose sprites are drawn
+    // alone (sprite_only_) or not drawn, and the sprite list drawn with that.
+    std::vector<u32> sprite_slots_;
+    bool sprite_only_ = false;
+    std::vector<u16> enemy_sprites() const;
     std::vector<SceneInfo> scenes_;  // found in the program ROM
     u32 frames_ = 0, frames_alt_ = 0;  // the animation frame tables, found there too
     int start_scene_ = 0;            // the editor's: where new games begin
