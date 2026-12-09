@@ -39,8 +39,8 @@ The other ROMs:
 | `bb_07.u1016.6a` | Z80 sound program, 64 KiB | [Sound](#sound-bb_07-and-bb_08) |
 | `bb_08.u095.5a` | MSM6295 samples | [Sound](#sound-bb_07-and-bb_08) |
 | `bb_05.u061.6f`, `bb_06.u063.6d` | text layer characters, planes 0-1 and 2-3 | [Text characters](#text-characters-bb_05-and-bb_06) |
-| `blood_bros_bk__=c=1990_tad_corp.u064.4d` | background and foreground tiles | the scene maps say which |
-| `blood_bros_obj__=c=1990_tad_corp.u078.2n` | sprite tiles | the sprite frames say which |
+| `blood_bros_bk__=c=1990_tad_corp.u064.4d` | background and foreground tiles | the scene maps say which; [Tiles in use](#tiles-in-use-bb_05-bb_06-the-bk-and-obj-roms) |
+| `blood_bros_obj__=c=1990_tad_corp.u078.2n` | sprite tiles | the sprite frames say which; [Tiles in use](#tiles-in-use-bb_05-bb_06-the-bk-and-obj-roms) |
 
 ## The program at a glance
 
@@ -550,9 +550,32 @@ the loops that walk them (their dbra counts): more slots means moving a table
 - Bank 0 header at 8000: instruments at 8010 (110 of 40 bytes), the command table
   at 9140 (112 entries of 20 bytes; type & 7: 1 music, 2 FM effect, 5 or 6 a sample),
   sequences at 9a00-e332.
-- The 68000 sends sound codes through 000f28 from 132 places.
+- The 68000 sends sound codes through 000f28 from 132 places. It sends only the
+  play command (80); the Z80's handling of the others (81, 84...) never runs.
 - `bb_08`: 27 sample phrases in the MSM6295's table at 0000-03ff, data from 0400.
   Phrase 23 is in no sequence.
+
+Every byte of both, as found by playing every sound code 00-ff on the sound
+board alone (music to 4 minutes) and tracing the Z80's fetches and reads:
+
+| `bb_07` offsets | What | Bytes |
+|---|---|---:|
+| 0000-147f | the Z80 program, code and its tables: 4360 bytes ran or were read; 888 never were: 0031-006f (padding and the NMI handler at 0066), the commands the 68000 doesn't send (from 0252), and cases no sound reaches (the most at 05d3-06f6, 292 bytes) | 5248 |
+| 1480-1fff | fill (ff) | 2944 |
+| 2000-7fff | fill (ff). Only bank 1 shows it (at Z80 a000-ffff); of all of it the trace read one byte, 7709 | 24576 |
+| 8000-800f | bank 0's header: the places of the tables below and the instrument count | 16 |
+| 8010-913f | 110 instruments of 40 bytes: 66 used. Never used: 00, 01, 04-06, 08, 09, 11, 17, 20, 23, 29, 2a, 2b, 32, 34, 37, 3a, 3b, 3f, 44, 49, 4b, 4c, 4f-54, 59, 5a, 62-6d | 4400 |
+| 9140-99ff | the command table, 112 entries of 20 bytes, every entry read; 1697 bytes are slots of channels the sound leaves unused | 2240 |
+| 9a00-e332 | sequences: all read but 48 single bytes | 18739 |
+| e333-ffff | fill (ff) | 7373 |
+
+That is 8.0% program, 38.8% bank data and 53.2% fill.
+
+| `bb_08` offsets | What | Bytes |
+|---|---|---:|
+| 00000-003ff | the phrase table: 128 entries of 8 bytes, 1-27 used (start and end), the rest 00 | 1024 |
+| 00400-1e320 | phrases 1-27, one right after the other: 1 at 00400, ... 23 at 1c320-1c960 (unplayed), ... 27 at 1daf0-1e320 | 122657 |
+| 1e321-1ffff | fill (88, silence for the MSM6295) | 7391 |
 
 ## Text characters (bb_05 and bb_06)
 
@@ -565,7 +588,12 @@ Character n is 16 bytes at n × 0x10 in both chips (`bb_05` planes 0-1, `bb_06` 
 | 100-17f | 1000-17ff | a 16 x 16 font, 2 x 2 characters each, column by column: A-Z ! ? & and the name entry's space, rub and end (32 letters) |
 | 180-33f | 1800-33ff | a 32 x 32 font, 4 x 4 characters each: A-Z ! ? (28 letters). A letter is four 16 x 16 quarters, each column by column, the quarters column by column too (004efe's order: top row +0 +2 +8 +a) |
 | 340-3ff | 3400-3fff | whole words as characters |
-| 400-fff | 4000-ffff | mostly filler |
+| 400-4ff | 4000-4fff | pieces of pictures the text layer shows |
+| 500-5ff | 5000-5fff | pieces of pictures, some never shown |
+| 600-67f | 6000-67ff | a second 8 x 8 font, each letter at 600 + its ASCII code; never shown |
+| 680-6df | 6800-6dff | 16 x 16 letters, 2 x 2 characters each; never shown |
+| 6e0-88f | 6e00-88ff | pieces of pictures the text layer shows |
+| 890-fff | 8900-ffff | filler: a 16 x 16 box in 4 characters, 475 times over |
 
 ### Texts
 
@@ -631,3 +659,42 @@ Other places that hold these cells:
   it to `-(a1)` (333c) when it moves the part, where the stray blank would show.
 - The dead debug code at 0017dc-0017fa, 0015ec and 004698 writes on rows 2, 28
   and 29 too; nothing calls it, and the editor leaves it.
+
+## Tiles in use (bb_05, bb_06, the bk and obj ROMs)
+
+Which characters and tiles the game shows, found by tracing every cell of the
+three tile layers and every sprite, frame by frame, through 40000 frames of the
+attract mode and a whole one-player game to the ending and on (the agent playing
+player 1), then adding what the ROM's tables name that those runs didn't show:
+the sprite frames of both frame tables, and the ending's maps for the other two
+ways it can end (both players, player 2 alone). Filler is a tile of one pen, or
+one of a picture repeated 4 times or more among the unused (placeholder boxes).
+What is left is art nothing in the program draws.
+
+| ROM | Tiles | Shown | Named by a table only | Filler | Left over |
+|---|---:|---:|---:|---:|---:|
+| `bb_05` + `bb_06`, text characters 000-fff | 4096 | 839 (20.5%) | 0 | 2121 (51.8%) | 1136 (27.7%) |
+| bk ROM 00000-7ffff, background tiles 000-fff | 4096 | 3663 (89.4%) | 5 (0.1%) | 172 (4.2%) | 256 (6.2%) |
+| bk ROM 80000-fffff, foreground tiles 000-fff | 4096 | 2991 (73.0%) | 81 (2.0%) | 695 (17.0%) | 329 (8.0%) |
+| obj ROM, sprite tiles 0000-1fff | 8192 | 6510 (79.5%) | 1569 (19.2%) | 24 (0.3%) | 89 (1.1%) |
+
+A character n is at n × 0x10 in both text chips; a background tile t at t × 0x80
+of the bk ROM and a foreground tile t at 80000 + t × 0x80; a sprite tile t at
+t × 0x80 of the obj ROM.
+
+- Text characters by part (see [Text characters](#text-characters-bb_05-and-bb_06)):
+  000-0ff 46 shown, 173 not (the runs don't open the DIP switch screen, whose
+  labels use some of them); 100-17f and 180-33f none (the 16 x 16 and 32 x 32 fonts, whose
+  printers 004ed6 and 004efe nothing calls); 340-3ff 45 shown of 192; 400-4ff 240
+  of 256; 500-5ff 84; 600-6df none (the second 8 x 8 font and the 16 x 16
+  letters); 6e0-88f 424 of 432; 890-fff filler.
+- Background, left over: 00f1-00f9 (a name label), 0302-0309, 0787-0793,
+  07c0-07e6, 0c19-0c72, 0c9d-0ca8, and 85 tiles in shorter runs. Filler: 0f86-0fef
+  and 66 more. Named only by the ending's other maps: 0f59, 0f5f, 0f82-0f84.
+- Foreground, left over: 0010-0017 (a name label), 0258-0263, 0265-027e,
+  0390-03a3, 03a5-03b6, 05e7-05f4, 05f7-0603, 062b-06a3, 06a5-06c8, 0781-07a7, and
+  22 in shorter runs. Filler: 03b7-03ff, 0aaa-0b22, 0b90-0bfe, 0f12-0ffe and more.
+  Named only by the ending's other maps: 81 tiles from 0e50.
+- Sprites, left over: 0010-0017 (a name label), 1530-1539, 17a4-17b7, and 51 in
+  shorter runs. The 1569 named only by a table are pieces of frames the runs
+  didn't show.
