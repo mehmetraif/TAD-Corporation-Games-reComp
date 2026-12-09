@@ -130,10 +130,25 @@ std::vector<BonusReward> object_drops(std::span<const u8> program);
 bool set_bonus_cans(std::span<const u8> program, const std::vector<BonusCan> &cans, u32 free_from, ScriptWrites &out,
                     std::string &error);
 // Inspect::player_looks() and set_player_looks() on `program` (the places
-// found in `dump`).
+// found in `dump`). With four or six players, players 3 on are the players'
+// block's (six_looks()): a change of theirs makes the block again.
 PlayerLooks player_looks(std::span<const u8> program, std::span<const u8> dump);
 bool set_player_looks(std::span<const u8> program, std::span<const u8> dump, const std::vector<PlayerLook> &looks,
-                      ScriptWrites &out, std::string &error);
+                      u32 free_from, ScriptWrites &out, std::string &error);
+// Where the players' looks are, in the program as dumped: each player's
+// colour operand (in its setup), its first frame, the longs that point at
+// its animation lists, and for each of its lists the other player's same one.
+struct PlayerPlaces {
+    bool found = false;
+    u32 colour[2] = {};
+    u32 first[2] = {};
+    std::vector<u32> sites[2];
+    std::map<u32, u32> other[2];
+};
+PlayerPlaces player_places(std::span<const u8> dump);
+// `dump` where it has the program's bytes (as long as `program` or
+// shorter: in native mode the PCB's part), else `program`.
+std::span<const u8> as_dumped(std::span<const u8> program, std::span<const u8> dump);
 // Inspect::fades() and edit_fades() on `program`.
 Fades fades(std::span<const u8> program);
 bool edit_fades(std::span<const u8> program, const Fades &fades, u32 free_from, ScriptWrites &out, std::string &error);
@@ -221,8 +236,25 @@ bool edit_animation(std::span<const u8> program, int index, const std::vector<u3
 // Native mode's four or six players (bloodbro_six.cpp): how many `program`
 // has (2, 4 or 6), and the writes that make it `count` (2 takes them out).
 // The debug tools on are taken off and put back over the players' patches.
+// Players 3 to 6 have their looks of their own (six_looks(): a character
+// and one of kTints, as PlayerLook::colour), kept in the block; players 1
+// and 2 have the program's own (player_looks()).
 int players(std::span<const u8> program);
-bool set_players(std::span<const u8> program, int count, u32 free_from, ScriptWrites &out, std::string &error);
+bool set_players(std::span<const u8> program, std::span<const u8> dump, int count, u32 free_from, ScriptWrites &out,
+                 std::string &error);
+// The colours players 3 to 6 take: their character's own, each red, green
+// and blue channel the brightest of them or the dimmest (the cowboy's
+// colours are blue, the Indian's red); and each one's number on the HUD in
+// the text palette of that colour.
+inline const std::vector<std::string> kTints = {"Blue", "Red", "Green", "Yellow", "Magenta", "Cyan"};
+// Players 3 to `program`'s count as they look; and as six players gives
+// them at first (3 and 5 the cowboy, green and magenta; 4 and 6 the
+// Indian, yellow and cyan).
+std::vector<PlayerLook> six_looks(std::span<const u8> program);
+PlayerLook six_look(int player);
+// set_players() with players 3 on as `looks` say.
+bool set_players(std::span<const u8> program, std::span<const u8> dump, int count, const std::vector<PlayerLook> &looks,
+                 u32 free_from, ScriptWrites &out, std::string &error);
 // `program` with the places four or six players change as the program has
 // them (and no block): what the finders that know the game's code by its
 // bytes look in. `program` itself with two players.

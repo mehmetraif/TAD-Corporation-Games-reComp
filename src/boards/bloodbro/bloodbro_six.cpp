@@ -7,9 +7,13 @@
 // its tests of who hit what look at all of them. Every place is found in the
 // dump by its code, as the program has it; nothing is taken from the ROMs.
 #include <algorithm>
+#include <cstdio>
 #include <initializer_list>
+#include <map>
+#include <set>
 
 #include "boards/bloodbro/bloodbro_game.h"
+#include "cpu/m68k/m68k.h"
 
 namespace tad::bloodbro {
 
@@ -26,11 +30,14 @@ constexpr u32 kWindowOffset = kPairWindow - 0x80000;
 constexpr u32 kPlayer1 = 0x80820, kPlayer2 = 0x80ee0, kPlayersEnd = 0x815a0;
 constexpr u32 kHitBy = 0x85c1c;  // the player the points go to (14f5e)
 constexpr u32 kHudTop = 0x8d880;  // the text layer's top line (1UP, TOP, 2UP)
-// Each player's number on the HUD in its colour, of the text layer's
-// palettes: 1 blue (1UP's), 5 red, 4 green, 2 yellow (2UP's), 3 magenta, 6
-// cyan (the ball and the stick in their side's, 1 or 2, and 1UP's and 2UP's
-// own letters not used: they have pens the others don't).
+// Each player's number on the HUD in its colour (kTints), of the text
+// layer's palettes: 1 blue (1UP's), 5 red, 4 green, 2 yellow (2UP's), 3
+// magenta, 6 cyan (the ball and the stick in their side's, 1 or 2, and
+// 1UP's and 2UP's own letters not used: they have pens the others don't).
+// Players 1 and 2 are blue and red.
 constexpr std::array<u32, 6> kTextColour = {0x1000, 0x5000, 0x4000, 0x2000, 0x3000, 0x6000};
+// Each tint's channels: bit 0 red, 1 green, 2 blue.
+constexpr std::array<int, 6> kTintChannels = {4, 1, 2, 3, 5, 6};
 // RAM of the board's that nothing else uses: palette RAM past the pens any
 // layer reads (bank 3's, 768-1023, at 08ee00; the sprites' banks go to
 // 767). The palettes as last seen are at 08ee00-08ee5f (the sprites, below);
@@ -41,9 +48,13 @@ constexpr u32 kAttract = 0x8ee60, kKept = 0x8ee64;
 // The block: kSixMagic, the players' count and the patches' (a byte each;
 // a count of 0 is six, from before there were four) and the block's size
 // (a long), then each patch (where, how long, then the bytes it had), then
-// the code.
+// the code. The code begins with players 3 to 6's looks: kLooksMagic, then
+// each one's character and tint, a byte each (a block from before they had
+// them has none: they look as six_look() says).
 constexpr std::array<u8, 6> kSixMagic = {'T', 'A', 'D', 'S', 'I', 'X'};
 constexpr u32 kSixHead = 12, kSixPatch = 24, kSixMost = 16;
+constexpr std::array<u8, 4> kLooksMagic = {'L', 'O', 'O', 'K'};
+constexpr u32 kLooksSize = 12;
 
 u16 word_at(std::span<const u8> p, u32 a) { return a + 1 < p.size() ? static_cast<u16>(p[a] << 8 | p[a + 1]) : 0; }
 u32 long_at(std::span<const u8> p, u32 a) { return static_cast<u32>(word_at(p, a)) << 16 | word_at(p, a + 2); }
@@ -155,6 +166,7 @@ struct Block {
     u32 block = 0, end = 0;
     int players = 6;
     std::vector<Patch> patches;
+    std::vector<PlayerLook> looks;  // players 3 on
 };
 
 std::optional<Block> six_block(std::span<const u8> p) {
@@ -176,7 +188,24 @@ std::optional<Block> six_block(std::span<const u8> p) {
         h.was.assign(p.begin() + e + 8, p.begin() + e + 8 + len);
         b.patches.push_back(std::move(h));
     }
+    const u32 code = b.block + kSixHead + kSixPatch * n;
+    const bool looks = code + kLooksSize <= b.end && std::equal(kLooksMagic.begin(), kLooksMagic.end(), p.begin() + code);
+    for (int i = 3; i <= b.players; ++i) {
+        PlayerLook l = six_look(i);
+        if (looks) {
+            const u32 at = code + 4 + 2 * static_cast<u32>(i - 3);
+            l.character = p[at] & 1;
+            l.colour = p[at + 1] < kTints.size() ? p[at + 1] : l.colour;
+        }
+        b.looks.push_back(l);
+    }
     return b;
+}
+
+// The text palette of player n's (from 0) number.
+u32 text_colour(int n, const std::vector<PlayerLook> &looks) {
+    if (n < 2 || static_cast<size_t>(n - 2) >= looks.size()) return kTextColour[static_cast<size_t>(n)];
+    return kTextColour[static_cast<size_t>(looks[static_cast<size_t>(n - 2)].colour)];
 }
 
 // The program without six players' patches and block.
@@ -187,6 +216,162 @@ std::vector<u8> without_six(std::span<const u8> p) {
         std::fill(rom.begin() + b->block, rom.begin() + b->end, u8{0xff});
     }
     return rom;
+}
+
+// The players' code: the program's players' routine (15e20), their state
+// tables before it and the code of their states after it, up to the
+// routine it calls for player 1's crosshair (17e20): each pair past the
+// first runs a copy of it, with its players' characters.
+struct PlayersCode {
+    u32 from = 0, to = 0, routine = 0;
+    std::vector<u32> tables;
+};
+
+std::optional<PlayersCode> players_code(std::span<const u8> p, u32 routine) {
+    PlayersCode c;
+    c.routine = c.from = routine;
+    for (u32 a = routine; a < routine + 0x100 && a + 10 <= p.size(); a += 2) {
+        // lea table(pc), a3; movea.l (a3,d0.w), a3; jsr (a3)
+        if (at(p, a, {0x47, 0xfa, -1, -1, 0x26, 0x73, 0x00, 0x00, 0x4e, 0x93})) {
+            const u32 t = branch_word(p, a);
+            c.tables.push_back(t);
+            c.from = std::min(c.from, t);
+        }
+        // lea $80880, a0; bsr.w crosshair
+        if (!c.to && at(p, a, {0x41, 0xf9, 0x00, 0x08, 0x08, 0x80, 0x61, 0x00})) c.to = branch_word(p, a + 6);
+    }
+    if (c.tables.size() != 2 || c.to <= routine || c.from + 0x100 < routine || c.to > routine + 0x4000) return std::nullopt;
+    return c;
+}
+
+// A copy of the players' code at `base`, for a pair whose player 1 plays
+// character characters[0] (0 the cowboy, player 1's; 1 the Indian) and
+// whose player 2 characters[1]: what it calls and jumps to of its own, its
+// tables and the addresses in them moved with it; its branches out made
+// to go through a jmp each after it; each player's animation lists and
+// colour (the operand of its setup) its character's, as dumped. Empty,
+// with `error`, if it has what this can't move.
+std::vector<u8> copy_players(std::span<const u8> p, std::span<const u8> dump, const PlayersCode &c, const PlayerPlaces &pp,
+                             const std::vector<u32> &entries, const std::array<int, 2> &characters, u32 base,
+                             std::string &error) {
+    using m68k::Op;
+    const auto in = [&](u32 v) { return v >= c.from && v < c.to; };
+    const u32 delta = base - c.from;
+    std::map<u32, int> code;  // its instructions: where, how long
+    std::set<u32> moved;      // longs that are addresses of it
+    std::set<u32> data;       // the tables its leas load
+    std::map<u32, u32> outs;  // the displacement word of a branch out, and where it goes
+    std::vector<u32> todo = entries;
+    for (const u32 t : c.tables)
+        for (u32 a = t; a + 4 <= c.to && in(long_at(p, a)); a += 4) todo.push_back(long_at(p, a));
+    const auto fail = [&](const char *what, u32 a) {
+        char at[16];
+        std::snprintf(at, sizeof at, "%06x", a);
+        error = std::string("The players' code has ") + what + " (" + at + "), which a pair's copy of it can't have.";
+        return std::vector<u8>{};
+    };
+    while (!todo.empty()) {
+        u32 a = todo.back();
+        todo.pop_back();
+        while (in(a) && !code.count(a)) {
+            if (a & 1) return fail("a jump to an odd address", a);
+            const u16 op = word_at(p, a);
+            const Op k = m68k::classify(op);
+            const int len = m68k::length(op);
+            if (k == Op::Illegal || k == Op::LineA || k == Op::LineF || a + static_cast<u32>(len) > c.to)
+                return fail("something that isn't code where its code goes", a);
+            code[a] = len;
+            bool end = op == 0x4e75 || op == 0x4e73 || op == 0x4e77;
+            const unsigned mode = (op >> 3) & 7, reg = op & 7;
+            std::set<u32> own;  // longs of this instruction that are handled
+            if (k == Op::Bcc || k == Op::Dbcc) {
+                const u32 d8 = op & 0xff;
+                const bool word = k == Op::Dbcc || d8 == 0;
+                const u32 t = word ? branch_word(p, a) : a + 2 + static_cast<u32>(static_cast<s32>(static_cast<s8>(d8)));
+                if (in(t)) todo.push_back(t);
+                else if (!word) return fail("a short branch out of it", a);
+                else outs[a + 2] = t;
+                end = k == Op::Bcc && (op & 0xff00) == 0x6000;
+            } else if ((k == Op::Jsr || k == Op::Jmp || k == Op::Lea || k == Op::Pea) && mode == 7 && reg <= 3) {
+                const bool go = k == Op::Jsr || k == Op::Jmp;
+                u32 t = 0;
+                if (reg == 1) {
+                    t = long_at(p, a + 2);
+                    if (in(t)) moved.insert(a + 2);
+                    own.insert(a + 2);
+                } else if (reg == 2) {
+                    t = branch_word(p, a);
+                    if (!in(t)) return fail("an address out of it relative to the code", a);
+                } else if (reg == 3) {
+                    return fail("a table relative to the code with an index", a);
+                }
+                if (in(t)) {
+                    if (go) todo.push_back(t);
+                    else data.insert(t);
+                }
+                end = end || k == Op::Jmp;
+            } else if (mode == 7 && (reg == 2 || reg == 3) && k != Op::Moveq && k != Op::Trap && k != Op::Link &&
+                       k != Op::Unlk && k != Op::Swap && k != Op::Ext && k != Op::Stop && k != Op::ShiftReg &&
+                       k != Op::Exg && k != Op::Addx && k != Op::Subx && k != Op::Abcd && k != Op::Sbcd && k != Op::Cmpm &&
+                       k != Op::Movep && k != Op::ImmCcr && k != Op::ImmSr && k != Op::MoveUsp) {
+                // Anything else that reads relative to the code reads in it.
+                const u32 ext = a + (k == Op::BitStatic || k == Op::MovemToReg ? 4u : 2u);
+                const u32 t = reg == 2 ? ext + static_cast<u32>(static_cast<s32>(static_cast<s16>(word_at(p, ext))))
+                                       : ext + static_cast<u32>(static_cast<s32>(static_cast<s8>(p[ext + 1])));
+                if (!in(t)) return fail("an address out of it relative to the code", a);
+            }
+            if (k == Op::Jmp && !(mode == 7 && reg == 1)) end = true;
+            // A long in it that is an address of the code it can't tell.
+            for (u32 i = 2; i + 4 <= static_cast<u32>(len); i += 2)
+                if (!own.count(a + i) && in(long_at(p, a + i))) return fail("an address of its own it can't move", a);
+            if (end) break;
+            a += static_cast<u32>(len);
+        }
+    }
+    // The tables: their longs that are addresses of it (or 0).
+    std::set<u32> tables(c.tables.begin(), c.tables.end());
+    tables.insert(data.begin(), data.end());
+    for (const u32 t : tables) {
+        if (code.count(t)) continue;
+        for (u32 a = t; a + 4 <= c.to && !code.count(a); a += 4) {
+            const u32 v = long_at(p, a);
+            if (v == 0) continue;
+            if (!in(v) || (v & 1)) break;
+            moved.insert(a);
+        }
+    }
+    std::vector<u8> out(p.begin() + c.from, p.begin() + c.to);
+    const auto put = [&](u32 a, u32 v, int bytes) {
+        for (int i = 0; i < bytes; ++i) out[a - c.from + static_cast<u32>(i)] = static_cast<u8>(v >> (8 * (bytes - 1 - i)));
+    };
+    for (const u32 a : moved) put(a, long_at(p, a) + delta, 4);
+    // Each player's lists and colour.
+    for (int j = 0; j < 2; ++j) {
+        const int ch = characters[static_cast<size_t>(j)];
+        for (const u32 site : pp.sites[j]) {
+            if (!in(site) || site + 4 > c.to) continue;
+            const u32 was = long_at(dump, site);
+            const auto o = pp.other[j].find(was);
+            if (ch != j && o == pp.other[j].end()) return fail("a list of a player's it doesn't know", site);
+            put(site, ch == j ? was : o->second, 4);
+        }
+        const u32 col = pp.colour[j];
+        if (!in(col)) return fail("a player's colour out of it", col);
+        put(col, (word_at(p, col) & ~15u) | (word_at(dump, pp.colour[ch]) & 15u), 2);
+    }
+    // The branches out: each to a jmp after the copy.
+    std::map<u32, u32> stubs;
+    for (const auto &[disp, t] : outs) {
+        auto [it, added] = stubs.insert({t, base + static_cast<u32>(out.size())});
+        if (added) {
+            out.insert(out.end(), {0x4e, 0xf9, static_cast<u8>(t >> 24), static_cast<u8>(t >> 16), static_cast<u8>(t >> 8),
+                                   static_cast<u8>(t)});
+        }
+        const s32 d = static_cast<s32>(it->second - (base + (disp - c.from)));
+        if (d < -0x8000 || d > 0x7fff) return fail("a branch out too far from its end", disp - 2);
+        put(disp, static_cast<u32>(d) & 0xffff, 2);
+    }
+    return out;
 }
 
 // How a test that runs for each pair tells that one hit, so the rest
@@ -351,10 +536,17 @@ std::optional<Places> find_places(std::span<const u8> p, std::string &error) {
     return s;
 }
 
-// Builds the hooks at `origin`, and the patches that go to them.
-std::vector<u8> build(std::span<const u8> p, const Places &s, int pairs, u32 origin, std::vector<Patch> &patches) {
+// Builds the hooks at `origin`, and the patches that go to them, with
+// players 3 on as `looks` say (the places of the players' looks found in
+// `dump`). Empty, with `error`, if it can't.
+std::vector<u8> build(std::span<const u8> p, std::span<const u8> dump, const Places &s, int pairs,
+                      const std::vector<PlayerLook> &looks, u32 origin, std::vector<Patch> &patches, std::string &error) {
     Asm a(origin);
     patches.clear();
+    // Bytes of the code here, at `at`.
+    const auto put_code = [&](u32 at, u32 v, int bytes) {
+        for (int i = 0; i < bytes; ++i) a.code[at - origin + static_cast<u32>(i)] = static_cast<u8>(v >> (8 * (bytes - 1 - i)));
+    };
     const auto patch = [&](u32 at, std::vector<u8> now) {
         Patch h;
         h.at = at;
@@ -452,30 +644,89 @@ std::vector<u8> build(std::span<const u8> p, const Places &s, int pairs, u32 ori
     const u32 sticks = long_at(p, s.loop + 14), players = long_at(p, s.loop + 24),
               shots = long_at(p, s.loop + 30), names = long_at(p, s.loop + 54);
 
+    // Players 3 on: their looks first (six_block() reads them), then for
+    // each pair past the first a copy of the players' code with its
+    // players' characters. The join and the scene's setup call it (each
+    // pair's player coming in, 16052 and 160ce): the pair's copies of them
+    // call its copy.
+    a.bytes(kLooksMagic);
+    for (int n = 3; n <= 6; ++n) {
+        const PlayerLook l = static_cast<size_t>(n - 3) < looks.size() ? looks[static_cast<size_t>(n - 3)] : six_look(n);
+        a.code.push_back(static_cast<u8>(l.character));
+        a.code.push_back(static_cast<u8>(l.colour));
+    }
+    const std::optional<PlayersCode> pc = players_code(p, players);
+    const PlayerPlaces pp = player_places(dump);
+    if (!pc || !pp.found) {
+        error = "The players' code isn't as six players knows it.";
+        return {};
+    }
+    const auto in_code = [&](u32 v) { return v >= pc->from && v < pc->to; };
+    std::vector<u32> entries = {players};
+    for (const auto &[from, to] : {std::pair{s.join, s.join_end}, std::pair{s.scene, s.scene_end}})
+        for (u32 x = from; x + 6 <= to; x += 2)
+            if (word_at(p, x) == 0x4eb9 && in_code(long_at(p, x + 2))) entries.push_back(long_at(p, x + 2));
+    for (int j = 0; j < 2; ++j)
+        for (const u32 site : pp.sites[j])
+            if (!(in_code(site) && site + 4 <= pc->to) && !(site >= s.scene && site + 4 <= s.scene_end)) {
+                error = "A player's animation lists are named where the pairs share the code.";
+                return {};
+            }
+    // Each pair's players' characters, and pair k's copy of the code at the code + moved[k].
+    const auto character = [&](int k, int j) { return k ? looks[static_cast<size_t>(2 * k + j - 2)].character : j; };
+    std::array<u32, 3> moved{}, copy_at{};
+    for (int k = 1; k < pairs; ++k) {
+        const u32 base = a.here();
+        const std::vector<u8> bytes = copy_players(p, dump, *pc, pp, entries, {character(k, 0), character(k, 1)}, base, error);
+        if (bytes.empty()) return {};
+        copy_at[static_cast<size_t>(k)] = base;
+        moved[static_cast<size_t>(k)] = base - pc->from;
+        a.bytes(bytes);
+    }
+    // A long of pair k's copy of something that calls the players' code, or
+    // names a player's lists, at `at` in the program, at `to` in the copy.
+    const auto for_pair = [&](int k, u32 at, u32 to) {
+        const u32 v = long_at(p, at);
+        if (k && word_at(p, at - 2) == 0x4eb9 && in_code(v)) put_code(to, v + moved[static_cast<size_t>(k)], 4);
+        for (int j = 0; j < 2; ++j) {
+            if (std::find(pp.sites[j].begin(), pp.sites[j].end(), at) == pp.sites[j].end()) continue;
+            const u32 was = long_at(dump, at);
+            const auto o = pp.other[j].find(was);
+            if (k && o != pp.other[j].end()) put_code(to, character(k, j) == j ? was : o->second, 4);
+        }
+    };
+
     // Joining: for each pair its Starts read (pair 0's is the interrupt's)
     // and the join's tests, without the texts and the HUD (the six players'
     // HUD has what the texts tell: who can come in, the credits).
     {
-        const u32 copy = a.here();
-        const size_t base = a.code.size();
-        a.bytes(p.subspan(s.join, s.join_end - s.join));
-        // No calls but the player's coming in (after addq.w #1, count).
-        for (u32 i = 0; i + 6 <= s.join_end - s.join; i += 2) {
-            const u32 at = s.join + i;
-            if (word_at(p, at) != 0x4eb9 || (i >= 6 && word_at(p, at - 6) == 0x5279)) continue;
-            for (size_t n = 0; n < 6; n += 2) a.code[base + i + n] = 0x4e, a.code[base + i + n + 1] = 0x71;
+        std::array<u32, 3> copy{};
+        for (int k = 0; k < pairs; ++k) {
+            copy[static_cast<size_t>(k)] = a.here();
+            const size_t base = a.code.size();
+            a.bytes(p.subspan(s.join, s.join_end - s.join));
+            // No calls but the player's coming in (after addq.w #1, count).
+            for (u32 i = 0; i + 6 <= s.join_end - s.join; i += 2) {
+                const u32 at = s.join + i;
+                if (word_at(p, at) != 0x4eb9) continue;
+                if (i >= 6 && word_at(p, at - 6) == 0x5279) {
+                    for_pair(k, at + 2, copy[static_cast<size_t>(k)] + i + 2);
+                    continue;
+                }
+                for (size_t n = 0; n < 6; n += 2) a.code[base + i + n] = 0x4e, a.code[base + i + n + 1] = 0x71;
+            }
         }
         const u32 hook = a.here();
         const int out = a.label();
         a.w(0x0839), a.w(6), a.l(0x85c26), a.branch(0x6600, out);  // btst #6, $85c26: not while the gauge empties
-        a.jsr(copy);
+        a.jsr(copy[0]);
         a.push_pair();
         for (int k = 1; k < pairs; ++k) {
             a.pick(k);
             a.jsr(s.starts);
             a.w(0x1639), a.l(ram::kGameFlags);  // move.b $80058, d3
             a.w(0x3f03);                        // move.w d3, -(a7) (the join doesn't keep it)
-            a.jsr(copy);
+            a.jsr(copy[static_cast<size_t>(k)]);
             a.w(0x361f);                        // move.w (a7)+, d3
             a.w(0x1839), a.l(ram::kGameFlags);  // move.b $80058, d4
             for (int j = 0; j < 2; ++j) {  // one who came in: to its place
@@ -529,7 +780,7 @@ std::vector<u8> build(std::span<const u8> p, const Places &s, int pairs, u32 ori
             a.w(0x13c5), a.l(kPlayer1 + 0x30);  // move.b d5, $80850
             a.w(0x13c5), a.l(kPlayer2 + 0x30);
             a.bind(as_was);
-            a.jsr(players);
+            a.jsr(players + moved[static_cast<size_t>(k)]);
             a.w(0x1039), a.l(ram::kGameFlags);  // move.b $80058, d0
             a.w(0x0800), a.w(3), a.branch(0x6600, keep3);
             a.w(0x0884), a.w(3);  // bclr #3, d4
@@ -582,21 +833,37 @@ std::vector<u8> build(std::span<const u8> p, const Places &s, int pairs, u32 ori
         patch(s.loop + 92 + offset * 16, be({0x4eb9, hook >> 16, hook & 0xffff, 0x4e71, 0x4e71, 0x4e71}));
     }
     // The sprites: the other pairs' players and shots, after pair 0's, each
-    // player in colours of its own. A pair's cowboy's sprites in palettes 0
-    // and 1 and its Indian's in 0 and 2 take them from the pair's palette
-    // bank (sprite_bank(): the tile word's top bits), the Indian's 0 as 11
-    // there. The banks, made from the program's palettes as they are (so
-    // they fade with them) whenever palettes 0-2 aren't as they were (a copy
-    // of them at kSeen, in bank 3's pens, which nothing shows): 0 with the
-    // cowboy's crosshair's pens (0-2), 1 with his clothes' (10-14), 2 with
-    // the Indian's clothes' (0-5), 11 as 0 with the Indian's crosshair's
-    // (5-7), each pen's red, green and blue taken from the pen's own as the
-    // player's colour has it.
+    // player in colours of its own. A pair's player 1's sprites in palette 0
+    // and its character's (1 the cowboy's, 2 the Indian's: its setup's
+    // colour as dumped) take them from the pair's palette bank
+    // (sprite_bank(): the tile word's top bits) as 0 and 1, its player 2's
+    // as 11 and 2. The banks, made from the program's palettes as they are
+    // (so they fade with them) whenever palettes 0-2 aren't as they were (a
+    // copy of them at kSeen, in bank 3's pens, which nothing shows): 0 and
+    // 11 with each one's crosshair's pens (the cowboy's 0-2, the Indian's
+    // 5-7), 1 and 2 with its clothes' (the cowboy's 10-14, the Indian's
+    // 0-5), each pen's red, green and blue taken from the pen's own as the
+    // player's tint has it (kTints).
     {
-        // Which of a pen's red, green, blue (0-2) each of the new one's is.
+        // Which of a pen's red, green, blue (0-2) each of the new one's is:
+        // the character's own colour as it is; another, each channel the
+        // brightest (the cowboy's blue, the Indian's red) or the dimmest.
         using Map = std::array<int, 3>;
-        constexpr std::array<Map, 3> kCowboy = {Map{0, 1, 2}, Map{0, 2, 0}, Map{2, 0, 2}};  // blue, green, magenta
-        constexpr std::array<Map, 3> kIndian = {Map{0, 1, 2}, Map{0, 0, 2}, Map{2, 0, 0}};  // red, yellow, cyan
+        const auto tint = [](int ch, int t) -> Map {
+            if (t == ch) return {0, 1, 2};
+            const int high = ch ? 0 : 2, low = ch ? 2 : 0, c = kTintChannels[static_cast<size_t>(t)];
+            return {c & 1 ? high : low, c & 2 ? high : low, c & 4 ? high : low};
+        };
+        constexpr std::array<std::array<u32, 3>, 2> kCrosshair = {std::array<u32, 3>{0, 1, 2}, std::array<u32, 3>{5, 6, 7}};
+        constexpr std::array<std::pair<u32, u32>, 2> kClothes = {std::pair<u32, u32>{10, 14}, std::pair<u32, u32>{0, 5}};
+        std::array<u32, 2> clothes{};  // each character's palette
+        for (int ch = 0; ch < 2; ++ch) {
+            clothes[static_cast<size_t>(ch)] = word_at(dump, pp.colour[ch]) & 15u;
+            if (clothes[static_cast<size_t>(ch)] < 1 || clothes[static_cast<size_t>(ch)] > 2) {
+                error = "The players' colours aren't the program's own.";
+                return {};
+            }
+        }
         constexpr u32 kPalette = 0x8e800, kBank = 0x200, kColours = 32;  // a bank's 256 pens; 16 to a palette
         constexpr u32 kSeen = kPalette + 3 * kBank;
         const auto pen = [&](u32 from, u32 to, const Map &m) {
@@ -619,21 +886,21 @@ std::vector<u8> build(std::span<const u8> p, const Places &s, int pairs, u32 ori
             a.w(0x22d8);              // move.l (a0)+, (a1)+
             a.branch(0x51c8, loop);   // dbra d0
         };
-        // Tags the sprites from a2 to a6: palettes `which` (a bit each) to
-        // bank `bank`, palette 0 to 11 if `zero_to_11`.
-        const auto tag = [&](u32 bank, u32 which, bool zero_to_11) {
-            const int loop = a.label(), done = a.label(), next = a.label(), set = a.label();
+        // Tags the sprites from a2 to a6 that have no bank: palette 0 as
+        // `cross` and palette `own` as `wear`, of bank `bank`.
+        const auto tag = [&](u32 bank, u32 own, u32 cross, u32 wear) {
+            const int loop = a.label(), done = a.label(), next = a.label(), other = a.label(), set = a.label();
             a.bind(loop);
-            a.w(0xb5ce), a.branch(0x6400, done);                 // cmpa.l a6, a2; bcc done
-            a.w(0x3012), a.w(0x0240), a.w(0xf);                  // move.w (a2), d0; andi.w #$f, d0
-            a.w(0x0c40), a.w(3), a.branch(0x6400, next);         // cmpi.w #3, d0; bcc next (palettes 0-2 only)
-            a.w(0x7200 | which), a.w(0x0101), a.branch(0x6700, next);  // moveq #which, d1; btst d0, d1; beq next
+            a.w(0xb5ce), a.branch(0x6400, done);  // cmpa.l a6, a2; bcc done
             a.w(0x322a), a.w(2), a.w(0x0241), a.w(0xc000), a.branch(0x6600, next);  // move.w 2(a2), d1; andi.w #$c000, d1; bne next
-            if (zero_to_11) {
-                a.w(0x4a40), a.branch(0x6600, set);  // tst.w d0; bne set
-                a.w(0x0052), a.w(11);                // ori.w #11, (a2)
-                a.bind(set);
-            }
+            a.w(0x3012), a.w(0x0240), a.w(0xf);   // move.w (a2), d0; andi.w #$f, d0
+            a.branch(0x6600, other);              // bne other
+            if (cross) a.w(0x0052), a.w(cross);   // ori.w #cross, (a2)
+            a.branch(0x6000, set);
+            a.bind(other);
+            a.w(0x0c40), a.w(own), a.branch(0x6600, next);  // cmpi.w #own, d0; bne next
+            if (wear != own) a.w(0x0252), a.w(0xfff0), a.w(0x0052), a.w(wear);  // andi.w #$fff0, (a2); ori.w #wear, (a2)
+            a.bind(set);
             a.w(0x006a), a.w(bank << 14), a.w(2);  // ori.w #bank, 2(a2)
             a.bind(next);
             a.w(0x508a);  // addq.l #8, a2
@@ -655,13 +922,17 @@ std::vector<u8> build(std::span<const u8> p, const Places &s, int pairs, u32 ori
             copy(kPalette, kSeen, 3 * kColours / 4);
             for (int k = 1; k < pairs; ++k) {
                 const u32 bank = kPalette + static_cast<u32>(k) * kBank;
-                const Map &cowboy = kCowboy[static_cast<size_t>(k)], &indian = kIndian[static_cast<size_t>(k)];
-                copy(kPalette, bank, 3 * kColours / 4);              // palettes 0-2
-                copy(kPalette, bank + 11 * kColours, kColours / 4);  // 0 as 11
-                for (const u32 n : {0u, 1u, 2u}) pen(kPalette + 2 * n, bank + 2 * n, cowboy);
-                for (u32 n = 10; n <= 14; ++n) pen(kPalette + kColours + 2 * n, bank + kColours + 2 * n, cowboy);
-                for (u32 n = 0; n <= 5; ++n) pen(kPalette + 2 * kColours + 2 * n, bank + 2 * kColours + 2 * n, indian);
-                for (const u32 n : {5u, 6u, 7u}) pen(kPalette + 2 * n, bank + 11 * kColours + 2 * n, indian);
+                for (int j = 0; j < 2; ++j) {
+                    const int ch = character(k, j);
+                    const Map m = tint(ch, looks[static_cast<size_t>(2 * k + j - 2)].colour);
+                    const u32 own = kPalette + clothes[static_cast<size_t>(ch)] * kColours;
+                    const u32 cross = bank + (j ? 11 : 0) * kColours, wear = bank + (j ? 2 : 1) * kColours;
+                    copy(kPalette, cross, kColours / 4);
+                    copy(own, wear, kColours / 4);
+                    for (const u32 n : kCrosshair[static_cast<size_t>(ch)]) pen(kPalette + 2 * n, cross + 2 * n, m);
+                    for (u32 n = kClothes[static_cast<size_t>(ch)].first; n <= kClothes[static_cast<size_t>(ch)].second; ++n)
+                        pen(own + 2 * n, wear + 2 * n, m);
+                }
             }
             a.bind(same);
         }
@@ -680,7 +951,7 @@ std::vector<u8> build(std::span<const u8> p, const Places &s, int pairs, u32 ori
                 a.bind(empty);
                 a.w(0x41e8), a.w(0x60);  // lea $60(a0), a0
                 a.branch(0x51cf, loop);  // dbra d7
-                tag(static_cast<u32>(k), j ? 0b101u : 0b011u, j == 1);
+                tag(static_cast<u32>(k), clothes[static_cast<size_t>(character(k, j))], j ? 11 : 0, j ? 2 : 1);
             }
             a.bind(skip);
         }
@@ -692,16 +963,20 @@ std::vector<u8> build(std::span<const u8> p, const Places &s, int pairs, u32 ori
     }
     // A scene's setup and the last boss's million for each pair's players.
     {
-        const u32 copy = routine(s.scene, s.scene_end);
+        std::array<u32, 3> copy{};
+        for (int k = 0; k < pairs; ++k) {
+            copy[static_cast<size_t>(k)] = routine(s.scene, s.scene_end);
+            for (u32 at = s.scene; at + 4 <= s.scene_end; at += 2) for_pair(k, at, copy[static_cast<size_t>(k)] + (at - s.scene));
+        }
         const u32 hook = a.here();
         a.push_pair();
         a.pick(0);
-        a.jsr(copy);
+        a.jsr(copy[0]);
         for (int k = 1; k < pairs; ++k) {
             const int skip = a.label();
             a.if_live(k, skip);
             a.pick(k);
-            a.jsr(copy);
+            a.jsr(copy[static_cast<size_t>(k)]);
             spread(k, 0);
             spread(k, 1);
             a.bind(skip);
@@ -807,7 +1082,7 @@ std::vector<u8> build(std::span<const u8> p, const Places &s, int pairs, u32 ori
         for (int n = 0; n < 2 * pairs; ++n) {
             const int k = n / 2, j = n % 2;
             const u32 obj = (j ? kPlayer2 : kPlayer1) + kWindowOffset + static_cast<u32>(k) * kPairWindowSize;
-            const u32 colour = kTextColour[static_cast<size_t>(n)], side = j ? 0x2000 : 0x1000;
+            const u32 colour = text_colour(n, looks), side = j ? 0x2000 : 0x1000;
             const u32 at = kHudTop + static_cast<u32>(n / across) * 0x40 + static_cast<u32>(n % across) * apart;
             const int out = a.label(), play = a.label(), start = a.label(), credits = a.label(), blank = a.label(),
                       next = a.label(), live = a.label(), end = a.label();
@@ -900,6 +1175,11 @@ std::vector<u8> build(std::span<const u8> p, const Places &s, int pairs, u32 ori
         a.rts();
         call(s.loop + 76, hook);
     }
+    // The copies of the players' code have what the patches change in it.
+    for (const Patch &h : patches)
+        if (in_code(h.at) && h.at + h.now.size() <= pc->to)
+            for (int k = 1; k < pairs; ++k)
+                std::copy(h.now.begin(), h.now.end(), a.code.begin() + (copy_at[static_cast<size_t>(k)] - origin + (h.at - pc->from)));
     a.resolve();
     return std::move(a.code);
 }
@@ -924,7 +1204,7 @@ std::vector<PlayersHud> players_hud(std::span<const u8> program) {
         return 0;
     };
     for (int n = 0; n < b->players; ++n) {
-        const u32 colour = kTextColour[static_cast<size_t>(n)], side = n % 2 ? 0x2000 : 0x1000;
+        const u32 colour = text_colour(n, b->looks), side = n % 2 ? 0x2000 : 0x1000;
         const u32 number = colour | static_cast<u32>('1' + n), p = colour | 'P';
         // lea block, a1; move.w #nP's number, (a1)+; move.w #P, (a1)+
         const u32 block = find({0x43, 0xf9, -1, -1, -1, -1, 0x32, 0xfc, hi(number), lo(number), 0x32, 0xfc, hi(p), lo(p)});
@@ -942,12 +1222,41 @@ std::vector<PlayersHud> players_hud(std::span<const u8> program) {
     return out;
 }
 
-bool set_players(std::span<const u8> p, int count, u32 free_from, ScriptWrites &out, std::string &error) {
+PlayerLook six_look(int player) { return {(player - 1) % 2, player - 1}; }
+
+std::vector<PlayerLook> six_looks(std::span<const u8> program) {
+    const std::optional<Block> b = six_block(program);
+    return b ? b->looks : std::vector<PlayerLook>{};
+}
+
+bool set_players(std::span<const u8> p, std::span<const u8> dump, int count, u32 free_from, ScriptWrites &out,
+                 std::string &error) {
+    std::vector<PlayerLook> looks = six_looks(p);
+    looks.resize(static_cast<size_t>(std::max(count - 2, 0)));
+    for (size_t i = six_looks(p).size(); i < looks.size(); ++i) looks[i] = six_look(static_cast<int>(i) + 3);
+    return set_players(p, dump, count, looks, free_from, out, error);
+}
+
+bool set_players(std::span<const u8> p, std::span<const u8> dump, int count, const std::vector<PlayerLook> &looks,
+                 u32 free_from, ScriptWrites &out, std::string &error) {
     out = {};
     if (count != 2 && count != 4 && count != 6) {
         error = "Players: 2, 4 or 6.";
         return false;
     }
+    if (count > 2 && looks.size() != static_cast<size_t>(count - 2)) {
+        error = "Players 3 on: a look each.";
+        return false;
+    }
+    for (const PlayerLook &l : looks)
+        if (l.character < 0 || l.character > 1 || l.colour < 0 || static_cast<size_t>(l.colour) >= kTints.size()) {
+            error = "A player's character is 1 or 2, its colour one of six.";
+            return false;
+        }
+    // Where the HUD has the players' blocks, kept if the count is the same.
+    std::vector<std::pair<PlayersHud, u32>> hud;
+    if (players(p) == count)
+        for (const PlayersHud &h : players_hud(p)) hud.push_back({h, long_at(p, h.place)});
     // The debug tools hook some of the calls these hook: off while the
     // players' patches are made, then on again over them.
     std::vector<bool> tools;
@@ -960,9 +1269,11 @@ bool set_players(std::span<const u8> p, int count, u32 free_from, ScriptWrites &
         }
         const std::optional<Places> s = find_places(rom, error);
         if (!s) return false;
+        const std::span<const u8> d = as_dumped(rom, dump);
         std::vector<Patch> patches;
         const int pairs = count / 2;
-        const size_t code = build(rom, *s, pairs, 0, patches).size();
+        const size_t code = build(rom, d, *s, pairs, looks, 0, patches, error).size();
+        if (!code) return false;
         if (patches.size() > 0xff) {
             error = "Too many places to change.";
             return false;
@@ -974,7 +1285,8 @@ bool set_players(std::span<const u8> p, int count, u32 free_from, ScriptWrites &
             return false;
         }
         const u32 origin = *block + kSixHead + kSixPatch * static_cast<u32>(patches.size());
-        const std::vector<u8> hooks = build(rom, *s, pairs, origin, patches);
+        const std::vector<u8> hooks = build(rom, d, *s, pairs, looks, origin, patches, error);
+        if (hooks.size() != code) return false;
         const auto put = [&](u32 at, u32 v, int bytes) {
             for (int i = 0; i < bytes; ++i) rom[at + static_cast<u32>(i)] = static_cast<u8>(v >> (8 * (bytes - 1 - i)));
         };
@@ -992,6 +1304,9 @@ bool set_players(std::span<const u8> p, int count, u32 free_from, ScriptWrites &
             std::copy(h.now.begin(), h.now.end(), rom.begin() + h.at);
         }
         std::copy(hooks.begin(), hooks.end(), rom.begin() + origin);
+        for (const PlayersHud &h : players_hud(rom))
+            for (const auto &[was, place] : hud)
+                if (was.player == h.player && was.stock == h.stock) put(h.place, place, 4);
     }
     if (std::find(tools.begin(), tools.end(), true) != tools.end()) {
         ScriptWrites again;

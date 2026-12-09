@@ -659,13 +659,15 @@ struct BonusCans {
 // own, drawn in its own colour), and the colour its sprites take.
 struct PlayerLook {
     int character = 0;  // whose animations: 0 player 1's, 1 player 2's; -1 mixed (the ROM edited otherwise)
-    int colour = 0;     // its sprites' colour, 0-15
+    int colour = 0;     // its sprites' colour, 0-15; past the program's own players, an index in PlayerLooks::tints
+    bool operator==(const PlayerLook &) const = default;
 };
 struct PlayerLooks {
     bool found = false;
-    std::vector<PlayerLook> players;  // as the ROM has them now
-    std::vector<PlayerLook> game;     // as the dump has them
+    std::vector<PlayerLook> players;  // as the ROM has them now (Blood Bros.: 2, 4 or 6)
+    std::vector<PlayerLook> game;     // as the dump has them (players 3 on: as four or six players begin)
     std::vector<u32> frames;          // each character's first frame (frame_sprites()), standing
+    std::vector<std::string> tints;   // the colours of the players past the program's own two
 };
 
 // A string the program prints with its text printer (Inspect::texts()). Its
@@ -1040,23 +1042,25 @@ public:
     // Four or six players (two or three pairs: player 1's side, player 2's
     // side) where the game can have them (nullopt: it can't): how many the
     // program has (2: its own), and the writes that make it `count` (in
-    // native mode's room, from `free_from`).
+    // native mode's room, from `free_from`; `dump` as player_looks() has it).
     virtual std::optional<int> players() const { return std::nullopt; }
-    virtual bool set_players(int count, u32 free_from, ScriptWrites &out, std::string &error) const {
-        (void)count, (void)free_from, (void)out;
+    virtual bool set_players(int count, std::span<const u8> dump, u32 free_from, ScriptWrites &out,
+                             std::string &error) const {
+        (void)count, (void)dump, (void)free_from, (void)out;
         error = "This game can't have more players.";
         return false;
     }
     // How the players look; and the writes that make them look as `looks`
     // say. The places are found in `dump`, the program as dumped (empty:
-    // the program as it is now), which edits don't move.
+    // the program as it is now), which edits don't move. What they change
+    // past the program's own places goes in its room from `free_from`.
     virtual PlayerLooks player_looks(std::span<const u8> dump) const {
         (void)dump;
         return {};
     }
-    virtual bool set_player_looks(std::span<const u8> dump, const std::vector<PlayerLook> &looks, ScriptWrites &out,
-                                  std::string &error) const {
-        (void)dump, (void)looks, (void)out;
+    virtual bool set_player_looks(std::span<const u8> dump, const std::vector<PlayerLook> &looks, u32 free_from,
+                                  ScriptWrites &out, std::string &error) const {
+        (void)dump, (void)looks, (void)free_from, (void)out;
         error = "This game's players aren't known.";
         return false;
     }

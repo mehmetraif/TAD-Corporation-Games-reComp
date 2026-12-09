@@ -763,6 +763,19 @@ with its pointers moved to the other's lists, in place; the colour is an
 operand of its setup. The patch and *Export ROM files* carry it. The
 crosshairs, the shots and the ending's pictures stay each player's own.
 
+With four or six players (*File, Players*, native mode) the window lists
+players 3 to 6 too, each under its side (player 1's or player 2's), with
+a character and one of six colours: blue, red, green, yellow, magenta,
+cyan. A colour takes the character's own pens and moves their red, green
+and blue around, so the cowboy in red is as bright as the Indian; the
+crosshair takes it too, and so does the player's number on the HUD.
+Players 1 and 2 keep the 16 colours as above. Each pair past the first
+runs a copy of the players' code of its own, with its players'
+characters, so players 3 to 6 can be either, whatever players 1 and 2
+are. *As the game has it* gives the game's: 3 a green cowboy, 4 a yellow
+Indian, 5 a magenta cowboy, 6 a cyan Indian, and the same program as
+*Players* made.
+
 ## Debug tools
 
 Blood Bros.' program keeps tools its makers tested the game with, which
@@ -1036,7 +1049,8 @@ the top line and 4P, 5P and 6P on the one under it, with four 1P and 2P
 where 1UP and 2UP were and 3P and 4P under them (no hi score). Each
 player has colours of its own, on its clothes, its crosshair and its
 number on the HUD: 1 blue and 2 red (the game's), 3 green, 4 yellow, 5
-magenta, 6 cyan. A player in a continue shows
+magenta, 6 cyan, and the **Players** window changes them, and each
+one's character (see Players above). A player in a continue shows
 CONT and its count, one who isn't in START (or COIN) and the credits, by
 turns. Players 3 to 6 have their lives after this one and their dynamite
 on the next line, each after its number (a ball and a stick, as on the

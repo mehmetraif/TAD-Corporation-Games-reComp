@@ -117,17 +117,17 @@ code; tried on bloodbroja only):
 
 | Address | What runs for each live pair |
 |---------|--|
-| 0145b0 | the play loop's join (4d48): each pair's Starts (7da) and the join's tests, without its texts; one who joins stands 24 pixels (0x18) from their side's player |
+| 0145b0 | the play loop's join (4d48): each pair's Starts (7da) and the join's tests, without its texts; one who joins stands 24 pixels (0x18) from their side's player. Pairs 1 and 2 have a copy that puts a player in through the pair's copy of the players' code (the join's calls of 16052 and 160ce, at 004de6 and 004e86) |
 | 0145b6, 0145c6 | the sticks (a80), the shots (17fde) |
-| 0145c0 | the players (15e20); 080058 bit 3 (all walking off) and bit 5 (all down in a continue: a boss starts over, 2ab92) over every pair; the gauge's emptying (15f0c) for all |
+| 0145c0 | the players (15e20; pairs 1 and 2 their copies, below); 080058 bit 3 (all walking off) and bit 5 (all down in a continue: a boss starts over, 2ab92) over every pair; the gauge's emptying (15f0c) for all |
 | 0145de | the names (14b56): pair 0's; the others' bits 5 and 7 of 080821 and 080ee1 cleared |
 | 0145f6 | the HUD (14fe2, past its first call): six blocks of 1UP's size, all on top: 1P 2P 3P on the top line (08d880, 08d896, 08d8ac) and 4P 5P 6P on the line under it (08d8c0, 08d8d6, 08d8ec), each with its player's number (1P to 6P, in text palettes 1, 5, 4, 2, 3 and 6: blue, red, green, yellow, magenta, cyan) and score (080860 and 080f20 in the pair's window); the credits (526a) and the continue texts (51b2, 51e6 from 016b48 and 016c60) left out, as the blocks have them; players 3-6's lives and dynamite (the game's letters 364 and 361, a ball and a stick), each after its number, on the line under the blocks (08d900, 08d910, 08d920, 08d930). With four: 1P and 2P at 08d880 and 08d8ac, 3P and 4P at 08d8c0 and 08d8ec, their lives and dynamite at 08d900 and 08d92c |
 | 0052ec, 005304, 00531c | the program's own TOP and hi score, 1UP and its score, 2UP and its score: an rts each (the blocks draw them) |
 | 0054d8 | the top line kept as a game ends (from 014636 and 0147d6): a jmp to code that keeps each player's score (in the pair's window) at 08ee64 + 4 x (player - 1), a long each |
 | 0054ee | the top line put back on the attract screens (010eb8, 012ada, 012bd8, 01333e): a jmp to the blocks' code with 08ee60 set, so each block has its player's number and kept score, and players 3-6's lives and dynamite are left out (both rows of blocks come back, not row 2 alone) |
 | 014606, 014616 | the play's end: it goes on while any pair's player is in, or entering a name |
-| 000da6 | the sprite list (after 800a0's slots): pairs 1 and 2's players and shots, in each player's colours. For pair n, bank n is made from the program's palettes as they are (so it fades with them) whenever palettes 0-2 aren't as their copy at 08ee00 (bank 3's pens, never shown) has them: 0 with the cowboy's crosshair's pens 0-2, 1 with his clothes' 10-14, 2 with the Indian's clothes' 0-5, 11 as 0 with the Indian's crosshair's 5-7, each pen's red, green and blue taken from its own (player 3 green, 4 yellow, 5 magenta, 6 cyan); then the cowboy's sprites in palettes 0-1 and the Indian's in 0 and 2 (0 made 11) get bank n |
-| 0057c8 | a scene's setup of the players |
+| 000da6 | the sprite list (after 800a0's slots): pairs 1 and 2's players and shots, in each player's colours. For pair n, bank n is made from the program's palettes as they are (so it fades with them) whenever palettes 0-2 aren't as their copy at 08ee00 (bank 3's pens, never shown) has them: the pair's first player's crosshair in palette 0 and clothes in 1, its second's crosshair in 11 and clothes in 2, from its character's pens (the cowboy's crosshair 0-2 of palette 0 and clothes 10-14 of his own palette, the Indian's crosshair 5-7 and clothes 0-5 of hers), each pen's red, green and blue taken from its own as the player's colour has it (the character's brightest channel, the cowboy's blue or the Indian's red, for the colour's channels, its dimmest for the others; the character's own colour as it is); then each player's sprites get bank n, in those palettes |
+| 0057c8 | a scene's setup of the players: for pairs 1 and 2, a copy that calls the pair's copy of the players' code (its first frames, from 0057f6 and 005896) |
 | 0279e6 | the last boss's million points |
 | 019bd4 | what hits a player at its x |
 | 01a94c | the enemies' aim: a pair picked by the enemy's slot and the frame count, among those with a player in |
@@ -138,7 +138,39 @@ code, so a two-player game runs as on the PCB, frame for frame. A table
 at the code's start (TADSIX, the players' count and the patches', a byte
 each, 0 players being six, and the code's size, then
 each patch's address, length and the bytes it replaced) lets tadedit take
-them out again.
+them out again. The code starts with players 3 to 6's looks: LOOK, then
+each one's character (0 the cowboy, 1 the Indian) and colour (0-5: blue,
+red, green, yellow, magenta, cyan), a byte each. A block without it is
+from before players 3 to 6 had looks of their own, and they look as the
+game has them: 3 a green cowboy, 4 a yellow Indian, 5 a magenta cowboy, 6
+a cyan Indian.
+
+The players' code, 015da0-017e20 in bloodbroja, has the two players'
+state tables (015da0 and 015de0, 16 routines each), the players' routine
+(015e20, called from 0145c0) and the routines that put a player in
+(016052 and 0160ce). Each of pairs 1 and 2 runs a copy of it of its own,
+after the looks, so its players can play either character whatever
+players 1 and 2 do. In the copy, what the code names in it moves with it:
+the state tables' longs, the walk-off records' (017448 and 017498, a path
+or 0, from the leas at 016e44 and 016eb4) and the leas at 017404 and
+01740c (of the byte tables at 01743c and 017442); its calls out stay as
+they are (jsr's, and two bsr.w's to 017e20), and its branches out (to
+017e20, 017e8e and 017ec0) go through a jmp to them after the copy. Its
+players' characters are set as the editor's *Players* sets player 1's
+and 2's (see *Players and shots* in `bloodbro-program.md`): the copy's
+pointers to the other character's animation lists moved to the
+character it plays, its colour operand (016066 and 0160e2 in the
+original) made that character's palette.
+The six-player patches inside it (the continue texts' jsr's at 016b48 and
+016c60) go into each copy too. The program's own calls of 016052 and
+0160ce from elsewhere (00195c, 0107ca, 010838, 012d58, 0107d0, 012d66)
+stay as they are: pair 0's.
+
+With three pairs in, the game doesn't keep up with every frame: the play
+loop's count (08004e) misses about 1 frame in 11 over a run of 3000 in
+bloodbroja's first scenes, as the program alone never does. So which
+frames are missed moves with any change in the code's length, and two
+builds of the patch can't be held frame by frame against each other.
 
 The editor's debug tools (see `docs/editor.md`) hook three calls of the
 play loop: the sprite viewer's at 0145b0 (the join's above), the animation

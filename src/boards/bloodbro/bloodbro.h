@@ -152,8 +152,9 @@ public:
         return bloodbro::edit_high_scores(rom(), entries, out, error);
     }
     std::optional<int> players() const override { return bloodbro::players(rom()); }
-    bool set_players(int count, u32 free_from, ScriptWrites &out, std::string &error) const override {
-        return bloodbro::set_players(rom(), count, free_from, out, error);
+    bool set_players(int count, std::span<const u8> dump, u32 free_from, ScriptWrites &out,
+                     std::string &error) const override {
+        return bloodbro::set_players(rom(), dump, count, free_from, out, error);
     }
     std::vector<DebugTool> debug_tools() const override { return bloodbro::debug_tools(rom()); }
     bool set_debug_tools(const std::vector<bool> &on, u32 free_from, ScriptWrites &out, std::string &error) const override {
@@ -162,9 +163,9 @@ public:
     BonusCans bonus_cans() const override { return bloodbro::bonus_cans(rom()); }
     std::vector<BonusReward> object_drops() const override { return bloodbro::object_drops(rom()); }
     PlayerLooks player_looks(std::span<const u8> dump) const override { return bloodbro::player_looks(rom(), dump); }
-    bool set_player_looks(std::span<const u8> dump, const std::vector<PlayerLook> &looks, ScriptWrites &out,
+    bool set_player_looks(std::span<const u8> dump, const std::vector<PlayerLook> &looks, u32 free_from, ScriptWrites &out,
                           std::string &error) const override {
-        return bloodbro::set_player_looks(rom(), dump, looks, out, error);
+        return bloodbro::set_player_looks(rom(), dump, looks, free_from, out, error);
     }
     bool set_bonus_cans(const std::vector<BonusCan> &cans, u32 free_from, ScriptWrites &out,
                         std::string &error) const override {

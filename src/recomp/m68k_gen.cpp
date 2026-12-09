@@ -55,24 +55,6 @@ const char *mask_of(int size) { return size == 1 ? "0xffu" : size == 2 ? "0xffff
 const char *rd_of(int size) { return size == 1 ? "rd8" : size == 2 ? "rd16" : "rd32"; }
 const char *wr_of(int size) { return size == 1 ? "wr8" : size == 2 ? "wr16" : "wr32"; }
 
-// Extension words of an effective address.
-int ea_words(unsigned mode, unsigned reg, int size) {
-    switch (mode) {
-    case 5:
-    case 6: return 1;
-    case 7:
-        switch (reg) {
-        case 0: return 1;
-        case 1: return 2;
-        case 2:
-        case 3: return 1;
-        case 4: return size == 4 ? 2 : 1;
-        default: return 0;
-        }
-    default: return 0;
-    }
-}
-
 // The cycles the interpreter's Exec::ea() adds.
 int ea_time(unsigned mode, unsigned reg, int size) {
     const bool l = size == 4;
@@ -111,64 +93,6 @@ constexpr int kMovemToMemTime[7] = {8, 12, 14, 12, 16, 0, 0};
 constexpr int kMovemToRegTime[7] = {12, 16, 18, 16, 20, 16, 18};
 
 constexpr bool reg_or_imm(unsigned mode, unsigned reg) { return mode <= 1 || (mode == 7 && reg == 4); }
-
-int ext_words(u16 op, Op k) {
-    const unsigned mode = (op >> 3) & 7, reg = op & 7;
-    switch (k) {
-    case Op::Imm: return (size_of(op) == 4 ? 2 : 1) + ea_words(mode, reg, size_of(op));
-    case Op::ImmCcr:
-    case Op::ImmSr:
-    case Op::Movep:
-    case Op::Link:
-    case Op::Stop:
-    case Op::Dbcc: return 1;
-    case Op::BitDynamic: return ea_words(mode, reg, 1);
-    case Op::BitStatic: return 1 + ea_words(mode, reg, 1);
-    case Op::Move: {
-        const int size = (op >> 12) == 1 ? 1 : (op >> 12) == 3 ? 2 : 4;
-        return ea_words(mode, reg, size) + ea_words((op >> 6) & 7, (op >> 9) & 7, size);
-    }
-    case Op::Negx:
-    case Op::Neg:
-    case Op::Not:
-    case Op::Clr:
-    case Op::Tst:
-    case Op::AddqSubq:
-    case Op::OrEaDn:
-    case Op::AndEaDn:
-    case Op::SubEaDn:
-    case Op::AddEaDn:
-    case Op::CmpEaDn:
-    case Op::OrDnEa:
-    case Op::AndDnEa:
-    case Op::SubDnEa:
-    case Op::AddDnEa:
-    case Op::EorDnEa: return ea_words(mode, reg, size_of(op));
-    case Op::MoveFromSr:
-    case Op::MoveToCcr:
-    case Op::MoveToSr:
-    case Op::Chk:
-    case Op::Mulu:
-    case Op::Muls:
-    case Op::Divu:
-    case Op::Divs:
-    case Op::ShiftMem: return ea_words(mode, reg, 2);
-    case Op::Nbcd:
-    case Op::Tas:
-    case Op::Scc: return ea_words(mode, reg, 1);
-    case Op::Pea:
-    case Op::Jsr:
-    case Op::Jmp:
-    case Op::Lea: return ea_words(mode, reg, 4);
-    case Op::MovemToMem:
-    case Op::MovemToReg: return 1 + ea_words(mode, reg, 4);
-    case Op::Bcc: return (op & 0xff) == 0 ? 1 : 0;
-    case Op::Adda:
-    case Op::Suba:
-    case Op::Cmpa: return ea_words(mode, reg, (op & 0x100) ? 4 : 2);
-    default: return 0;
-    }
-}
 
 const char *op_name(Op k) {
     static const char *const names[] = {
@@ -1247,7 +1171,7 @@ const char *kHeader =
 
 }  // namespace
 
-int m68k_length(u16 opcode) { return 2 + 2 * ext_words(opcode, m68k::classify(opcode)); }
+int m68k_length(u16 opcode) { return m68k::length(opcode); }
 
 bool generate_m68k(std::span<const u8> data, const M68kOptions &options, const std::filesystem::path &out,
                    M68kReport &report, std::string &error) {

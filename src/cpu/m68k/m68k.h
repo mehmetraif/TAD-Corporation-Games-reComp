@@ -168,6 +168,9 @@ enum class Op : u8 {
     Mulu, Muls, Divu, Divs, Exg, ShiftReg, ShiftMem,
 };
 Op classify(u16 opcode);
+// The bytes of the instruction that starts with `opcode` (on the 68000, the
+// extension words follow from the opcode alone).
+int length(u16 opcode);
 
 // Coverage, for the recompiler: while on, every instruction the interpreter
 // runs marks its address (in any Cpu).

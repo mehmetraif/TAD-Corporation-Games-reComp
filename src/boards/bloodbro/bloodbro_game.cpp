@@ -3377,7 +3377,7 @@ bool set_bonus_cans(std::span<const u8> p, const std::vector<BonusCan> &cans, u3
 
 // ---------------------------------------------------------------------------
 // The players' looks. Each player's object is set up by a routine of its
-// own (16052 and 160cc in bloodbroja): lea $80820,a0 (player 2: $80ee0);
+// own (16052 and 160ce in bloodbroja): lea $80820,a0 (player 2: $80ee0);
 // bset #n,0(a0); move.w #colour,6(a0) (1 and 2); bsr ...; move.w (first).l,
 // 8(a0), its first frame from its walk lists (1d62 and 1ec6). Each player's
 // code after them, a copy each, names its own animation lists (player 1's
@@ -3388,15 +3388,9 @@ bool set_bonus_cans(std::span<const u8> p, const std::vector<BonusCan> &cans, u3
 // list of one is the n-th of the other: a player plays the other's
 // character with its pointers moved to the other's lists.
 // ---------------------------------------------------------------------------
-namespace {
-
-struct PlayerPlaces {
-    bool found = false;
-    u32 colour[2] = {};               // each player's colour operand
-    u32 first[2] = {};                // each player's first frame, in its walk lists
-    std::vector<u32> sites[2];        // the longs that point at each player's lists
-    std::map<u32, u32> other[2];      // one of player n's lists -> the other's same list
-};
+std::span<const u8> as_dumped(std::span<const u8> program, std::span<const u8> dump) {
+    return dump.empty() || dump.size() > program.size() ? program : dump;
+}
 
 PlayerPlaces player_places(std::span<const u8> p) {
     PlayerPlaces pp;
@@ -3446,11 +3440,9 @@ PlayerPlaces player_places(std::span<const u8> p) {
     return pp;
 }
 
-}  // namespace
-
 PlayerLooks player_looks(std::span<const u8> p, std::span<const u8> dump) {
     PlayerLooks out;
-    if (dump.size() != p.size()) dump = p;
+    dump = as_dumped(p, dump);
     const PlayerPlaces pp = player_places(dump);
     if (!pp.found) return out;
     for (int n = 0; n < 2; ++n) {
@@ -3470,16 +3462,24 @@ PlayerLooks player_looks(std::span<const u8> p, std::span<const u8> dump) {
         out.game.push_back(game);
         out.frames.push_back(word_at(dump, pp.first[n]));
     }
+    const int count = players(p);
+    if (count > 2) {
+        const std::vector<PlayerLook> more = six_looks(p);
+        out.players.insert(out.players.end(), more.begin(), more.end());
+        for (int n = 3; n <= count; ++n) out.game.push_back(six_look(n));
+        out.tints = kTints;
+    }
     out.found = true;
     return out;
 }
 
 bool set_player_looks(std::span<const u8> p, std::span<const u8> dump, const std::vector<PlayerLook> &looks,
-                      ScriptWrites &out, std::string &error) {
+                      u32 free_from, ScriptWrites &out, std::string &error) {
     out = {};
-    if (dump.size() != p.size()) dump = p;
+    dump = as_dumped(p, dump);
     const PlayerPlaces pp = player_places(dump);
-    if (!pp.found || looks.size() != 2) {
+    const int count = players(p);
+    if (!pp.found || (looks.size() != 2 && looks.size() != static_cast<size_t>(count))) {
         error = "The players' looks weren't found.";
         return false;
     }
@@ -3498,6 +3498,14 @@ bool set_player_looks(std::span<const u8> p, std::span<const u8> dump, const std
         const u16 w = static_cast<u16>((word_at(p, c) & ~15u) | (static_cast<u32>(l.colour) & 15));
         rom[c] = static_cast<u8>(w >> 8);
         rom[c + 1] = static_cast<u8>(w);
+    }
+    if (looks.size() > 2) {
+        const std::vector<PlayerLook> more(looks.begin() + 2, looks.end());
+        if (more != six_looks(rom)) {
+            ScriptWrites six;
+            if (!set_players(rom, dump, count, more, free_from, six, error)) return false;
+            for (const ScriptWrites::Write &w : six.writes) std::copy(w.bytes.begin(), w.bytes.end(), rom.begin() + w.address);
+        }
     }
     changes(p, rom, out);
     return true;

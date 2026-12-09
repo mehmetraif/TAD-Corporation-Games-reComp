@@ -1311,7 +1311,7 @@ int main() {
               "the players' looks: their own characters, colours 1 and 2");
         ScriptWrites out;
         std::string error;
-        check(bloodbro::set_player_looks(rom, dump, {{1, 3}, {1, 2}}, out, error), "player 1 as player 2's character");
+        check(bloodbro::set_player_looks(rom, dump, {{1, 3}, {1, 2}}, 0, out, error), "player 1 as player 2's character");
         for (const ScriptWrites::Write &w : out.writes) std::copy(w.bytes.begin(), w.bytes.end(), rom.begin() + w.address);
         check(long_at(rom, 0x30018) == 0x1ec6 && long_at(rom, 0x30102) == 0x1e58 && long_at(rom, 0x3010a) == 0x1ea8 &&
                   long_at(rom, 0x2f002) == 0x1ec6 && rom[0x3000f] == 3 && long_at(rom, 0x30202) == 0x1e58 &&
@@ -1321,7 +1321,7 @@ int main() {
         check(m.found && m.players[0].character == 1 && m.players[0].colour == 3 && m.players[1].character == 1 &&
                   m.game[0].character == 0 && m.game[0].colour == 1,
               "read again: player 1 plays player 2's character; the game's looks kept");
-        check(bloodbro::set_player_looks(rom, dump, m.game, out, error), "the game's looks again");
+        check(bloodbro::set_player_looks(rom, dump, m.game, 0, out, error), "the game's looks again");
         for (const ScriptWrites::Write &w : out.writes) std::copy(w.bytes.begin(), w.bytes.end(), rom.begin() + w.address);
         check(rom == dump, "the program as dumped again");
         put16(rom, 0x30102, {0x0000, 0x1e58});
@@ -1940,6 +1940,18 @@ int main() {
                   bloodbro::sprite_bank(0xc100, 0x4000) == 0 && bloodbro::sprite_tile(0xc100, 0x4000) == 0x100 &&
                   bloodbro::sprite_bank(0x6100, 0x2000) == 0 && bloodbro::sprite_tile(0x6100, 0x2000) == 0x100,
               "native mode's palette banks: top bits 01 and 10, not 11, and none on the PCB");
+    }
+
+    std::printf("bloodbro: players 3 to 6's looks as the game has them\n");
+    {
+        // 3 a green cowboy, 4 a yellow Indian, 5 a magenta cowboy, 6 a cyan
+        // Indian; a program with no six-player block has no players 3-6.
+        const std::vector<u8> none(0x1000, 0);
+        check(bloodbro::kTints.size() == 6 && bloodbro::kTints[2] == "Green" && bloodbro::kTints[5] == "Cyan" &&
+                  bloodbro::six_look(3) == PlayerLook{0, 2} && bloodbro::six_look(4) == PlayerLook{1, 3} &&
+                  bloodbro::six_look(5) == PlayerLook{0, 4} && bloodbro::six_look(6) == PlayerLook{1, 5} &&
+                  bloodbro::six_looks(none).empty(),
+              "players 3-6: green cowboy, yellow Indian, magenta cowboy, cyan Indian");
     }
 
     std::printf("bloodbro: free space in native mode\n");

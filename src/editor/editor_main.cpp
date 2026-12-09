@@ -637,7 +637,7 @@ private:
     u64 players_revision_ = ~0ull;
     PlayerLooks players_;
     std::vector<PlayerLook> players_want_;  // as a colour slider has them while it's dragged
-    Texture player_tex_[2];
+    Texture player_tex_[6];
     bool show_debug_ = false;
     u64 debug_revision_ = ~0ull;
     std::vector<DebugTool> debug_tools_;
@@ -2136,7 +2136,7 @@ void App::menu_bar() {
                         count != *players) {
                         ScriptWrites out;
                         std::string error;
-                        if (!doc_.inspect().set_players(count, free_from(), out, error)) {
+                        if (!doc_.inspect().set_players(count, doc_.dumped_region("maincpu"), free_from(), out, error)) {
                             message(error);
                         } else {
                             doc_.begin_edit();
@@ -8203,7 +8203,7 @@ void App::players_window() {
         players_ = in.player_looks(dump);
         players_want_ = players_.players;
     }
-    if (!players_.found || players_.players.size() != 2) {
+    if (!players_.found || players_.players.size() < 2) {
         ImGui::TextWrapped("The players' looks are known for Blood Bros. for now.");
         ImGui::End();
         return;
@@ -8212,25 +8212,42 @@ void App::players_window() {
                        "cheering, walking off) in a colour. The game has each its own character, player 1 in colour 1 "
                        "and player 2 in colour 2. The edit fits the PCB's EPROMs: the players' code points at the "
                        "other's animations, and the colour is an operand.");
+    if (players_.players.size() > 2)
+        ImGui::TextWrapped("With %d players, players 3 on are native mode's: each pair runs a copy of the players' code "
+                           "with its own characters, and each of them takes its character's colours in one of six tints "
+                           "(its number on the HUD too).",
+                           static_cast<int>(players_.players.size()));
     std::vector<PlayerLook> &want = players_want_;
+    if (want.size() != players_.players.size()) want = players_.players;
     std::string done;
+    static const char *const names[] = {"Player 1's", "Player 2's"};
+    // Each tint as it shows (kTints: blue, red, green, yellow, magenta, cyan).
+    static const ImVec4 tint_rgb[] = {{0.35f, 0.5f, 1.0f, 1}, {1.0f, 0.3f, 0.3f, 1}, {0.3f, 0.9f, 0.3f, 1},
+                                      {1.0f, 0.9f, 0.2f, 1},  {1.0f, 0.35f, 1.0f, 1}, {0.3f, 0.95f, 1.0f, 1}};
     if (ImGui::BeginTable("players", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_SizingFixedFit)) {
         ImGui::TableSetupColumn("Player");
         ImGui::TableSetupColumn("Looks");
         ImGui::TableSetupColumn("Character and colour", ImGuiTableColumnFlags_WidthStretch);
         ImGui::TableHeadersRow();
-        for (int n = 0; n < 2; ++n) {
+        for (int n = 0; n < static_cast<int>(std::min<size_t>(want.size(), std::size(player_tex_))); ++n) {
             PlayerLook &l = want[static_cast<size_t>(n)];
+            const bool tinted = n >= 2;
             ImGui::PushID(n);
             ImGui::TableNextRow();
             ImGui::TableNextColumn();
             ImGui::Text("Player %d", n + 1);
+            if (tinted) ImGui::TextDisabled(n % 2 ? "player 2's side" : "player 1's side");
             ImGui::TableNextColumn();
-            const int who = l.character < 0 ? n : l.character;
-            sprites_preview(in.frame_sprites(players_.frames[static_cast<size_t>(who)], static_cast<u32>(l.colour)), 2.0f,
-                            &player_tex_[n]);
+            const int who = l.character < 0 ? n % 2 : l.character;
+            // Players 3 on: the character in its own colour, and the tint it takes.
+            const u32 colour = tinted ? static_cast<u32>(players_.game[static_cast<size_t>(who)].colour) : static_cast<u32>(l.colour);
+            sprites_preview(in.frame_sprites(players_.frames[static_cast<size_t>(who)], colour), 2.0f, &player_tex_[static_cast<size_t>(n)]);
+            if (tinted && l.colour >= 0 && l.colour < static_cast<int>(std::size(tint_rgb))) {
+                ImGui::SameLine();
+                ImGui::ColorButton("##tint", tint_rgb[l.colour], ImGuiColorEditFlags_NoTooltip | ImGuiColorEditFlags_NoPicker,
+                                   ImVec2(14 * scale_, 14 * scale_));
+            }
             ImGui::TableNextColumn();
-            static const char *const names[] = {"Player 1's", "Player 2's"};
             ImGui::SetNextItemWidth(140 * scale_);
             if (ImGui::BeginCombo("Character", l.character < 0 ? "edited otherwise" : names[l.character])) {
                 for (int c = 0; c < 2; ++c)
@@ -8240,32 +8257,49 @@ void App::players_window() {
                     }
                 ImGui::EndCombo();
             }
-            ImGui::SetItemTooltip("Whose animations this player plays. Both can play the same.");
+            ImGui::SetItemTooltip("Whose animations this player plays. Any can play the same.");
             ImGui::SetNextItemWidth(140 * scale_);
-            // The picture follows the slider; the ROM takes it once it's let go.
-            ImGui::SliderInt("Colour", &l.colour, 0, 15);
-            if (ImGui::IsItemDeactivatedAfterEdit()) done = "Player " + std::to_string(n + 1) + "'s colour changed.";
-            ImGui::SetItemTooltip("The sprite colour (palette) its sprites take: the game's is %d.",
-                                  players_.game[static_cast<size_t>(n)].colour);
+            if (tinted) {
+                const std::vector<std::string> &tints = players_.tints;
+                const bool known = l.colour >= 0 && l.colour < static_cast<int>(tints.size());
+                if (ImGui::BeginCombo("Colour", known ? tints[static_cast<size_t>(l.colour)].c_str() : "?")) {
+                    for (int t = 0; t < static_cast<int>(tints.size()); ++t)
+                        if (ImGui::Selectable(tints[static_cast<size_t>(t)].c_str(), t == l.colour) && t != l.colour) {
+                            l.colour = t;
+                            done = "Player " + std::to_string(n + 1) + " in " + tints[static_cast<size_t>(t)] + ".";
+                        }
+                    ImGui::EndCombo();
+                }
+                ImGui::SetItemTooltip("Its character's colours in this tint: each of their red, green and blue the "
+                                      "brightest of them or the dimmest. Four or six players begin with it %s.",
+                                      players_.tints[static_cast<size_t>(players_.game[static_cast<size_t>(n)].colour)].c_str());
+            } else {
+                // The picture follows the slider; the ROM takes it once it's let go.
+                ImGui::SliderInt("Colour", &l.colour, 0, 15);
+                if (ImGui::IsItemDeactivatedAfterEdit()) done = "Player " + std::to_string(n + 1) + "'s colour changed.";
+                ImGui::SetItemTooltip("The sprite colour (palette) its sprites take: the game's is %d.",
+                                      players_.game[static_cast<size_t>(n)].colour);
+            }
             ImGui::PopID();
         }
         ImGui::EndTable();
     }
     bool own = true;
-    for (size_t n = 0; n < 2; ++n)
-        own &= players_.players[n].character == players_.game[n].character && players_.players[n].colour == players_.game[n].colour;
+    for (size_t n = 0; n < players_.players.size() && n < players_.game.size(); ++n)
+        own &= players_.players[n] == players_.game[n];
     ImGui::BeginDisabled(own);
     if (ImGui::Button("As the game has it")) {
         want = players_.game;
-        done = "The players look as the game has them.";
+        done = players_.players.size() > 2 ? "The players look as the game and four or six players have them."
+                                            : "The players look as the game has them.";
     }
     ImGui::EndDisabled();
     if (!done.empty()) {
         for (PlayerLook &l : want)
-            if (l.character < 0) l.character = static_cast<int>(&l - want.data());
+            if (l.character < 0) l.character = static_cast<int>(&l - want.data()) % 2;
         ScriptWrites out;
         std::string error;
-        if (!in.set_player_looks(dump, want, out, error)) {
+        if (!in.set_player_looks(dump, want, free_from(), out, error)) {
             message(error);
             want = players_.players;
         } else {
