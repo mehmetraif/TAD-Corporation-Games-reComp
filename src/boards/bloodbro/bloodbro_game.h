@@ -114,10 +114,13 @@ GameFlow game_flow(std::span<const u8> program, const std::vector<SceneInfo> &sc
 HighScores high_scores(std::span<const u8> program);
 bool edit_high_scores(std::span<const u8> program, const std::vector<HighScore> &entries, ScriptWrites &out,
                       std::string &error);
-// Inspect::debug_tools() and set_debug_tools() on `program`.
+// Inspect::debug_tools() and set_debug_tools() on `program`. With four or
+// six players the tools hook the play loop's calls over theirs.
 std::vector<DebugTool> debug_tools(std::span<const u8> program);
 bool set_debug_tools(std::span<const u8> program, const std::vector<bool> &on, u32 free_from, ScriptWrites &out,
                      std::string &error);
+// `program` without the debug tools' patch, and which tools it has on.
+std::vector<u8> without_debug_tools(std::span<const u8> program, std::vector<bool> &on);
 // Inspect::catalog_extras() on `program`.
 std::vector<CatalogExtra> catalog_extras(std::span<const u8> program, const std::vector<SceneInfo> &scenes);
 // Inspect::bonus_cans() and set_bonus_cans() on `program`.
@@ -217,8 +220,13 @@ bool edit_animation(std::span<const u8> program, int index, const std::vector<u3
 
 // Native mode's four or six players (bloodbro_six.cpp): how many `program`
 // has (2, 4 or 6), and the writes that make it `count` (2 takes them out).
+// The debug tools on are taken off and put back over the players' patches.
 int players(std::span<const u8> program);
 bool set_players(std::span<const u8> program, int count, u32 free_from, ScriptWrites &out, std::string &error);
+// `program` with the places four or six players change as the program has
+// them (and no block): what the finders that know the game's code by its
+// bytes look in. `program` itself with two players.
+std::vector<u8> without_players(std::span<const u8> program);
 // Their HUD, drawn by the block's own code: each player's block (its number
 // and score, 10 letters) and players 3 to 6's lives and dynamite (7), each
 // at `place`, the text RAM address its lea loads. None with two players.

@@ -140,6 +140,14 @@ each, 0 players being six, and the code's size, then
 each patch's address, length and the bytes it replaced) lets tadedit take
 them out again.
 
+The editor's debug tools (see `docs/editor.md`) hook three calls of the
+play loop: the sprite viewer's at 0145b0 (the join's above), the animation
+sandbox's at 0145cc and the rank line's at 0145f6 (the HUD's). With four or
+six players a tool's stub calls what the call calls then, this code, and
+tadedit finds the play loop (by its end at 014606) and the game's flow in
+the program as it is without these patches. The tools ticked before or
+after the players give the same program.
+
 ## Sets
 
 | Set | Notes |

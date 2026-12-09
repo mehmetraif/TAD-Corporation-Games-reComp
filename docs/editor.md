@@ -1041,7 +1041,9 @@ CONT and its count, one who isn't in START (or COIN) and the credits, by
 turns. Players 3 to 6 have their lives after this one and their dynamite
 on the next line, each after its number (a ball and a stick, as on the
 corners' icons, which players 1 and 2 keep). With only players 1 and 2
-in, the game plays as it did. It's an edit, and undoes like one; the board
+in, the game plays as it did. The Flow window and the Debug window's tools
+stay: a tool ticked goes over the players' code, in either order, to the
+same program. It's an edit, and undoes like one; the board
 side and where the code goes are in `docs/hardware/bloodbro.md`.
 
 ## Saving

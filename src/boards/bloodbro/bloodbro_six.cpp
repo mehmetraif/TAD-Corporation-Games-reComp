@@ -948,7 +948,11 @@ bool set_players(std::span<const u8> p, int count, u32 free_from, ScriptWrites &
         error = "Players: 2, 4 or 6.";
         return false;
     }
-    std::vector<u8> rom = without_six(p);
+    // The debug tools hook some of the calls these hook: off while the
+    // players' patches are made, then on again over them.
+    std::vector<bool> tools;
+    const std::vector<u8> plain = without_debug_tools(p, tools);
+    std::vector<u8> rom = without_six(plain);
     if (count > 2) {
         if (p.size() <= kNativeProgram) {
             error = "Four or six players need native mode (File > Native mode).";
@@ -989,8 +993,19 @@ bool set_players(std::span<const u8> p, int count, u32 free_from, ScriptWrites &
         }
         std::copy(hooks.begin(), hooks.end(), rom.begin() + origin);
     }
+    if (std::find(tools.begin(), tools.end(), true) != tools.end()) {
+        ScriptWrites again;
+        if (!set_debug_tools(rom, tools, free_from, again, error)) {
+            error = "The debug tools on don't go with " + std::to_string(count) + " players: " + error;
+            return false;
+        }
+        for (const ScriptWrites::Write &w : again.writes)
+            std::copy(w.bytes.begin(), w.bytes.end(), rom.begin() + w.address);
+    }
     changes(p, rom, out);
     return true;
 }
+
+std::vector<u8> without_players(std::span<const u8> program) { return without_six(program); }
 
 }  // namespace tad::bloodbro

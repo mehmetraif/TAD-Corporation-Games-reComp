@@ -2338,8 +2338,11 @@ u32 pc_target(std::span<const u8> p, u32 at) { return at + 2 + static_cast<u32>(
 
 }  // namespace
 
-GameFlow game_flow(std::span<const u8> p, const std::vector<SceneInfo> &scenes) {
+GameFlow game_flow(std::span<const u8> program, const std::vector<SceneInfo> &scenes) {
     GameFlow g;
+    // The play loop as the program has it, under four or six players' hooks.
+    const std::vector<u8> own = without_players(program);
+    const std::span<const u8> p = own;
     const std::optional<SceneTables> t = scene_tables(p);
     const auto play = find(p, kPlayEnd);
     if (!t || !play || scenes.empty()) return g;
@@ -2830,10 +2833,17 @@ std::vector<u8> without_debug(std::span<const u8> p, std::array<bool, kDebugTool
 
 }  // namespace
 
+std::vector<u8> without_debug_tools(std::span<const u8> p, std::vector<bool> &on) {
+    std::array<bool, kDebugTools> tools{};
+    std::vector<u8> rom = without_debug(p, &tools);
+    on.assign(tools.begin(), tools.end());
+    return rom;
+}
+
 std::vector<DebugTool> debug_tools(std::span<const u8> p) {
     std::array<bool, kDebugTools> on{};
     const std::vector<u8> rom = without_debug(p, &on);
-    const DebugPlaces d = debug_places(rom);
+    const DebugPlaces d = debug_places(without_players(rom));
     if (!d.has(kRankLine) && !d.has(kViewer) && !d.has(kSandbox) && !d.has(kPause) && !d.has(kOld14)) return {};
     std::vector<DebugTool> t(kDebugTools);
     t[kRankLine].name = "Rank line";
@@ -2900,8 +2910,10 @@ std::vector<DebugTool> debug_tools(std::span<const u8> p) {
 bool set_debug_tools(std::span<const u8> p, const std::vector<bool> &want, u32 free_from, ScriptWrites &out,
                      std::string &error) {
     out = {};
+    // The places as the program has them; a hook calls what the call calls
+    // now, which with four or six players is their code for it.
     std::vector<u8> rom = without_debug(p);
-    const DebugPlaces d = debug_places(rom);
+    const DebugPlaces d = debug_places(without_players(rom));
     std::vector<u8> code;
     const auto w16 = [&](u32 v) {
         code.push_back(static_cast<u8>(v >> 8));
