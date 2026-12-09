@@ -320,6 +320,9 @@ private:
     void scenes_window();
     void scene_list(const std::vector<SceneInfo> &scenes, const GameState &g, int shown);
     void go_to_scene(int scene);
+    // A row picked in a list (Flow, Scenes, the Enemies tab) takes Game to its
+    // frame, unless Game's lock is on: false then (and when f < 0).
+    bool list_go(int f);
     int scene_shown_at(const Section &x) const;
     void new_game_at(int scene);
     void play_ending(int which);
@@ -369,6 +372,11 @@ private:
     void flow_row(const FlowStep &st, FlowPick key, size_t index);
     void flow_details(const FlowStep &st, FlowPick key);
     int flow_frames(const FlowStep &st);  // with its fades; -1: as it's played
+    // The frame on the timeline where a step of Flow shows (-1: not played
+    // there): an attract screen's, or a step of a game's.
+    int attract_frame(size_t step);
+    int flow_frame(FlowPick key);
+    int walk_steps(const std::vector<FlowStep> &steps, size_t k, const Section &x, int shown, int clear);
     const std::vector<SoundInfo> &sound_list();
     // The Texts window: the strings the program prints (Inspect::texts()),
     // typed over in place.
@@ -644,6 +652,7 @@ private:
     std::vector<DemoInfo> demos_;
     Attract attract_;
     int demo_pick_ = -1, screen_pick_ = -1;
+    bool game_lock_ = false;  // Game's lock: picks in the lists leave the frame on Game as it is
     GameFlow flow_;
     FlowPick flow_pick_;
     bool show_high_scores_ = false;
@@ -1589,6 +1598,15 @@ void App::go_to(int f) {
     catch_up();
 }
 
+bool App::list_go(int f) {
+    if (game_lock_ || f < 0) return false;
+    scene_goal_ = -1;
+    paused_ = true;
+    go_to(f + 1);
+    tl_show_now_ = true;
+    return true;
+}
+
 // A run short enough (as from a snapshot) is done at once; a longer one a
 // slice of kCatchUpSlice each editor frame.
 void App::rom_changed(int f) {
@@ -2335,6 +2353,16 @@ void App::game_window() {
     }
     ImGui::SameLine();
     if (ImGui::Button("Reset")) go_to(0);
+    ImGui::SameLine();
+    // Locked, a row picked in a list (Flow, Scenes, the Enemies tab) leaves
+    // the frame on Game as it is.
+    if (game_lock_) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.75f, 0.45f, 0.1f, 1.0f));
+    if (ImGui::Button(game_lock_ ? "Locked" : "Lock")) game_lock_ = !game_lock_;
+    if (game_lock_) ImGui::PopStyleColor();
+    ImGui::SetItemTooltip(game_lock_ ? "Locked: a row picked in Flow, Scenes or the Enemies tab leaves Game on this frame.\n"
+                                       "Click: unlock (a pick takes Game to its frame again)."
+                                     : "A row picked in Flow, Scenes or the Enemies tab takes Game to its frame.\n"
+                                       "Click: lock Game on the frame it shows (the timeline still moves it).");
     ImGui::SameLine();
     ImGui::Checkbox("Sprite boxes", &sprite_boxes_);
     ImGui::SameLine();
@@ -4760,7 +4788,7 @@ void App::scene_list(const std::vector<SceneInfo> &scenes, const GameState &g, i
         std::snprintf(name, sizeof name, "%s%s", sc.name.c_str(), g.scene == static_cast<int>(i) ? " *" : "");
         if (ImGui::Selectable(name, shown == static_cast<int>(i), ImGuiSelectableFlags_SpanAllColumns | ImGuiSelectableFlags_AllowOverlap)) {
             scene_pick_ = static_cast<int>(i);
-            go_to_scene(static_cast<int>(i));
+            if (!game_lock_) go_to_scene(static_cast<int>(i));
         }
         if (scroll_to_scene_ == static_cast<int>(i)) {
             ImGui::SetScrollHereY(0.5f);
@@ -5360,6 +5388,8 @@ void App::enemies_tab(const std::vector<SceneInfo> &scenes, const GameState &g, 
                 pick_spawn(on ? st.at : 0, true);
                 // Its sprites, in the sprite editor: what it is.
                 if (on && st.kind == K::Spawn) open_spawn_sprites(scene, st);
+                // Game: the frame it ran at (unless Game is locked).
+                if (const auto r = ran_at.find(st.at); on && r != ran_at.end()) list_go(r->second);
             }
         }
         // Dropped on a step, the steps dragged by their handles, or a new one
@@ -8160,11 +8190,12 @@ void App::screens_tab() {
             else ImGui::TextDisabled("%s", none);
         };
         // A part of the flow: a row that opens on its steps.
-        const auto part = [&](const char *name, const char *summary, bool open) {
+        const auto part = [&](const char *name, const char *summary, bool open, bool *clicked = nullptr) {
             ImGui::TableNextRow();
             ImGui::TableNextColumn();
             ImGui::TableNextColumn();
             const bool shown = ImGui::TreeNodeEx(name, ImGuiTreeNodeFlags_SpanAllColumns | (open ? ImGuiTreeNodeFlags_DefaultOpen : 0));
+            if (clicked) *clicked = ImGui::IsItemClicked(ImGuiMouseButton_Left);
             ImGui::TableSetColumnIndex(4);
             if (summary && *summary) ImGui::TextDisabled("%s", summary);
             return shown;
@@ -8179,6 +8210,7 @@ void App::screens_tab() {
                 if (ImGui::Selectable(st.name.c_str(), screen_pick_ == static_cast<int>(k))) {
                     screen_pick_ = static_cast<int>(k);
                     flow_pick_ = {};
+                    if (!game_lock_ && !list_go(attract_frame(k))) message(st.name + ": the timeline doesn't get there.");
                 }
                 const bool notice = st.name == "Notice";
                 if (notice && attract_.select <= 0 && attract_.fbi <= 0)
@@ -8250,7 +8282,15 @@ void App::screens_tab() {
                 for (size_t k = 0; k < flow_.start.size(); ++k) flow_row(flow_.start[k], {0, -1, static_cast<int>(k)}, k);
                 for (size_t i = 0; i < flow_.scenes.size() && i < scenes.size(); ++i) {
                     ImGui::PushID(static_cast<int>(i));
-                    const bool open = part(scenes[i].name.c_str(), summary(flow_.scenes[i]).c_str(), flow_pick_.scene == static_cast<int>(i));
+                    bool clicked = false;
+                    const bool open = part(scenes[i].name.c_str(), summary(flow_.scenes[i]).c_str(), flow_pick_.scene == static_cast<int>(i), &clicked);
+                    // Game: where its play begins, if the timeline played it.
+                    if (clicked)
+                        for (size_t k = 0; k < flow_.scenes[i].size(); ++k)
+                            if (flow_frames(flow_.scenes[i][k]) < 0) {
+                                list_go(flow_frame({1, static_cast<int>(i), static_cast<int>(k)}));
+                                break;
+                            }
                     if (open) {
                         for (size_t k = 0; k < flow_.scenes[i].size(); ++k)
                             flow_row(flow_.scenes[i][k], {1, static_cast<int>(i), static_cast<int>(k)}, k);
@@ -8428,6 +8468,186 @@ int App::flow_frames(const FlowStep &st) {
     return f;
 }
 
+// A screen of the attract mode: where its section of the timeline begins
+// (the high scores, the TAD logo, the title, a demo's scene), its fade in
+// done and half a second on. One that shows nothing of its own (the
+// notice, its parts hidden as the game has them): where the next begins.
+int App::attract_frame(size_t step) {
+    const std::vector<AttractStep> &steps = attract_.steps;
+    const std::vector<Section> sections = timeline_.sections();
+    for (size_t k = step; k < steps.size(); ++k) {
+        std::string want = steps[k].name;
+        for (char &c : want) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        const bool demo = want == "demo";
+        for (const Section &x : sections) {
+            std::string name = x.name;
+            for (char &c : name) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            if (demo ? !(name.starts_with("demo") && x.scene >= 0) : name != want) continue;
+            if (k != step) return x.start;
+            int f = x.start;
+            if (const Fade *fd = steps[k].fade_in ? fades().of(steps[k].fade_in) : nullptr) f += fade_frames(*fd);
+            return std::min(f + 30, x.end - 1);
+        }
+    }
+    return -1;
+}
+
+// Step k of `steps`, a part of the timeline's section x. A step with a
+// fade: the fades as the timeline ran them (its frames fading), the steps
+// before the first played one (-1 frames: as it's played) taking them from
+// where x begins, the steps after the last one from its end; what shows: its
+// fade in done and half a second on (a step that is its fade alone: the
+// middle of it), or the middle of its fade out. Else by the frames each
+// takes: the steps before the first played one from where x begins, the
+// first played one from `shown` (where the play begins), the steps after it
+// from `clear` (where it ended), the last ones back from the end of x.
+int App::walk_steps(const std::vector<FlowStep> &steps, size_t k, const Section &x, int shown, int clear) {
+    if (k >= steps.size()) return -1;
+    const auto fade = [&](u32 call) {
+        const Fade *fd = call ? fades().of(call) : nullptr;
+        return fd ? fade_frames(*fd) : 0;
+    };
+    std::vector<std::pair<int, int>> runs;  // [from, to) fading
+    for (int f = x.start; f < x.end; ++f) {
+        const FrameState *fs = timeline_.state_at(f);
+        if (!fs || !fs->fading) continue;
+        if (!runs.empty() && runs.back().second == f) runs.back().second = f + 1;
+        else runs.push_back({f, f + 1});
+    }
+    const int n = static_cast<int>(steps.size());
+    int first_played = n, last_played = -1;
+    for (int j = 0; j < n; ++j)
+        if (flow_frames(steps[static_cast<size_t>(j)]) < 0) {
+            first_played = std::min(first_played, j);
+            last_played = j;
+        }
+    const int kk = static_cast<int>(k);
+    int run_in = -1, run_out = -1;
+    if (kk < first_played) {
+        int r = 0;
+        for (int j = 0; j <= kk; ++j) {
+            const FlowStep &s = steps[static_cast<size_t>(j)];
+            if (s.fade_in) {
+                if (j == kk) run_in = r;
+                ++r;
+            }
+            if (s.fade_out) {
+                if (j == kk) run_out = r;
+                ++r;
+            }
+        }
+    } else if (kk > last_played && last_played >= 0) {
+        // Not the fades from before the play ended.
+        const int from = std::max(shown, clear);
+        std::erase_if(runs, [&](const std::pair<int, int> &r) { return r.first < from; });
+        int r = static_cast<int>(runs.size()) - 1;
+        for (int j = n - 1; j >= kk; --j) {
+            const FlowStep &s = steps[static_cast<size_t>(j)];
+            if (s.fade_out) {
+                if (j == kk) run_out = r;
+                --r;
+            }
+            if (s.fade_in) {
+                if (j == kk) run_in = r;
+                --r;
+            }
+        }
+    }
+    const auto run = [&](int i) { return i >= 0 && i < static_cast<int>(runs.size()) ? &runs[static_cast<size_t>(i)] : nullptr; };
+    const FlowStep &picked = steps[k];
+    if (const auto *in = run(run_in))
+        return std::clamp(picked.frames > 0 ? in->second + std::min(picked.frames / 2, 30) : (in->first + in->second) / 2,
+                          x.start, x.end - 1);
+    if (const auto *out = run(run_out)) return (out->first + out->second) / 2;
+    // The fixed frames of the steps from i on, till the next played one.
+    const auto fixed_from = [&](size_t i) {
+        int sum = 0;
+        for (; i < steps.size() && flow_frames(steps[i]) >= 0; ++i) sum += flow_frames(steps[i]);
+        return sum;
+    };
+    bool any_played = false;
+    for (const FlowStep &st : steps) any_played |= flow_frames(st) < 0;
+    int at = x.start, played = 0;
+    for (size_t j = 0; j <= k && j < steps.size(); ++j) {
+        const FlowStep &st = steps[j];
+        const int f = flow_frames(st);
+        int start = at, end;
+        if (f < 0) {
+            if (played == 0 && shown >= 0) start = shown;
+            // Where it ends: the scene cleared; else the fixed steps after
+            // it back from the end.
+            end = played == 0 && clear >= 0 ? clear : x.end - fixed_from(j + 1);
+            ++played;
+            if (j == k) return std::clamp(played == 1 && shown >= 0 ? start : start + 30, x.start, x.end - 1);
+        } else {
+            // After the last played step: back from the end.
+            if (any_played && played > 0) {
+                bool more = false;
+                for (size_t i = j; i < steps.size(); ++i) more |= flow_frames(steps[i]) < 0;
+                if (!more) start = std::max(at, x.end - fixed_from(j));
+            }
+            end = start + f;
+            if (j == k) {
+                const int in = fade(st.fade_in), out = fade(st.fade_out), own = std::max(f - in - out, 0);
+                return std::clamp(start + in + (own > 0 ? std::min(own / 2, 30) : out / 2), x.start, x.end - 1);
+            }
+        }
+        at = end;
+    }
+    return -1;
+}
+
+// A step of a game: its section on the timeline (the start's: where the game
+// begins; a scene's: the scene, not in a demo; the players out: the game
+// after a scene; the ending), then its steps (walk_steps()). -1: no such
+// section; -2: the section, but the timeline doesn't reach the step (the
+// scene not cleared).
+int App::flow_frame(FlowPick key) {
+    const std::vector<Section> sections = timeline_.sections();
+    const Section *x = nullptr;
+    int shown = -1, clear = -1;
+    const std::vector<FlowStep> *steps = nullptr;
+    bool scene_seen = false;
+    for (const Section &s : sections) {
+        const bool demo = s.name.starts_with("demo");
+        if (key.part == 0 && s.name == "game") x = &s;
+        if (key.part == 1 && s.scene == key.scene && !demo) x = &s;
+        if (key.part == 2 && s.name == "game" && scene_seen) x = &s;
+        if (key.part == 3 && s.name == "ending") x = &s;
+        if (s.scene >= 0 && !demo) scene_seen = true;
+        if (x) break;
+    }
+    switch (key.part) {
+    case 0: steps = &flow_.start; break;
+    case 1:
+        if (key.scene >= 0 && key.scene < static_cast<int>(flow_.scenes.size())) steps = &flow_.scenes[static_cast<size_t>(key.scene)];
+        break;
+    case 2: steps = &flow_.over; break;
+    case 3: steps = &flow_.ending; break;
+    default: break;
+    }
+    if (!x || !steps || key.step < 0) return -1;
+    if (key.part == 1) {
+        shown = scene_shown_at(*x);
+        for (int f = x->start; f < x->end; ++f)
+            if (const FrameState *st = timeline_.state_at(f); st && st->enemies_left == 0 && st->enemies != 0xff) {
+                clear = f;
+                break;
+            }
+        // Its play, or what comes once it's cleared, not reached on the timeline.
+        int first_played = static_cast<int>(steps->size());
+        for (size_t j = 0; j < steps->size(); ++j)
+            if (flow_frames((*steps)[j]) < 0) {
+                first_played = static_cast<int>(j);
+                break;
+            }
+        if ((key.step >= first_played && shown < 0) || (key.step > first_played && clear < 0)) return -2;
+    } else if (key.part == 2) {
+        shown = x->start;
+    }
+    return walk_steps(*steps, static_cast<size_t>(key.step), *x, shown, clear);
+}
+
 void App::flow_row(const FlowStep &st, FlowPick key, size_t index) {
     ImGui::PushID(key.part * 1000 + key.step);
     ImGui::TableNextRow();
@@ -8436,6 +8656,14 @@ void App::flow_row(const FlowStep &st, FlowPick key, size_t index) {
     if (ImGui::Selectable(st.name.c_str(), flow_pick_ == key)) {
         flow_pick_ = key;
         screen_pick_ = -1;
+        // Game: where it shows on the timeline (a scene not played there: as
+        // the Scenes list's pick, a new game at it).
+        if (!game_lock_) {
+            const int f = flow_frame(key);
+            if (f >= 0) list_go(f);
+            else if (key.part == 1 && f == -1) go_to_scene(key.scene);
+            else message(st.name + ": the timeline doesn't get there" + (f == -2 ? " (the scene isn't cleared on it)." : "."));
+        }
     }
     if (!st.about.empty()) ImGui::SetItemTooltip("%s", st.about.c_str());
     for (const u32 call : {st.fade_in, st.fade_out}) {
