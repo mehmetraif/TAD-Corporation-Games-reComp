@@ -90,7 +90,8 @@ std::vector<TextString> texts(std::span<const u8> p) {
     const std::optional<u32> print = printer(p);
     if (!print) return {};
     std::map<u32, Found> found;
-    const auto add = [&](u32 address, const std::optional<Load> &l, int row, int column, const std::string &what) {
+    const auto add = [&](u32 address, const std::optional<Load> &l, int row, int column, u32 place,
+                         const std::string &what) {
         const std::optional<std::vector<u8>> s = string_at(p, address);
         if (!s) return false;
         Found &f = found[address];
@@ -100,7 +101,7 @@ std::vector<TextString> texts(std::span<const u8> p) {
             f.text.used_at.push_back(l->at);
             f.loads.push_back(*l);
         }
-        if (f.text.row < 0) f.text.row = row, f.text.column = column;
+        if (f.text.row < 0) f.text.row = row, f.text.column = column, f.text.place = place;
         if (!what.empty()) f.table = true, f.text.what = what;
         return true;
     };
@@ -122,13 +123,15 @@ std::vector<TextString> texts(std::span<const u8> p) {
             if (word(p, b) == 0x41f0) indexed = true;  // lea (d8,a0,Xn),a0
         }
         int row = -1, column = -1;
+        u32 place = 0;
         if (a1 && a1->target >= kTextRam && a1->target < kTextRamEnd) {
             row = static_cast<int>((a1->target - kTextRam) / kRowBytes);
             column = static_cast<int>((a1->target - kTextRam) % kRowBytes / 2);
+            if (a1->absolute && !(a1->target & 1)) place = a1->at;
         }
         for (const Load &l : a0) {
             if (!indexed) {
-                add(l.target, l, row, column, "");
+                add(l.target, l, row, column, place, "");
                 continue;
             }
             // A table the program indexes: strings of the same length one
@@ -141,7 +144,8 @@ std::vector<TextString> texts(std::span<const u8> p) {
                 const u32 at = l.target + static_cast<u32>(i) * stride;
                 const std::optional<std::vector<u8>> s = string_at(p, at);
                 if (!s || (i && s->size() != first->size())) break;
-                add(at, i ? std::nullopt : std::optional<Load>(l), row, column, "entry " + std::to_string(i) + " of a table");
+                add(at, i ? std::nullopt : std::optional<Load>(l), row, column, place,
+                    "entry " + std::to_string(i) + " of a table");
             }
         }
     }
@@ -213,6 +217,39 @@ bool edit_text(std::span<const u8> p, u32 address, const std::vector<u8> &bytes,
     std::copy(s.begin(), s.end(), rom.begin() + *at);
     for (u32 from : it->used_at)
         for (int i = 0; i < 4; ++i) rom[from + 2 + static_cast<u32>(i)] = static_cast<u8>(*at >> (24 - 8 * i));
+    changes(p, rom, out);
+    return true;
+}
+
+int text_length(const std::vector<u8> &bytes) {
+    return static_cast<int>(std::count_if(bytes.begin(), bytes.end(), [](u8 b) { return b > 0x0f; }));
+}
+
+bool move_text(std::span<const u8> p, u32 address, int row, int column, ScriptWrites &out, std::string &error) {
+    const std::vector<TextString> all = texts(p);
+    const auto it = std::find_if(all.begin(), all.end(), [&](const TextString &t) { return t.address == address; });
+    if (it == all.end()) {
+        error = "No text the program prints is there.";
+        return false;
+    }
+    if (!it->place) {
+        error = it->row < 0 ? "This text goes on where the text before it ended: move that one."
+                            : "The program puts this text where it goes in a way the editor can't change.";
+        return false;
+    }
+    // Every text this place puts there: the longest must fit.
+    int length = 0;
+    for (const TextString &t : all)
+        if (t.place == it->place) length = std::max(length, text_length(t.bytes));
+    const int columns = static_cast<int>(kRowBytes / 2), rows = static_cast<int>((kTextRamEnd - kTextRam) / kRowBytes);
+    if (row < 0 || column < 0 || column >= columns || row * columns + column + length > rows * columns) {
+        error = "It doesn't fit there: the text RAM has " + std::to_string(rows) + " rows of " + std::to_string(columns) +
+                " characters.";
+        return false;
+    }
+    const u32 target = kTextRam + static_cast<u32>(row) * kRowBytes + static_cast<u32>(column) * 2;
+    std::vector<u8> rom(p.begin(), p.end());
+    for (int i = 0; i < 4; ++i) rom[it->place + 2 + static_cast<u32>(i)] = static_cast<u8>(target >> (24 - 8 * i));
     changes(p, rom, out);
     return true;
 }

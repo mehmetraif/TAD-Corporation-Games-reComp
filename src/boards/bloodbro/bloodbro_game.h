@@ -198,6 +198,11 @@ void changes(std::span<const u8> p, const std::vector<u8> &rom, ScriptWrites &ou
 // are in gfx_banks()'s `text_bank`.
 std::vector<TextString> texts(std::span<const u8> program);
 std::vector<TextFont> fonts(int text_bank);
+// Inspect::move_text(): the long at the text's place changed so it prints
+// from `row`, `column` of the text RAM on. text_length(): the characters a
+// text prints (its bytes but the colours).
+bool move_text(std::span<const u8> program, u32 address, int row, int column, ScriptWrites &out, std::string &error);
+int text_length(const std::vector<u8> &bytes);
 bool edit_text(std::span<const u8> program, u32 address, const std::vector<u8> &bytes, u32 free_from, ScriptWrites &out,
                std::string &error);
 

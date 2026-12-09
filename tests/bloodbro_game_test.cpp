@@ -1702,6 +1702,23 @@ int main() {
         out = {};
         check(!bloodbro::edit_text(rom, 0x501, {0}, kFree, out, error), "no text there: refused");
         check(!bloodbro::edit_text(rom, 0x500, {0, 0xff}, kFree, out, error), "an end mark in it: refused");
+        // Moved on screen: the lea a1's long changes; a text without one can't.
+        t = bloodbro::texts(rom);
+        check(find(t, 0x500)->place == 0x100 && find(t, 0x520)->place == 0 && find(t, 0x545)->place == 0,
+              "the places: hello's lea a1");
+        std::vector<u8> placed = rom;
+        check(bloodbro::move_text(placed, 0x500, 20, 4, out, error) && !out.writes.empty(), "moved to row 20, column 4");
+        apply(placed);
+        check(std::vector<u8>(placed.begin() + 0x102, placed.begin() + 0x106) == std::vector<u8>{0x00, 0x08, 0xdd, 0x08},
+              "08dd08 in the lea");
+        check(find(bloodbro::texts(placed), 0x500)->row == 20 && find(bloodbro::texts(placed), 0x500)->column == 4,
+              "and read back there");
+        check(!bloodbro::move_text(rom, 0x520, 5, 5, out, error) && out.writes.empty(), "no place: refused");
+        check(!bloodbro::move_text(rom, 0x500, 31, 30, out, error) && !bloodbro::move_text(rom, 0x500, 0, 32, out, error) &&
+                  out.writes.empty(),
+              "past the text RAM, or a column too far: refused");
+        check(bloodbro::move_text(rom, 0x500, 31, 27, out, error), "the last row, to its end: written");
+        out = {};
         const std::vector<TextFont> fonts = bloodbro::fonts(0);
         check(fonts.size() == 5 && fonts[3].w == 4 && fonts[3].order.size() == 16 && fonts[3].count == 28 * 16,
               "the fonts: the big one 4 x 4 a letter, 28 of them");

@@ -678,6 +678,11 @@ struct TextString {
     // Where the text RAM has its first character, in characters (-1: where
     // the last text printed ended).
     int row = -1, column = -1;
+    // The instruction that loads where it goes (its long, at place + 2, is
+    // the text RAM's address): what move_text() changes. 0: none the editor
+    // can change (it goes where the last text ended, or is put there some
+    // other way).
+    u32 place = 0;
     int room = 0;                 // bytes it can have where it is
     bool movable = false;         // a longer one can go into free space (each pointer at it changes)
     std::string what;             // what it is (a table's entry...), or empty
@@ -1080,6 +1085,14 @@ public:
                            std::string &error) const {
         (void)address, (void)bytes, (void)free_from, (void)out;
         error = "This game's texts aren't known.";
+        return false;
+    }
+    // The text at `address` (one of texts(), with a place) printed from
+    // `row`, `column` of the text RAM on: the long at its place changed. Every
+    // text that place puts there moves with it.
+    virtual bool move_text(u32 address, int row, int column, ScriptWrites &out, std::string &error) const {
+        (void)address, (void)row, (void)column, (void)out;
+        error = "This game's texts can't be moved.";
         return false;
     }
     // The sprite frames, and the writes that give frame `number` these

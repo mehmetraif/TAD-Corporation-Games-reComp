@@ -600,7 +600,11 @@ Character n is 16 bytes at n × 0x10 in both chips (`bb_05` planes 0-1, `bb_06` 
 The strings 004e9c prints, found by its calls: each loads the string into a0
 just before (lea abs.l, or lea d16(pc) where noted), and mostly where it goes
 into a1. A string loaded by a long can move: the editor's Texts window puts a
-longer one into free space and changes the long.
+longer one into free space and changes the long. Where it goes moves the same
+way: the long of `lea abs.l,a1` (at the lea + 2) is its text RAM address,
+08d800 + row * 0x40 + column * 2, and the editor writes a new one there. Of the
+51 strings in bloodbroja, 33 have such a lea; the rest go on from where the
+string before ended (a1 left by the printer) or get a1 some other way.
 
 | Strings | Printed by | What |
 |---|---|---|

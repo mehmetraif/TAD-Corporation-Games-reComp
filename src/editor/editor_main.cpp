@@ -397,6 +397,11 @@ private:
     // `origin`, `sx` and `sy` a pixel): one is dragged to a cell of its own.
     // True: the mouse is the HUD's (over a part, or dragging one).
     bool hud_boxes(ImVec2 origin, float sx, float sy);
+    // The texts on screen now that the editor can move (a box each, on
+    // Game), and moving one: its place says where it goes. True: the mouse
+    // is theirs.
+    bool text_boxes(ImVec2 origin, float sx, float sy);
+    void move_text_to(u32 address, int row, int column);
     // The text as the program prints it, from (row, column), in the text
     // bank's first font: into text_px_ (text_w_ x text_h_).
     void draw_text(const std::vector<u8> &bytes, int column);
@@ -600,6 +605,15 @@ private:
     };
     std::optional<HudDrag> hud_drag_;
     bool hud_on_game_ = false;  // the HUD's boxes on Game
+    struct TextDrag {
+        u32 address = 0;
+        int grab = 0;   // the character grabbed, from the text's first
+        ImGuiID on = 0;
+    };
+    std::optional<TextDrag> text_drag_;
+    bool texts_on_game_ = false;  // the texts' boxes on Game
+    int text_move_[2] = {0, 0};   // the Texts window's row and column for the text picked
+    u32 text_move_of_ = 0;        // ... whose they are
     u64 texts_revision_ = ~0ull;
     std::vector<TextString> texts_;
     u32 text_pick_ = 0;                        // the address picked
@@ -2344,6 +2358,13 @@ void App::game_window() {
                               "by row and column).");
         ImGui::SameLine();
     }
+    if (!text_list().empty() && !hud_parts().parts.empty()) {
+        ImGui::Checkbox("Texts", &texts_on_game_);
+        ImGui::SetItemTooltip("The texts the program prints that are on screen now (the stage card, the title's lines,\n"
+                              "the high score table's header...): drag one to a place of its own. The program prints\n"
+                              "it there from then on (the Texts window has them by row and column).");
+        ImGui::SameLine();
+    }
     if (!g.section.empty()) {
         ImGui::TextDisabled("Now");
         ImGui::SameLine();
@@ -2437,6 +2458,8 @@ void App::game_window() {
     if (layout_ && in_scene)
         scene_layout(scenes, g.scene, origin, sx, sy, live && live->kind == LiveObject::Kind::Enemy, &took);
     if ((hud_on_game_ || (hud_drag_ && hud_drag_->on == ImGui::GetItemID())) && hud_boxes(origin, sx, sy)) took = true;
+    if (!took && (texts_on_game_ || (text_drag_ && text_drag_->on == ImGui::GetItemID())) && text_boxes(origin, sx, sy))
+        took = true;
     if (took) live.reset();
     if (ImGui::IsItemActivated()) live_press_ = live;
     if (live_press_ && !drag_ && ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Left, 4.0f * scale_)) {
@@ -9353,6 +9376,125 @@ bool App::hud_boxes(ImVec2 origin, float sx, float sy) {
     return false;
 }
 
+void App::move_text_to(u32 address, int row, int column) {
+    ScriptWrites out;
+    std::string error;
+    if (!doc_.inspect().move_text(address, row, column, out, error)) {
+        message(error);
+        return;
+    }
+    doc_.begin_edit();
+    for (const ScriptWrites::Write &w : out.writes) doc_.write_bytes("maincpu", w.address, w.bytes);
+    doc_.end_edit();
+    if (doc_.take_bytes_changed()) rom_changed(0);
+    char done[128];
+    std::snprintf(done, sizeof done, "The text at %05x moved to row %d, column %d.", address, row, column);
+    message(done);
+}
+
+bool App::text_boxes(ImVec2 origin, float sx, float sy) {
+    const Hud &hud = hud_parts();
+    const std::vector<TileLayer> layers = doc_.inspect().tile_layers();
+    int layer = -1;
+    for (size_t i = 0; i < layers.size(); ++i)
+        if (layers[i].name == "Text") layer = static_cast<int>(i);
+    if (hud.parts.empty() || layer < 0) {
+        text_drag_.reset();
+        return false;
+    }
+    const int columns = hud.columns, rows = layers[static_cast<size_t>(layer)].rows;
+    // The texts with a place, one for each place: the one the text RAM holds now.
+    struct Box {
+        const TextString *text;
+        int length;
+    };
+    std::vector<Box> boxes;
+    std::set<u32> places;
+    for (const TextString &t : text_list()) {
+        if (!t.place || t.row < 0 || places.count(t.place)) continue;
+        // On screen: 3 of 4 of its letters (not spaces) there at least, as
+        // something else may be drawn over a few (the title's logo).
+        int length = 0, letters = 0, there = 0;
+        for (u8 b : t.bytes) {
+            if (b <= 0x0f) continue;
+            const int at = t.row * columns + t.column + length++;
+            if (b == 0x20) continue;
+            ++letters;
+            if (at / columns < rows && doc_.inspect().cell(layer, at % columns, at / columns).code == b) ++there;
+        }
+        if (!letters || there * 4 < letters * 3) continue;
+        places.insert(t.place);
+        boxes.push_back({&t, length});
+    }
+    const ImGuiID on = ImGui::GetItemID();
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    const ImVec2 mouse = ImGui::GetIO().MousePos;
+    const float cw = static_cast<float>(hud.cell) * sx, ch = static_cast<float>(hud.cell) * sy;
+    const int mc = static_cast<int>(std::floor((mouse.x - origin.x) / cw));
+    const int mr = static_cast<int>(std::floor((mouse.y - origin.y) / ch)) + hud.first_row;
+    // A text from `row`, `column` on, `length` characters: a box on each row it's on.
+    const auto draw = [&](int row, int column, int length, ImU32 colour, float thick, bool fill) {
+        for (int at = row * columns + column, end = at + length; at < end;) {
+            const int r = at / columns, c = at % columns, n = std::min(end - at, columns - c);
+            const ImVec2 a(origin.x + static_cast<float>(c) * cw, origin.y + static_cast<float>(r - hud.first_row) * ch);
+            const ImVec2 b(a.x + static_cast<float>(n) * cw, a.y + ch);
+            if (fill) dl->AddRectFilled(a, b, IM_COL32(120, 180, 255, 70));
+            dl->AddRect(a, b, colour, 0, 0, thick);
+            at += n;
+        }
+    };
+    const auto inside = [&](const Box &b) {
+        const int at = mr * columns + mc, first = b.text->row * columns + b.text->column;
+        return mc >= 0 && mc < columns && at >= first && at < first + b.length ? at - first : -1;
+    };
+    const bool mine = text_drag_ && text_drag_->on == on;
+    int under = -1, grab = -1;
+    for (size_t i = 0; i < boxes.size(); ++i) {
+        const Box &b = boxes[i];
+        const bool dragged = mine && text_drag_->address == b.text->address;
+        draw(b.text->row, b.text->column, b.length,
+             dragged ? IM_COL32(150, 150, 150, 180) : text_pick_ == b.text->address ? IM_COL32(255, 220, 0, 255)
+                                                                                    : IM_COL32(120, 180, 255, 230),
+             1.0f * scale_, false);
+        if (ImGui::IsItemHovered() && under < 0)
+            if (const int g = inside(b); g >= 0) under = static_cast<int>(i), grab = g;
+    }
+    if (!text_drag_ && under >= 0 && ImGui::IsItemActivated()) {
+        text_drag_ = TextDrag{boxes[static_cast<size_t>(under)].text->address, grab, on};
+        text_pick_ = text_drag_->address;
+        return true;
+    }
+    if (mine) {
+        const auto it = std::find_if(boxes.begin(), boxes.end(), [&](const Box &b) { return b.text->address == text_drag_->address; });
+        if (it == boxes.end()) {
+            if (!ImGui::IsItemActive()) text_drag_.reset();
+            return true;
+        }
+        // Where the grabbed character goes; the text from there, kept on screen.
+        const int length = it->length, span = std::min(length, columns);
+        const int lines = (length + columns - 1) / columns;
+        int start = mr * columns + mc - text_drag_->grab;
+        int row = std::clamp(start / columns, hud.first_row, hud.last_row - lines + 1);
+        int column = std::clamp(start - (start / columns) * columns, 0, columns - span);
+        if (start < 0) column = 0;
+        draw(row, column, length, IM_COL32(120, 180, 255, 255), 2.0f * scale_, true);
+        ImGui::SetTooltip("%05x: row %d, column %d\nlet go: the program prints it there", it->text->address, row, column);
+        if (!ImGui::IsItemActive()) {
+            const TextString t = *it->text;
+            text_drag_.reset();
+            if (row != t.row || column != t.column) move_text_to(t.address, row, column);
+        }
+        return true;
+    }
+    if (under >= 0) {
+        const TextString &t = *boxes[static_cast<size_t>(under)].text;
+        ImGui::SetTooltip("%05x: row %d, column %d, %d characters\nprinted from the long at %05x\ndrag: move it", t.address,
+                          t.row, t.column, boxes[static_cast<size_t>(under)].length, t.place + 2);
+        return true;
+    }
+    return false;
+}
+
 void App::hud_window() {
     ImGui::SetNextWindowSize(ImVec2(560 * scale_, 640 * scale_), ImGuiCond_FirstUseEver);
     if (!ImGui::Begin("HUD", &show_hud_, ImGuiWindowFlags_NoFocusOnAppearing)) {
@@ -9593,6 +9735,25 @@ void App::texts_window() {
         ImGui::Dummy(ImVec2(static_cast<float>(text_w_) * z, static_cast<float>(text_h_) * z));
         add_pixels(ImGui::GetWindowDrawList(), text_tex_.id(), a,
                    ImVec2(a.x + static_cast<float>(text_w_) * z, a.y + static_cast<float>(text_h_) * z));
+        if (pick->place && pick->row >= 0) {
+            if (text_move_of_ != pick->address) {
+                text_move_of_ = pick->address;
+                text_move_[0] = pick->row;
+                text_move_[1] = pick->column;
+            }
+            ImGui::SetNextItemWidth(160 * scale_);
+            ImGui::InputInt2("Row, column", text_move_);
+            ImGui::SetItemTooltip("Where it's printed from, in characters of the text layer (32 a row; rows %d-%d are on "
+                                  "screen). The long at %05x has it.", hud_parts().first_row, hud_parts().last_row,
+                                  pick->place + 2);
+            ImGui::SameLine();
+            ImGui::BeginDisabled(text_move_[0] == pick->row && text_move_[1] == pick->column);
+            if (ImGui::Button("Move")) move_text_to(pick->address, text_move_[0], text_move_[1]);
+            ImGui::EndDisabled();
+        } else {
+            ImGui::TextDisabled(pick->row < 0 ? "It goes on where the text before it ended: move that one."
+                                              : "The program puts it where it goes in a way the editor can't change.");
+        }
     } else {
         ImGui::TextDisabled("Pick a text to see it as the game prints it.");
     }

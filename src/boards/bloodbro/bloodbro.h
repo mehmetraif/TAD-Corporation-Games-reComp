@@ -181,6 +181,9 @@ public:
                    std::string &error) const override {
         return bloodbro::edit_text(rom(), address, bytes, free_from, out, error);
     }
+    bool move_text(u32 address, int row, int column, ScriptWrites &out, std::string &error) const override {
+        return bloodbro::move_text(rom(), address, row, column, out, error);
+    }
     std::vector<SpriteFrame> sprite_frames() const override {
         return bloodbro::sprite_frames(rom(), video_.sprite_tiles());
     }
