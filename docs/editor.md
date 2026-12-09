@@ -677,6 +677,13 @@ the frames a step stays and its fades, as their routines count them (a
 busy game can be slower: the ending's fades take about twice as long);
 *as played* where the players decide. A scene's row adds up its steps.
 
+Drag an attract screen to another place in the loop (as *Up* and *Down*
+do), or a scene to another place in the game (as the Scenes window's
+arrows do: the game plays the scenes in that order, one undo step); a line
+shows where it goes, before the row it's dropped on or after it (its lower
+half). The start, the players out and the ending are the program's own
+order and stay as they are.
+
 Pick a row and Game goes where it shows on the timeline (unless Game is
 locked): an attract screen where its part of the timeline begins, its
 fade in done (the *Notice*, which shows nothing as the game has it, where

@@ -8169,13 +8169,15 @@ void App::demos_tab() {
 
 void App::screens_tab() {
     ImGui::TextWrapped("What the game runs through: the attract mode's screens till a coin goes in, a game scene by "
-                       "scene, and its end. A fade's button sets that call's own; pick a step for its numbers.");
+                       "scene, and its end. A fade's button sets that call's own; pick a step for its numbers (and Game "
+                       "goes there); drag an attract screen or a scene to another place in its list.");
     std::vector<AttractStep> &steps = attract_.steps;
     Attract flow = attract_;
     std::string done;
     const ImGuiTableFlags flags = ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_ScrollY |
                                   ImGuiTableFlags_SizingFixedFit;
     const float list_h = std::max(ImGui::GetFrameHeightWithSpacing() * 8, ImGui::GetContentRegionAvail().y * 0.7f);
+    int scene_from = -1, scene_to = -1;  // a scene dragged: done once the list is drawn
     if (ImGui::BeginTable("screens", 6, flags, ImVec2(0, list_h))) {
         ImGui::TableSetupScrollFreeze(0, 1);
         ImGui::TableSetupColumn("#");
@@ -8189,13 +8191,45 @@ void App::screens_tab() {
             if (call) fade_cell(call);
             else ImGui::TextDisabled("%s", none);
         };
+        // A row dragged onto another of its list (an attract screen, a game's
+        // scene): the place it goes, before the row dropped on or after it
+        // (its lower half), with a line there as it's dragged. -1: none.
+        const auto drag_row = [&](const char *type, int index, const char *name) {
+            if (ImGui::BeginDragDropSource()) {
+                ImGui::SetDragDropPayload(type, &index, sizeof index);
+                ImGui::Text("%s", name);
+                ImGui::EndDragDropSource();
+            }
+        };
+        const auto drop_row = [&](const char *type, int index, int *from) {
+            int to = -1;
+            if (ImGui::BeginDragDropTarget()) {
+                const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+                const bool lower = ImGui::GetIO().MousePos.y > (a.y + b.y) / 2;
+                const ImGuiDragDropFlags f = ImGuiDragDropFlags_AcceptBeforeDelivery | ImGuiDragDropFlags_AcceptNoDrawDefaultRect;
+                if (const ImGuiPayload *p = ImGui::AcceptDragDropPayload(type, f)) {
+                    const float y = lower ? b.y : a.y;
+                    const ImVec2 w = ImGui::GetWindowPos();
+                    ImGui::GetForegroundDrawList()->AddLine(ImVec2(w.x, y), ImVec2(w.x + ImGui::GetWindowWidth(), y),
+                                                            IM_COL32(255, 210, 60, 255), 2.5f * scale_);
+                    if (p->IsDelivery()) {
+                        *from = *static_cast<const int *>(p->Data);
+                        to = index + (lower ? 1 : 0);
+                    }
+                }
+                ImGui::EndDragDropTarget();
+            }
+            return to;
+        };
         // A part of the flow: a row that opens on its steps.
-        const auto part = [&](const char *name, const char *summary, bool open, bool *clicked = nullptr) {
+        const auto part = [&](const char *name, const char *summary, bool open, bool *clicked = nullptr,
+                              const std::function<void()> &drag = {}) {
             ImGui::TableNextRow();
             ImGui::TableNextColumn();
             ImGui::TableNextColumn();
             const bool shown = ImGui::TreeNodeEx(name, ImGuiTreeNodeFlags_SpanAllColumns | (open ? ImGuiTreeNodeFlags_DefaultOpen : 0));
             if (clicked) *clicked = ImGui::IsItemClicked(ImGuiMouseButton_Left);
+            if (drag) drag();
             ImGui::TableSetColumnIndex(4);
             if (summary && *summary) ImGui::TextDisabled("%s", summary);
             return shown;
@@ -8215,6 +8249,19 @@ void App::screens_tab() {
                 const bool notice = st.name == "Notice";
                 if (notice && attract_.select <= 0 && attract_.fbi <= 0)
                     ImGui::SetItemTooltip("Shows nothing as the game has it: both its parts are hidden.");
+                // Dragged to another place in the loop.
+                drag_row("TAD_FLOW_SCREEN", static_cast<int>(k), st.name.c_str());
+                int from = -1;
+                if (int to = drop_row("TAD_FLOW_SCREEN", static_cast<int>(k), &from);
+                    to >= 0 && from >= 0 && from < static_cast<int>(flow.steps.size()) && to != from && to != from + 1) {
+                    const AttractStep moved = flow.steps[static_cast<size_t>(from)];
+                    flow.steps.erase(flow.steps.begin() + from);
+                    if (to > from) --to;
+                    flow.steps.insert(flow.steps.begin() + to, moved);
+                    done = "Moved " + moved.name + ".";
+                    screen_pick_ = to;
+                    flow_pick_ = {};
+                }
                 ImGui::TableNextColumn();
                 fade_or_none(st.fade_in, notice ? "its parts'" : "-");
                 ImGui::TableNextColumn();
@@ -8283,7 +8330,16 @@ void App::screens_tab() {
                 for (size_t i = 0; i < flow_.scenes.size() && i < scenes.size(); ++i) {
                     ImGui::PushID(static_cast<int>(i));
                     bool clicked = false;
-                    const bool open = part(scenes[i].name.c_str(), summary(flow_.scenes[i]).c_str(), flow_pick_.scene == static_cast<int>(i), &clicked);
+                    const bool open = part(scenes[i].name.c_str(), summary(flow_.scenes[i]).c_str(), flow_pick_.scene == static_cast<int>(i), &clicked,
+                                           [&] {
+                                               // Dragged: the game plays it there.
+                                               drag_row("TAD_FLOW_SCENE", static_cast<int>(i), scenes[i].name.c_str());
+                                               int from = -1;
+                                               if (const int to = drop_row("TAD_FLOW_SCENE", static_cast<int>(i), &from); to >= 0) {
+                                                   scene_from = from;
+                                                   scene_to = to;
+                                               }
+                                           });
                     // Game: where its play begins, if the timeline played it.
                     if (clicked)
                         for (size_t k = 0; k < flow_.scenes[i].size(); ++k)
@@ -8308,6 +8364,20 @@ void App::screens_tab() {
             }
         }
         ImGui::EndTable();
+    }
+    // A scene dragged to another place: the game plays the scenes in that
+    // order (as the Scenes window's arrows have it), the pick with it.
+    if (const int n = static_cast<int>(doc_.inspect().scenes().size());
+        scene_from >= 0 && scene_from < n && scene_to >= 0 && scene_to <= n && scene_to != scene_from && scene_to != scene_from + 1) {
+        std::vector<int> order(static_cast<size_t>(n));
+        for (int i = 0; i < n; ++i) order[static_cast<size_t>(i)] = i;
+        int to = scene_to;
+        order.erase(order.begin() + scene_from);
+        if (to > scene_from) --to;
+        order.insert(order.begin() + to, scene_from);
+        if (flow_pick_.scene >= 0)
+            flow_pick_.scene = static_cast<int>(std::find(order.begin(), order.end(), flow_pick_.scene) - order.begin());
+        arrange_scenes(order, to);
     }
     // The flow step picked: its numbers.
     const FlowStep *picked = nullptr;
