@@ -1054,7 +1054,15 @@ one's character (see Players above). A player in a continue shows
 CONT and its count, one who isn't in START (or COIN) and the credits, by
 turns. As a scene ends every player in cheers where it stands, then all
 walk off side by side, 5 3 1 2 4 6 from left to right, and the scene goes
-on once the last is out. Players 3 to 6
+on once the last is out. Every player's game is the same: the red bird
+comes for each one in, each one's dynamite counts for the script's
+dynamite test (shared out per two players), and a player whose game
+ends with a high score enters its name: players 1 and 2 on the bottom
+line as the game has it, players 3 to 6 in their own HUD blocks (the
+name and the clock in the block, ENTER YOUR NAME blinking under it), all
+at once, into the one high score table. At the ending every player in
+enters its name, and the pictures show both brothers unless only
+cowboys or only Indians are left. Players 3 to 6
 have their lives after this one and their dynamite
 on the next line, each after its number (a ball and a stick, as on the
 corners' icons, which players 1 and 2 keep). With only players 1 and 2

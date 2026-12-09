@@ -397,6 +397,17 @@ struct Places {
     std::array<u32, 2> waiting{};  // each player's call of its CONTINUE? text (in its continue)
     std::array<u32, 3> hud_texts{};  // the HUD's TOP and hi score, 1UP and its score, 2UP and its score
     u32 keep_top = 0, put_top = 0;   // the top line kept as a game ends (054d8), put back for the attract screens (054ee)
+    u32 bird = 0;                    // the red bird's timer run out: a bird for each player in (01e7d0)
+    u32 sighted = 0;                 // type 18's test of the players' moves 8 and c (01c676)
+    u32 dynamite = 0;                // the script's f7 step: the players' dynamite added up (01843c)
+    u32 ending = 0, ending_end = 0;  // the ending: its players out (01323c), to the end of its maps' choice (0132e4)
+    // The name entry (014b56) and the routines only it calls, to 014f0e;
+    // in it, for each player: its blanks and its name's place (014b7a,
+    // 014c4e), its prompt's call (014bec, 014cc0) and the prompt cleared
+    // (014c0c, 014ce0); the clock's place, a line over the name (014d98,
+    // 014ece).
+    u32 names = 0, names_end = 0;
+    std::array<u32, 2> name_blanks{}, name_prompt{}, name_cleared{}, name_clock{};
     // The tests of what the players' shots hit, and what they pick up, with
     // what each leaves when one does (callers of the others don't read Z).
     struct Hit {
@@ -532,8 +543,102 @@ std::optional<Places> find_places(std::span<const u8> p, std::string &error) {
             s.put_top = put[0] - 6;
         }
     }
+    // The red bird: btst #0, $80820; beq.b; jsr slot; bne.b end; move.b #$41, 0(a1)
+    // ... move.l #$80820, $50(a1) ..., and the same for player 2 (btst #1, $80ee0).
+    {
+        const auto bird = find_all(p, {0x08, 0x39, 0x00, 0x00, 0x00, 0x08, 0x08, 0x20, 0x67, -1, 0x4e, 0xb9, -1, -1, -1, -1, 0x66,
+                                       -1, 0x13, 0x7c});
+        if (bird.size() == 1) {
+            const u32 two = bird[0] + 10 + p[bird[0] + 9];
+            bool ok = at(p, two, {0x08, 0x39, 0x00, 0x01, 0x00, 0x08, 0x0e, 0xe0, 0x67, -1, 0x4e, 0xb9}) &&
+                      long_at(p, two + 2 + 10) == long_at(p, bird[0] + 12) && two > bird[0] + 18 && two < bird[0] + 0x60;
+            bool aimed = false;  // move.l #$80820, $50(a1)
+            for (u32 a = bird[0] + 18; ok && a + 8 <= two; a += 2) aimed = aimed || at(p, a, {0x23, 0x7c, 0x00, 0x08, 0x08, 0x20, 0x00, 0x50});
+            if (ok && aimed) s.bird = bird[0];
+        }
+    }
+    // cmpi.b #8, $80850; beq.b yes; cmpi.b #$c, $80850; beq.b yes; the same
+    // for $80f10; bne.b no
+    {
+        const auto sighted = find_all(p, {0x0c, 0x39, 0x00, -1, 0x00, 0x08, 0x08, 0x50, 0x67, -1, 0x0c, 0x39, 0x00, -1, 0x00,
+                                          0x08, 0x08, 0x50, 0x67, -1, 0x0c, 0x39, 0x00, -1, 0x00, 0x08, 0x0f, 0x10, 0x67, -1,
+                                          0x0c, 0x39, 0x00, -1, 0x00, 0x08, 0x0f, 0x10, 0x66, -1});
+        if (sighted.size() == 1) {
+            const u32 x = sighted[0];
+            const bool ok = p[x + 3] == p[x + 23] && p[x + 13] == p[x + 33] && x + 10 + p[x + 9] == x + 40 &&
+                            x + 20 + p[x + 19] == x + 40 && x + 30 + p[x + 29] == x + 40;
+            if (ok) s.sighted = x;
+        }
+    }
+    // move.b $8086d, d1; add.b $80f2d, d1; cmp.b d1, d0
+    {
+        const auto dynamite = find_all(p, {0x12, 0x39, 0x00, 0x08, 0x08, 0x6d, 0xd2, 0x39, 0x00, 0x08, 0x0f, 0x2d, 0xb0, 0x01});
+        if (dynamite.size() == 1) s.dynamite = dynamite[0];
+    }
+    // The ending's players: btst #0, $80058; beq.b two; lea $80820, a0;
+    // move.b #0, 0(a0) ...; two: the same for player 2 (btst #1, lea
+    // $80ee0); then the map: btst #2, $80058; beq.b; move.b #0, map; bra.b
+    // end; btst #0, $80058; beq.b; move.b #1, map; bra.b end; move.b #2, map
+    {
+        const auto ending = find_all(p, {0x08, 0x39, 0x00, 0x00, 0x00, 0x08, 0x00, 0x58, 0x67, -1, 0x41, 0xf9, 0x00, 0x08, 0x08,
+                                         0x20, 0x11, 0x7c, 0x00, 0x00, 0x00, 0x00});
+        if (ending.size() == 1) {
+            const u32 two = ending[0] + 10 + p[ending[0] + 9];
+            const u32 map = two + 10 + p[two + 9];
+            const u32 alone = map + 10 + p[map + 9];
+            if (two < ending[0] + 0x60 && at(p, two, {0x08, 0x39, 0x00, 0x01, 0x00, 0x08, 0x00, 0x58, 0x67, -1, 0x41, 0xf9, 0x00, 0x08, 0x0e, 0xe0}) &&
+                map < two + 0x60 && at(p, map, {0x08, 0x39, 0x00, 0x02, 0x00, 0x08, 0x00, 0x58, 0x67, -1, 0x13, 0xfc, 0x00, 0x00}) &&
+                alone == map + 20 &&
+                at(p, alone, {0x08, 0x39, 0x00, 0x00, 0x00, 0x08, 0x00, 0x58, 0x67, 0x0a, 0x13, 0xfc, 0x00, 0x01, -1, -1, -1, -1, 0x60,
+                              -1, 0x13, 0xfc, 0x00, 0x02}) &&
+                long_at(p, map + 14) == long_at(p, alone + 14) && long_at(p, alone + 14) == long_at(p, alone + 24)) {
+                s.ending = ending[0];
+                s.ending_end = alone + 28;
+            }
+        }
+    }
+    // The name entry: the play loop's names, to its last routine's end:
+    // cmpi.b #$1a, d0; ...; add.b #$41, d0; rts
+    {
+        s.names = long_at(p, s.loop + 54);
+        for (const u32 a : find_all(p, {0x0c, 0x00, 0x00, 0x1a, 0x65, -1, 0x67, -1, 0x0c, 0x00, 0x00, 0x1c, 0x65, -1, 0x10, 0x3c,
+                                        0x00, 0x20, 0x4e, 0x75, 0x10, 0x3c, 0x00, 0x2e, 0x4e, 0x75, 0x10, 0x3c, 0x00, 0x21, 0x4e,
+                                        0x75, 0xd0, 0x3c, 0x00, 0x41, 0x4e, 0x75}))
+            if (a > s.names && a < s.names + 0x600 && !s.names_end) s.names_end = a + 38;
+        const auto in = [&](std::initializer_list<int> pattern) {
+            std::vector<u32> out;
+            for (const u32 a : find_all(p, pattern))
+                if (a >= s.names && a < s.names_end) out.push_back(a);
+            return out;
+        };
+        // move.l #0, text (three times); move.l #name, 8(a6)
+        const auto blanks = in({0x23, 0xfc, 0, 0, 0, 0, -1, -1, -1, -1, 0x23, 0xfc, 0, 0, 0, 0, -1, -1, -1, -1, 0x23, 0xfc, 0, 0, 0, 0,
+                                -1, -1, -1, -1, 0x2d, 0x7c, -1, -1, -1, -1, 0x00, 0x08});
+        // jsr prompt; moveq #n, d6; move.b keys, d7
+        const auto prompt = in({0x4e, 0xb9, -1, -1, -1, -1, 0x7c, -1, 0x1e, 0x39});
+        // lea prompt, a1; move.l #0, (a1)+ (three times); move.l #0, (a1)
+        const auto cleared = in({0x43, 0xf9, -1, -1, -1, -1, 0x22, 0xfc, 0, 0, 0, 0, 0x22, 0xfc, 0, 0, 0, 0, 0x22, 0xfc, 0, 0, 0, 0,
+                                 0x22, 0xbc, 0, 0, 0, 0});
+        const auto clock = in({0x43, 0xe9, 0xff, 0xc0});  // lea -$40(a1), a1
+        // The prompt: lea at, a1; moveq #7, d7; ... bsr.w blank; rts
+        bool ok = blanks.size() == 2 && prompt.size() == 2 && cleared.size() == 2 && clock.size() == 2;
+        for (size_t j = 0; ok && j < 2; ++j) {
+            const u32 to = long_at(p, prompt[j] + 2);
+            ok = at(p, to, {0x43, 0xf9, -1, -1, -1, -1, 0x7e, 0x07}) && word_at(p, to + 0x22) == 0x6100 && word_at(p, to + 0x26) == 0x4e75;
+        }
+        if (ok)
+            for (size_t j = 0; j < 2; ++j) {
+                s.name_blanks[j] = blanks[j];
+                s.name_prompt[j] = prompt[j];
+                s.name_cleared[j] = cleared[j];
+                s.name_clock[j] = clock[j];
+            }
+        else
+            s.names_end = 0;
+    }
     if (!s.join || !s.starts || !s.draw || !s.scene || !s.target || !s.points || !s.hit_player || s.hits.empty() ||
-        !s.waiting[0] || !s.waiting[1] || !s.hud_texts[0] || !s.hud_texts[1] || !s.hud_texts[2] || !s.keep_top) {
+        !s.waiting[0] || !s.waiting[1] || !s.hud_texts[0] || !s.hud_texts[1] || !s.hud_texts[2] || !s.keep_top || !s.bird ||
+        !s.sighted || !s.dynamite || !s.ending || !s.names_end) {
         error = "Some of what six players changes isn't in this program as it knows it.";
         return std::nullopt;
     }
@@ -646,7 +751,7 @@ std::vector<u8> build(std::span<const u8> p, std::span<const u8> dump, const Pla
 
     // The play loop's calls.
     const u32 sticks = long_at(p, s.loop + 14), players = long_at(p, s.loop + 24),
-              shots = long_at(p, s.loop + 30), names = long_at(p, s.loop + 54);
+              shots = long_at(p, s.loop + 30);
 
     // Players 3 on: their looks first (six_block() reads them), then for
     // each pair past the first a copy of the players' code with its
@@ -897,24 +1002,76 @@ std::vector<u8> build(std::span<const u8> p, std::span<const u8> dump, const Pla
         call(s.loop + 22, hook);
     }
     call(s.loop + 28, each_pair(shots, Stop::None));
-    // Entering names: pair 0's; the others' players go without.
+    // Entering names: pair 0's players where the program has them (the
+    // bottom line's left and right); each other pair's, in a copy of the
+    // name entry run with the pair picked (its players' score and name at
+    // 085be4 and 085bf6 are the pair's, as are their keys), in their HUD
+    // blocks: the name 3 letters in, the clock 8 in, the blinking prompt in
+    // the player's lives and dynamite place under it. The HUD (below) leaves
+    // a block whose player enters a name as it is; the copies read where
+    // the blocks are from the HUD's code (blocks the editor moved: there).
+    const auto window = [](int k) { return k ? kWindowOffset + static_cast<u32>(k) * kPairWindowSize : 0u; };
+    std::vector<std::pair<u32, int>> block_wanted, stock_wanted;  // where the code wants player n's block's (or stock's) place
+    std::array<u32, 6> block_place{}, stock_place{};
     {
+        std::array<u32, 3> copy{};
+        for (int k = 1; k < pairs; ++k) {
+            // The prompt, for each of the pair's players: as the program's,
+            // at the player's stock place.
+            std::array<u32, 2> prompt{};
+            for (int j = 0; j < 2; ++j) {
+                const u32 was = long_at(p, s.name_prompt[static_cast<size_t>(j)] + 2);
+                prompt[static_cast<size_t>(j)] = a.here();
+                a.w(0x2279);  // movea.l place, a1
+                stock_wanted.push_back({a.here(), 2 * k + j});
+                a.l(0);
+                a.bytes(p.subspan(was + 6, 0x22 - 6));
+                a.jsr(branch_word(p, was + 0x22));
+                a.rts();
+            }
+            copy[static_cast<size_t>(k)] = a.here();
+            const u32 base = a.here();
+            a.bytes(p.subspan(s.names, s.names_end - s.names));
+            const auto here = [&](u32 at) { return base + (at - s.names); };
+            const auto put_words = [&](u32 at, std::initializer_list<u32> words) {
+                for (const u32 w : words) put_code(at, w, 2), at += 2;
+            };
+            for (int j = 0; j < 2; ++j) {
+                const size_t i = static_cast<size_t>(j);
+                // The blanks and the name's place: movea.l place, a1; clr.l
+                // 4(a1), 12(a1) and 16(a1); lea 6(a1), a1; move.l a1, 8(a6)
+                const u32 blanks = here(s.name_blanks[i]);
+                put_words(blanks, {0x2279, 0, 0, 0x42a9, 4, 0x42a9, 12, 0x42a9, 16, 0x43e9, 6, 0x2d49, 8,
+                                   0x4e71, 0x4e71, 0x4e71, 0x4e71, 0x4e71, 0x4e71});
+                block_wanted.push_back({blanks + 2, 2 * k + j});
+                put_code(here(s.name_prompt[i]) + 2, prompt[i], 4);
+                put_code(here(s.name_cleared[i]), 0x2279, 2);  // movea.l place, a1
+                stock_wanted.push_back({here(s.name_cleared[i]) + 2, 2 * k + j});
+                put_code(here(s.name_clock[i]) + 2, 10, 2);  // lea 10(a1), a1: the clock 5 letters on from the name
+            }
+        }
         const u32 hook = a.here();
-        a.jsr(names);
         a.push_pair();
+        a.pick(0);
+        a.jsr(s.names);
         for (int k = 1; k < pairs; ++k) {
             const int skip = a.label();
-            a.if_live(k, skip);
+            a.w(0x1039), a.l(kPlayer1 + 1 + window(k));  // move.b, or.b: a name to enter
+            a.w(0x8039), a.l(kPlayer2 + 1 + window(k));
+            a.w(0x0800), a.w(5), a.branch(0x6700, skip);
             a.pick(k);
-            for (const u32 flags : {kPlayer1 + 1, kPlayer2 + 1})
-                for (const u32 bit : {5u, 7u}) a.w(0x08b9), a.w(bit), a.l(flags);  // bclr
+            a.jsr(copy[static_cast<size_t>(k)]);
             a.bind(skip);
         }
         a.pop_pair();
         a.rts();
-        call(s.loop + 52, hook);
+        // The play loop's call and the ending's.
+        const u32 end = static_cast<u32>(std::min<size_t>(p.size(), kPcbProgramEnd));
+        for (u32 x = 0; x + 6 <= end; x += 2)
+            if (word_at(p, x) == 0x4eb9 && long_at(p, x + 2) == s.names) call(x, hook);
     }
-    // The loop goes on while anyone's in, or entering a name, in any pair.
+    // The loop goes on while anyone's in, or entering a name, in any pair;
+    // so does the ending's last picture (while anyone's entering a name).
     for (const u32 offset : {0u, 1u}) {
         const u32 hook = a.here();
         for (int k = 0; k < pairs; ++k)
@@ -923,7 +1080,118 @@ std::vector<u8> build(std::span<const u8> p, std::span<const u8> dump, const Pla
                 a.l(player + offset + kWindowOffset + static_cast<u32>(k) * kPairWindowSize);
             }
         a.rts();
-        patch(s.loop + 92 + offset * 16, be({0x4eb9, hook >> 16, hook & 0xffff, 0x4e71, 0x4e71, 0x4e71}));
+        const auto wait = be({0x4eb9, hook >> 16, hook & 0xffff, 0x4e71, 0x4e71, 0x4e71});
+        patch(s.loop + 92 + offset * 16, wait);
+        if (offset == 1) {
+            const u32 end = static_cast<u32>(std::min<size_t>(p.size(), kPcbProgramEnd));
+            for (u32 x = 0; x + 16 <= end; x += 2)
+                if (x != s.loop + 108 && at(p, x, {0x10, 0x39, 0x00, 0x08, 0x08, 0x21, 0x80, 0x39, 0x00, 0x08, 0x0e, 0xe1, 0x08, 0x00, 0x00, 0x05}))
+                    patch(x, wait);
+        }
+    }
+    // The red bird: a bird for each player in, of every pair (its target,
+    // at 50 in it, the player in the pair's window), as for players 1 and 2.
+    {
+        const u32 x = s.bird, slot = long_at(p, x + 12), two = x + 10 + p[x + 9];
+        const u32 hook = a.here();
+        const int end = a.label();
+        for (int k = 0; k < pairs; ++k)
+            for (int j = 0; j < 2; ++j) {
+                const u32 obj = (j ? kPlayer2 : kPlayer1) + window(k);
+                const int next = a.label();
+                a.w(0x0839), a.w(static_cast<u32>(j)), a.l(obj), a.branch(0x6700, next);  // btst #j, in
+                a.jsr(slot);
+                a.branch(0x6600, end);  // none free
+                const size_t body = a.code.size();
+                a.bytes(p.subspan(x + 18, two - (x + 18)));
+                for (size_t i = body; i + 8 <= a.code.size(); i += 2)
+                    if (at(a.code, static_cast<u32>(i), {0x23, 0x7c, 0x00, 0x08, 0x08, 0x20, 0x00, 0x50})) put_code(origin + static_cast<u32>(i) + 2, obj, 4);
+                a.bind(next);
+            }
+        a.bind(end);
+        a.rts();
+        jump(x, hook);
+    }
+    // Type 18's test of the players' moves 8 and c: every player's.
+    {
+        const u32 x = s.sighted, yes = x + 40, no = x + 40 + static_cast<u32>(static_cast<s32>(static_cast<s8>(p[x + 39])));
+        const u32 hook = a.here();
+        const int seen = a.label();
+        for (int k = 0; k < pairs; ++k)
+            for (const u32 move : {long_at(p, x + 4), long_at(p, x + 24)})
+                for (const u32 v : {u32{p[x + 3]}, u32{p[x + 13]}}) a.w(0x0c39), a.w(v), a.l(move + window(k)), a.branch(0x6700, seen);
+        a.flags(0);
+        a.rts();
+        a.bind(seen);
+        a.flags(4);
+        a.rts();
+        patch(x, be({0x4eb9, hook >> 16, hook & 0xffff, 0x6700 | ((yes - (x + 8)) & 0xff), 0x6000 | ((no - (x + 10)) & 0xff)}));
+    }
+    // The script's f7 step (more dynamite than n): pair 0's players' added
+    // up, and each other pair's with a player in, then shared out among
+    // those pairs (so n is for two players, as it was).
+    {
+        const u32 x = s.dynamite;
+        const u32 hook = a.here();
+        a.w(0x48e7), a.w(0x3000);  // movem.l d2-d3, -(a7)
+        a.w(0x7200), a.w(0x7400);  // moveq #0, d1; moveq #0, d2
+        for (int k = 0; k < pairs; ++k) {
+            const int skip = a.label();
+            if (k) {
+                a.w(0x1639), a.l(kPairsLive + 1);  // move.b $e0013, d3: who's in
+                a.w(0x0203), a.w(3u << (2 * k));   // andi.b #pair's, d3
+                a.branch(0x6700, skip);
+            }
+            for (const u32 dynamite : {long_at(p, x + 2), long_at(p, x + 8)}) {
+                a.w(0x7600);                                        // moveq #0, d3
+                a.w(0x1639), a.l(dynamite + window(k)), a.w(0xd243);  // move.b dynamite, d3; add.w d3, d1
+            }
+            a.w(0x5242);  // addq.w #1, d2
+            a.bind(skip);
+        }
+        a.w(0x82c2);               // divu.w d2, d1
+        a.w(0x4cdf), a.w(0x000c);  // movem.l (a7)+, d2-d3
+        a.rts();
+        patch(x, be({0x4eb9, hook >> 16, hook & 0xffff, 0x4e71, 0x4e71, 0x4e71}));
+    }
+    // The ending: each pair's players out (to their names), as pair 0's;
+    // the maps: both (0) if no one dropped out, as it was, or if a cowboy
+    // and an Indian are still in; else the one character in (1 the
+    // cowboy, 2 the Indian). Then the other pairs' games are over.
+    {
+        const u32 map = s.ending_end - 48, alone = map + 20, choice = long_at(p, map + 14);
+        const u32 out = routine(s.ending, map);
+        u32 cowboys = 0, indians = 0;
+        for (int k = 0; k < pairs; ++k)
+            for (int j = 0; j < 2; ++j) (character(k, j) ? indians : cowboys) |= 1u << (2 * k + j);
+        const u32 hook = a.here();
+        const int both = a.label(), cowboy = a.label(), indian = a.label(), done = a.label();
+        a.push_pair();
+        for (int k = 0; k < pairs; ++k) a.pick(k), a.jsr(out);
+        a.pop_pair();
+        a.w(0x0839), a.w(2), a.l(ram::kGameFlags), a.branch(0x6600, both);  // btst #2, $80058: no one dropped out
+        a.w(0x1039), a.l(kPairsLive + 1);                                    // move.b $e0013, d0: who's in
+        a.w(0x1200);                                                         // move.b d0, d1
+        a.w(0x0200), a.w(cowboys), a.w(0x0201), a.w(indians);                // andi.b
+        a.w(0x4a00), a.branch(0x6700, indian);                               // tst.b d0
+        a.w(0x4a01), a.branch(0x6700, cowboy);                               // tst.b d1
+        a.bind(both);
+        a.w(0x13fc), a.w(p[map + 13]), a.l(choice);
+        a.branch(0x6000, done);
+        a.bind(cowboy);
+        a.w(0x13fc), a.w(p[alone + 13]), a.l(choice);
+        a.branch(0x6000, done);
+        a.bind(indian);
+        a.w(0x13fc), a.w(p[alone + 23]), a.l(choice);
+        a.bind(done);
+        a.push_pair();
+        for (int k = 1; k < pairs; ++k) {
+            a.pick(k);
+            a.w(0x0239), a.w(0xfc), a.l(ram::kGameFlags);  // andi.b #$fc, $80058
+        }
+        a.pop_pair();
+        a.rts();
+        call_on(s.ending, hook, s.ending_end);
     }
     // The sprites: the other pairs' players and shots, after pair 0's, each
     // player in colours of its own. A pair's player 1's sprites in palette 0
@@ -1179,6 +1447,7 @@ std::vector<u8> build(std::span<const u8> p, std::span<const u8> dump, const Pla
             const u32 at = kHudTop + static_cast<u32>(n / across) * 0x40 + static_cast<u32>(n % across) * apart;
             const int out = a.label(), play = a.label(), start = a.label(), credits = a.label(), blank = a.label(),
                       next = a.label(), live = a.label(), end = a.label();
+            block_place[static_cast<size_t>(n)] = a.here() + 2;
             a.w(0x43f9), a.l(at);  // lea block, a1
             a.w(0x32fc), a.w(colour | static_cast<u32>('1' + n));  // 1P to 6P
             a.w(0x32fc), a.w(colour | 'P');
@@ -1187,6 +1456,7 @@ std::vector<u8> build(std::span<const u8> p, std::span<const u8> dump, const Pla
             a.branch(0x6100, digits);
             a.branch(0x6000, end);
             a.bind(live);
+            if (n >= 2) a.w(0x0839), a.w(5), a.l(obj + 1), a.branch(0x6600, end);  // btst #5: entering its name
             a.w(0x4a39), a.l(obj), a.branch(0x6700, out);                     // tst.b in
             a.w(0x0c39), a.w(0x28), a.l(obj + 0x30), a.branch(0x6600, play);  // cmpi.b #$28, move
             text(" CONT ");
@@ -1218,6 +1488,7 @@ std::vector<u8> build(std::span<const u8> p, std::span<const u8> dump, const Pla
             a.bind(next);
             if (n >= 2) {  // its lives and dynamite
                 const int none = a.label(), done = a.label();
+                stock_place[static_cast<size_t>(n)] = a.here() + 2;
                 a.w(0x43f9), a.l(kStocks + static_cast<u32>(n - 2) * stocks_apart);  // lea stock, a1
                 a.w(0x4a39), a.l(obj), a.branch(0x6700, none);                     // tst.b in
                 a.w(0x0c39), a.w(0x28), a.l(obj + 0x30), a.branch(0x6700, none);  // cmpi.b #$28, move
@@ -1267,6 +1538,8 @@ std::vector<u8> build(std::span<const u8> p, std::span<const u8> dump, const Pla
         a.branch(0x51ca, digits);               // dbra d2
         a.rts();
         call(s.loop + 76, hook);
+        for (const auto &[at, n] : block_wanted) put_code(at, block_place[static_cast<size_t>(n)], 4);
+        for (const auto &[at, n] : stock_wanted) put_code(at, stock_place[static_cast<size_t>(n)], 4);
     }
     // The copies of the players' code have what the patches change in it.
     for (const Patch &h : patches)
