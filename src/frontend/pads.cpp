@@ -128,6 +128,20 @@ void Pads::read(Inputs &in, bool trackball) const {
     }
 }
 
+bool Pads::coin_and_start() const {
+    for (const Pad &p : pads_) {
+        u32 c = 0;
+        for (const Binding &b : bindings_[p.player]) {
+            if (b.control != kCoin && b.control != kStart) continue;
+            const bool on = b.button != SDL_GAMEPAD_BUTTON_INVALID ? SDL_GetGamepadButton(p.pad, b.button)
+                                                                   : SDL_GetGamepadAxis(p.pad, b.axis) > 16000;
+            if (on) c |= b.control;
+        }
+        if (c == (kCoin | kStart)) return true;
+    }
+    return false;
+}
+
 std::vector<std::string> Pads::names() const {
     std::vector<std::string> out;
     for (const Pad &p : pads_) {

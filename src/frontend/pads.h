@@ -32,6 +32,9 @@ public:
     // What the pads hold, added to `in`. With `trackball`, each pad's right
     // stick rolls its player's trackball.
     void read(Inputs &in, bool trackball) const;
+    // Whether one pad holds its Coin and its Start together (the way out
+    // of a game with a pad alone, held for a while: see sdl_main.cpp).
+    bool coin_and_start() const;
     // The pads in: "name: player N".
     std::vector<std::string> names() const;
 

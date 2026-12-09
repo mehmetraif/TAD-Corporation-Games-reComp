@@ -87,7 +87,7 @@ Other keys:
 - Pause: P.
 - Full screen: F11 or Alt+Enter.
 - Screenshot: F12.
-- Quit: Esc.
+- Quit: Esc, or Coin and Start held together on a gamepad for two seconds.
 
 Gamepads:
 - D-pad or left stick to move.

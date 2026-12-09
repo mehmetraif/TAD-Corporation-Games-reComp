@@ -20,6 +20,17 @@ if(MSVC)
   add_compile_options(/W4 /permissive- /utf-8)
 else()
   add_compile_options(-Wall -Wextra -Wno-unused-parameter)
+  # No path of the machine it was built on in the programs (__FILE__ in
+  # SDL's and the sources' messages): the source and build folders, and
+  # those given for SDL and Dear ImGui, by short names.
+  add_compile_options("-ffile-prefix-map=${CMAKE_SOURCE_DIR}=tadrecomp"
+                      "-ffile-prefix-map=${CMAKE_BINARY_DIR}=build")
+  foreach(dep IN ITEMS SDL3 IMGUI)
+    if(FETCHCONTENT_SOURCE_DIR_${dep})
+      get_filename_component(dep_dir "${FETCHCONTENT_SOURCE_DIR_${dep}}" ABSOLUTE)
+      add_compile_options("-ffile-prefix-map=${dep_dir}=${dep}")
+    endif()
+  endforeach()
 endif()
 # For C++ the recompiler generated: no warnings, big objects.
 set(TADRECOMP_GENERATED_FLAGS $<$<CXX_COMPILER_ID:MSVC>:/w> $<$<CXX_COMPILER_ID:MSVC>:/bigobj>

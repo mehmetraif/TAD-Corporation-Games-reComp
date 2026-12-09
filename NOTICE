@@ -16,6 +16,11 @@ thirdparty/ymfm: ymfm, Copyright (c) 2021 Aaron Giles, BSD-3-Clause
 thirdparty/libretro/libretro.h: the libretro API, Copyright (C) 2010-2024 The
   RetroArch team, MIT license (in the file). The libretro core's interface.
 
+SDL 3, Copyright (C) 1997-2025 Sam Lantinga, zlib license: the window,
+  sound and gamepads of tadrecomp, the per-set programs and tadedit, built
+  into them (statically, in the release packages). Fetched when building;
+  not in this repository.
+
 Dear ImGui, Copyright (c) 2014-2026 Omar Cornut, MIT license: the editor's
   user interface (tadedit). Fetched when building; not in this repository.
 

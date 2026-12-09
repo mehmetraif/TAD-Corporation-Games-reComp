@@ -83,6 +83,7 @@ private:
     bool paused_ = false;
     bool fullscreen_ = false;
     float mouse_dx_ = 0, mouse_dy_ = 0;
+    u64 held_since_ = 0;  // when a pad's Coin and Start were first held together
 };
 
 App::~App() {
@@ -276,6 +277,16 @@ void App::run() {
                 break;
             default: break;
             }
+        }
+        // Coin and Start held together on one pad for two seconds end the
+        // game, as Esc does: the way back with a pad alone (as OSD/OS's own
+        // for its recomp engines; a moment's press of both stays the game's).
+        if (pads_.coin_and_start()) {
+            const u64 now = SDL_GetTicksNS();
+            if (held_since_ == 0) held_since_ = now;
+            else if (now - held_since_ >= 2'000'000'000ull) running = false;
+        } else {
+            held_since_ = 0;
         }
         if (!running) break;
         if (!paused_) {
