@@ -1052,7 +1052,10 @@ number on the HUD: 1 blue and 2 red (the game's), 3 green, 4 yellow, 5
 magenta, 6 cyan, and the **Players** window changes them, and each
 one's character (see Players above). A player in a continue shows
 CONT and its count, one who isn't in START (or COIN) and the credits, by
-turns. Players 3 to 6 have their lives after this one and their dynamite
+turns. As a scene ends every player in cheers where it stands, then all
+walk off side by side, 5 3 1 2 4 6 from left to right, and the scene goes
+on once the last is out. Players 3 to 6
+have their lives after this one and their dynamite
 on the next line, each after its number (a ball and a stick, as on the
 corners' icons, which players 1 and 2 keep). With only players 1 and 2
 in, the game plays as it did. The Flow window and the Debug window's tools

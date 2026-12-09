@@ -42,8 +42,12 @@ constexpr std::array<int, 6> kTintChannels = {4, 1, 2, 3, 5, 6};
 // layer reads (bank 3's, 768-1023, at 08ee00; the sprites' banks go to
 // 767). The palettes as last seen are at 08ee00-08ee5f (the sprites, below);
 // here, a byte set while the HUD draws for the attract screens, and each
-// player's score as the last game ended (a long each).
-constexpr u32 kAttract = 0x8ee60, kKept = 0x8ee64;
+// player's score as the last game ended (a long each); at a scene's end,
+// the pairs whose players are out (bit n, pair n) and the frames since the
+// first of them was (the scene ends once each one walking is out).
+constexpr u32 kAttract = 0x8ee60, kKept = 0x8ee64, kOut = 0x8ee7c, kOutWait = 0x8ee7d;
+// At most this many frames from the first pair out to the scene's end.
+constexpr u32 kOutMost = 120;
 
 // The block: kSixMagic, the players' count and the patches' (a byte each;
 // a count of 0 is six, from before there were four) and the block's size
@@ -683,6 +687,46 @@ std::vector<u8> build(std::span<const u8> p, std::span<const u8> dump, const Pla
         moved[static_cast<size_t>(k)] = base - pc->from;
         a.bytes(bytes);
     }
+    // The walk off at a scene's end: each pair's players beside pair 0's, 5
+    // 3 1 2 4 6, so none walks over another. Its cheer (move $34) loads a
+    // player's paths (lea paths, a1; bsr.w walk), a long a scene; a path is
+    // steps of 16 bytes (frames, facing, x, y, then the speeds and the
+    // animation), until frames past 7f. The copies' paths have each step's
+    // x moved out from its player's, as far as players 1 and 2 are apart
+    // there, or the walk's depth has them (32 pixels in front, 12 at the
+    // back: y 224 and 136), 32 at most, and as far as the screen has room.
+    if (pairs > 1 && pc->tables.size() == 2) {
+        std::array<u32, 2> walks{};
+        for (size_t j = 0; j < 2; ++j) {
+            const u32 cheer = long_at(p, pc->tables[j] + 0x34);
+            for (u32 x = cheer; in_code(cheer) && x < cheer + 0x80 && x + 8 <= pc->to; x += 2)
+                if (word_at(p, x) == 0x43f9 && word_at(p, x + 6) == 0x6100) {
+                    walks[j] = long_at(p, x + 2);
+                    break;
+                }
+        }
+        const u32 scenes = walks[1] > walks[0] ? (walks[1] - walks[0]) / 4 : 0;
+        std::set<u32> done;
+        for (u32 i = 0; i < scenes && scenes <= 64 && in_code(walks[0]) && in_code(walks[1]); ++i) {
+            const u32 path1 = long_at(p, walks[0] + 4 * i), path2 = long_at(p, walks[1] + 4 * i);
+            if (!in_code(path1) || !in_code(path2) || path1 == path2 || !done.insert(path1).second || !done.insert(path2).second)
+                continue;
+            for (u32 r = 0; path1 + r + 16 <= pc->to && path2 + r + 16 <= pc->to && p[path1 + r] < 0x80 && p[path2 + r] < 0x80;
+                 r += 16) {
+                const int x1 = p[path1 + r + 2], x2 = p[path2 + r + 2], y = p[path1 + r + 3];
+                const int apart = std::clamp(std::max(std::abs(x2 - x1), 12 + (y - 136) * 20 / 88), 8, 32);
+                const int out1 = x2 >= x1 ? -1 : 1, out2 = -out1;  // away from the other player
+                const int room1 = out1 < 0 ? x1 : 255 - x1, room2 = out2 < 0 ? x2 : 255 - x2;
+                const int far = pairs - 1;
+                const int step1 = std::min(apart, room1 / far), step2 = std::min(apart, room2 / far);
+                for (int k = 1; k < pairs; ++k) {
+                    const u32 copy = copy_at[static_cast<size_t>(k)] - origin;
+                    a.code[copy + (path1 + r + 2 - pc->from)] = static_cast<u8>(x1 + out1 * step1 * k);
+                    a.code[copy + (path2 + r + 2 - pc->from)] = static_cast<u8>(x2 + out2 * step2 * k);
+                }
+            }
+        }
+    }
     // A long of pair k's copy of something that calls the players' code, or
     // names a player's lists, at `at` in the program, at `to` in the copy.
     const auto for_pair = [&](int k, u32 at, u32 to) {
@@ -747,8 +791,29 @@ std::vector<u8> build(std::span<const u8> p, std::span<const u8> dump, const Pla
     // for every pair, and bit 5 (all of them down, waiting on a continue: a
     // boss starts over) for every pair with a player in; and as the gauge
     // empties, what the program does to pair 0's players to the others too.
+    // The players' code uses any register: what this keeps in d3-d7 goes on
+    // the stack around it. The scene's end (bit 6 of 80058, set by a player
+    // at its walk's end or its pose's) waits, while the gauge is empty, for
+    // each pair with a player cheering or posing (kOut), kOutMost at most.
     {
         const u32 hook = a.here();
+        const auto call_players = [&](u32 at) {
+            a.w(0x48e7), a.w(0x1f00);  // movem.l d3-d7, -(a7)
+            a.jsr(at);
+            a.w(0x4cdf), a.w(0x00f8);  // movem.l (a7)+, d3-d7
+        };
+        const auto out = [&](int k) {  // bit 6 from the pair: kept as its own
+            const int no = a.label();
+            a.w(0x08b9), a.w(6), a.l(ram::kGameFlags), a.branch(0x6700, no);  // bclr #6, $80058
+            a.w(0x08f9), a.w(static_cast<u32>(k)), a.l(kOut);                 // bset #k, out
+            a.bind(no);
+        };
+        {
+            const int emptied = a.label();
+            a.w(0x0839), a.w(6), a.l(0x85c26), a.branch(0x6600, emptied);  // btst #6, $85c26
+            a.w(0x4279), a.l(kOut);                                        // clr.w out (and its wait)
+            a.bind(emptied);
+        }
         // After each pair's: d6 &= the flags if a player of the pair is in (d7 = 1).
         const auto down = [&] {
             const int none = a.label();
@@ -762,7 +827,8 @@ std::vector<u8> build(std::span<const u8> p, std::span<const u8> dump, const Pla
         a.pick(0);
         a.w(0x7c20), a.w(0x7e00);   // moveq #$20, d6; moveq #0, d7
         a.w(0x1639), a.l(0x85c26);  // move.b $85c26, d3
-        a.jsr(players);
+        call_players(players);
+        out(0);
         a.w(0x1839), a.l(ram::kGameFlags);  // move.b $80058, d4
         a.w(0x1a39), a.l(kPlayer1 + 0x30);  // move.b $80850, d5: player 1's move
         down();
@@ -780,7 +846,8 @@ std::vector<u8> build(std::span<const u8> p, std::span<const u8> dump, const Pla
             a.w(0x13c5), a.l(kPlayer1 + 0x30);  // move.b d5, $80850
             a.w(0x13c5), a.l(kPlayer2 + 0x30);
             a.bind(as_was);
-            a.jsr(players + moved[static_cast<size_t>(k)]);
+            call_players(players + moved[static_cast<size_t>(k)]);
+            out(k);
             a.w(0x1039), a.l(ram::kGameFlags);  // move.b $80058, d0
             a.w(0x0800), a.w(3), a.branch(0x6600, keep3);
             a.w(0x0884), a.w(3);  // bclr #3, d4
@@ -800,6 +867,32 @@ std::vector<u8> build(std::span<const u8> p, std::span<const u8> dump, const Pla
         a.w(0x0206), a.w(0x20);             // andi.b #$20, d6
         a.w(0x8006);                        // or.b d6, d0
         a.w(0x13c0), a.l(ram::kGameFlags);  // move.b d0, $80058
+        {
+            const int done = a.label(), end = a.label();
+            a.w(0x4a39), a.l(kOut), a.branch(0x6700, done);                // tst.b out
+            a.w(0x0839), a.w(6), a.l(0x85c26), a.branch(0x6700, end);      // the gauge not empty: at once
+            a.w(0x7200);                                                   // moveq #0, d1: who's to go
+            for (int k = 0; k < pairs; ++k)
+                for (int j = 0; j < 2; ++j) {
+                    const u32 obj = (j ? kPlayer2 : kPlayer1) + kWindowOffset + static_cast<u32>(k) * kPairWindowSize;
+                    const int next = a.label(), going = a.label();
+                    a.w(0x0839), a.w(static_cast<u32>(j)), a.l(obj), a.branch(0x6700, next);  // btst #j, player: in
+                    a.w(0x1039), a.l(obj + 0x30);                                           // move.b its move, d0
+                    a.w(0x0c00), a.w(0x34), a.branch(0x6700, going);                        // cheering, walking off
+                    a.w(0x0c00), a.w(0x38), a.branch(0x6600, next);                         // posing
+                    a.bind(going);
+                    a.w(0x08c1), a.w(static_cast<u32>(k));  // bset #k, d1
+                    a.bind(next);
+                }
+            a.w(0x1039), a.l(kOut), a.w(0x4600), a.w(0xc200);  // move.b out, d0; not.b d0; and.b d0, d1
+            a.branch(0x6700, end);                             // each one going is out
+            a.w(0x5239), a.l(kOutWait);                        // addq.b #1, wait
+            a.w(0x0c39), a.w(kOutMost), a.l(kOutWait);         // cmpi.b #most, wait
+            a.branch(0x6500, done);
+            a.bind(end);
+            a.w(0x08f9), a.w(6), a.l(ram::kGameFlags);  // bset #6, $80058
+            a.bind(done);
+        }
         a.rts();
         call(s.loop + 22, hook);
     }
