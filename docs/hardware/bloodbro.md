@@ -170,11 +170,21 @@ The six-player patches inside it (the continue texts' jsr's at 016b48 and
 0160ce from elsewhere (00195c, 0107ca, 010838, 012d58, 0107d0, 012d66)
 stay as they are: pair 0's.
 
-With three pairs in, the game doesn't keep up with every frame: the play
-loop's count (08004e) misses about 1 frame in 11 over a run of 3000 in
-bloodbroja's first scenes, as the program alone never does. So which
-frames are missed moves with any change in the code's length, and two
-builds of the patch can't be held frame by frame against each other.
+With three pairs in, the 68000 at the PCB's 10 MHz doesn't keep up with
+every frame: the play loop's count (08004e) stands still on a frame the
+loop didn't finish in time. Six players playing each of bloodbroja's 20
+scenes from its start, 2400 frames each (the scenes picked with *New games
+begin at*, everyone firing and walking): 1-2, 1-3, 2-1, 2-3, 2-4, 3-1,
+3-2, 4-1, 4-2 and 5-1 missed 650 to 910 of their frames (a third to half:
+the game at half speed), 3-3, 4-3, 4-4 and 5-4 240 to 400, the others
+below 100, 3-4 none; two players in native mode miss none in 1-2. So with four
+or six players the board runs the 68000 three times as fast
+(`Board::kOverclock`, 30 MHz; the sound keeps the PCB's time), and the
+same runs miss no frame in any scene. Native mode alone: a game of two
+players, and the PCB's program, run at 10 MHz as the PCB does. Which
+frames a slow 68000 misses moves with any change in the code's length, so
+two builds of the patch couldn't be held frame by frame against each
+other at 10 MHz.
 
 The editor's debug tools (see `docs/editor.md`) hook three calls of the
 play loop: the sprite viewer's at 0145b0 (the join's above), the animation

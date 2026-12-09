@@ -282,8 +282,9 @@ void Board::run_frame(const Inputs &in) {
             main_.set_irq_level(4);
         }
         ++lines_;
-        const s64 line_end = lines_ * kLineNum / kLineDen;
-        if (main_cycles() < line_end) main_.run(line_end - main_cycles());
+        const s64 line_end = lines_ * kLineNum / kLineDen * overclock_;
+        const s64 ran = static_cast<s64>(main_.total_cycles() - main_base_);
+        if (ran < line_end) main_.run(line_end - ran);
         sync_sound();
     }
 }
@@ -310,6 +311,16 @@ Board::Board(romset::LoadedSet &set)
     main_.attach(m68k::find_program(main_rom_));
     video_.decode(set.region("txtiles"), set.region("bgtiles"), set.region("sprites"));
     reset();
+    set_overclock(native() && bloodbro::players(main_rom_) > 2 ? kOverclock : 1);
+}
+
+// The time so far kept as it is: the cycles run from here on count as the
+// new clock's.
+void Board::set_overclock(int times) {
+    if (times == overclock_) return;
+    const s64 now = main_cycles();
+    overclock_ = times;
+    main_base_ = main_.total_cycles() - static_cast<u64>(now * times);
 }
 
 Board::~Board() = default;
@@ -439,6 +450,7 @@ void Board::use_program() {
     // the dump would run the dump's, so it's interpreted until it's back.
     if (!trace_ && (!main_.program() || !m68k::program_matches(*main_.program(), main_rom_)))
         main_.attach(m68k::find_program(main_rom_));
+    set_overclock(native() && bloodbro::players(main_rom_) > 2 ? kOverclock : 1);
 }
 
 bool Board::record_demo(int scene, int difficulty) {

@@ -223,6 +223,12 @@ public:
     // picks the pair the RAM holds (0-2), the others kept aside; reading it
     // gives the pair. The sticks and Starts read are the pair's players'.
     static constexpr int kPairs = 3;
+    // With four or six players, the 68000's clock times this: the play loop
+    // runs each pair's players, and with three pairs in, most scenes take
+    // more than the frame the PCB's 10 MHz gives (1-2, 1-3, 2-1, 2-3 to 3-2,
+    // 4-1, 4-2 and 5-1 miss a third to half of their frames). At 30 MHz none
+    // misses one. Native mode alone: the PCB's game keeps its own speed.
+    static constexpr int kOverclock = 3;
     static constexpr u32 kPairPort = 0xe0010;
     // Read: bit 8 + pair, that pair has something going (a player or a shot,
     // or a name to enter), and bit 15 if pair 1 or 2 has; bit 2 x pair + n,
@@ -284,8 +290,14 @@ private:
     std::array<u16, 0x28> crtc_{};  // 0c0000-0c004f
 
     u64 main_base_ = 0;  // the 68000's cycle count at reset
-    // The 68000's cycles since reset; during an instruction, those before it.
-    s64 main_cycles() const { return static_cast<s64>(main_.total_cycles() - main_base_); }
+    // Native mode's four or six players: the 68000 runs this many times as
+    // fast (kOverclock), as each pair runs the players' code again. 1: as
+    // the PCB has it.
+    int overclock_ = 1;
+    void set_overclock(int times);
+    // The 68000's time since reset, in its cycles at the PCB's clock (an
+    // overclocked one's over overclock_); during an instruction, before it.
+    s64 main_cycles() const { return static_cast<s64>(main_.total_cycles() - main_base_) / overclock_; }
     s64 lines_ = 0;
 
     u32 dips_ = 0xffff;
