@@ -4,11 +4,13 @@
 // the tilemaps in video RAM and the sprites on screen.
 #pragma once
 
+#include <array>
 #include <functional>
 #include <memory>
 #include <optional>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "common/types.h"
@@ -672,6 +674,12 @@ struct PlayerLooks {
     std::vector<PlayerLook> game;     // as the dump has them (players 3 on: as four or six players begin)
     std::vector<u32> frames;          // each character's first frame (frame_sprites()), standing
     std::vector<std::string> tints;   // the colours of the players past the program's own two
+    // How the game colours those players: of each character's colour
+    // (game[character].colour), the pens a tint changes, first to last; and
+    // for each tint and character, which of a pen's red, green and blue
+    // (0-2) each of the tinted pen's is.
+    std::array<std::pair<int, int>, 2> tinted_pens{};
+    std::vector<std::array<std::array<int, 3>, 2>> tint_channels;  // [tint][character]
 };
 
 // A string the program prints with its text printer (Inspect::texts()). Its

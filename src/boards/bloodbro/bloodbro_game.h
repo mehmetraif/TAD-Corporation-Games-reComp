@@ -247,6 +247,14 @@ bool set_players(std::span<const u8> program, std::span<const u8> dump, int coun
 // colours are blue, the Indian's red); and each one's number on the HUD in
 // the text palette of that colour.
 inline const std::vector<std::string> kTints = {"Blue", "Red", "Green", "Yellow", "Magenta", "Cyan"};
+// How tint `tint` makes a pen of `character`'s (0 the cowboy, 1 the
+// Indian): which of the pen's red, green and blue (0-2) each of the new
+// one's is. Its own colour keeps them; another has each the brightest (the
+// cowboy's blue, the Indian's red) or the dimmest. The pens of the
+// character's colour it changes (its clothes), first to last: the
+// cowboy's 10-14, the Indian's 0-5.
+std::array<int, 3> tint_channels(int character, int tint);
+std::pair<int, int> tinted_pens(int character);
 // Players 3 to `program`'s count as they look; and as six players gives
 // them at first (3 and 5 the cowboy, green and magenta; 4 and 6 the
 // Indian, yellow and cyan).

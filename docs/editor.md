@@ -809,7 +809,8 @@ players 3 to 6 too, each under its side (player 1's or player 2's), with
 a character and one of six colours: blue, red, green, yellow, magenta,
 cyan. A colour takes the character's own pens and moves their red, green
 and blue around, so the cowboy in red is as bright as the Indian; the
-crosshair takes it too, and so does the player's number on the HUD.
+crosshair takes it too, and so does the player's number on the HUD. The
+picture shows the player in its colour, as the game makes it.
 Players 1 and 2 keep the 16 colours as above. Each pair past the first
 runs a copy of the players' code of its own, with its players'
 characters, so players 3 to 6 can be either, whatever players 1 and 2

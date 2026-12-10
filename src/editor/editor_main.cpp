@@ -470,8 +470,11 @@ private:
     // Drawn with `tex` (one a picture, for several in a frame), or preview_tex_.
     // `box` (x0, y0, x1, y1): the picture's, fixed (for the steps of an
     // animation); else the sprites'.
+    // `recolour`: each pen's colour as it shows (its colour, the pen, and
+    // the ARGB the palette has for it).
+    using Recolour = std::function<u32(u32 colour, int pen, u32 argb)>;
     void sprites_preview(const std::vector<SpriteInfo> &parts, float zoom, Texture *tex = nullptr,
-                         const std::array<int, 4> *box = nullptr);
+                         const std::array<int, 4> *box = nullptr, const Recolour *recolour = nullptr);
     // A traced life's animation, round and round: each frame and attribute
     // it took (SlotLife::changes), for as long as it had it.
     struct LifeLook {
@@ -525,7 +528,7 @@ private:
 
     // Helpers.
     u32 pen_colour(const GfxBank &bank, u32 colour, int pen) const;
-    void tile_pixels(int bank, u32 code, u32 colour, u32 *dst, int pitch, bool backdrop);
+    void tile_pixels(int bank, u32 code, u32 colour, u32 *dst, int pitch, bool backdrop, const Recolour *recolour = nullptr);
     void open_block(const Block &block);
     void select_tile(int bank, u32 code, u32 colour);
     void message(std::string text);
@@ -1371,13 +1374,16 @@ u32 App::pen_colour(const GfxBank &bank, u32 colour, int pen) const {
 }
 
 // One tile into an ARGB picture; the transparent pen shows the backdrop.
-void App::tile_pixels(int bank, u32 code, u32 colour, u32 *dst, int pitch, bool backdrop) {
+void App::tile_pixels(int bank, u32 code, u32 colour, u32 *dst, int pitch, bool backdrop, const Recolour *recolour) {
     const GfxBank &b = doc_.banks()[static_cast<size_t>(bank)];
     const int tw = b.layout.width, th = b.layout.height;
     u8 pens[256];
     doc_.read_tile(bank, code, pens);
     u32 lut[16];
-    for (int p = 0; p < (1 << b.layout.planes); ++p) lut[p] = pen_colour(b, colour, p);
+    for (int p = 0; p < (1 << b.layout.planes); ++p) {
+        lut[p] = pen_colour(b, colour, p);
+        if (recolour && *recolour) lut[p] = (*recolour)(colour, p, lut[p]);
+    }
     for (int y = 0; y < th; ++y)
         for (int x = 0; x < tw; ++x) {
             const u8 pen = pens[y * tw + x];
@@ -6436,7 +6442,8 @@ bool App::life_animation(const SlotLife &life, int scene, float zoom) {
     return true;
 }
 
-void App::sprites_preview(const std::vector<SpriteInfo> &parts, float zoom, Texture *tex, const std::array<int, 4> *box) {
+void App::sprites_preview(const std::vector<SpriteInfo> &parts, float zoom, Texture *tex, const std::array<int, 4> *box,
+                          const Recolour *recolour) {
     const std::vector<GfxBank> &banks = doc_.banks();
     int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
     bool any = box != nullptr;
@@ -6465,7 +6472,7 @@ void App::sprites_preview(const std::vector<SpriteInfo> &parts, float zoom, Text
         if (l.width * l.height > 256) continue;
         for (int r = 0; r < s.h; ++r)
             for (int c = 0; c < s.w; ++c) {
-                tile_pixels(s.bank, s.tiles[static_cast<size_t>(r * s.w + c)], s.colour, tile, l.width, false);
+                tile_pixels(s.bank, s.tiles[static_cast<size_t>(r * s.w + c)], s.colour, tile, l.width, false, recolour);
                 const int tc = s.flip_x ? s.w - 1 - c : c, tr = s.flip_y ? s.h - 1 - r : r;
                 for (int y = 0; y < l.height; ++y)
                     for (int x = 0; x < l.width; ++x) {
@@ -8904,9 +8911,21 @@ void App::players_window() {
             if (tinted) ImGui::TextDisabled(n % 2 ? "player 2's side" : "player 1's side");
             ImGui::TableNextColumn();
             const int who = l.character < 0 ? n % 2 : l.character;
-            // Players 3 on: the character in its own colour, and the tint it takes.
+            // Players 3 on: the character's colour in its tint, as the game
+            // makes it (PlayerLooks::tint_channels).
             const u32 colour = tinted ? static_cast<u32>(players_.game[static_cast<size_t>(who)].colour) : static_cast<u32>(l.colour);
-            sprites_preview(in.frame_sprites(players_.frames[static_cast<size_t>(who)], colour), 2.0f, &player_tex_[static_cast<size_t>(n)]);
+            Recolour recolour;
+            if (tinted && who >= 0 && who < 2 && l.colour >= 0 && l.colour < static_cast<int>(players_.tint_channels.size())) {
+                const std::array<int, 3> m = players_.tint_channels[static_cast<size_t>(l.colour)][static_cast<size_t>(who)];
+                const auto [first, last] = players_.tinted_pens[static_cast<size_t>(who)];
+                recolour = [colour, m, first, last](u32 c, int pen, u32 argb) {
+                    if (c != colour || pen < first || pen > last) return argb;
+                    const u32 rgb[3] = {argb >> 16 & 0xff, argb >> 8 & 0xff, argb & 0xff};
+                    return (argb & 0xff000000u) | rgb[m[0]] << 16 | rgb[m[1]] << 8 | rgb[m[2]];
+                };
+            }
+            sprites_preview(in.frame_sprites(players_.frames[static_cast<size_t>(who)], colour), 2.0f, &player_tex_[static_cast<size_t>(n)],
+                            nullptr, &recolour);
             if (tinted && l.colour >= 0 && l.colour < static_cast<int>(std::size(tint_rgb))) {
                 ImGui::SameLine();
                 ImGui::ColorButton("##tint", tint_rgb[l.colour], ImGuiColorEditFlags_NoTooltip | ImGuiColorEditFlags_NoPicker,

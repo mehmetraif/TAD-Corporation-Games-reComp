@@ -1206,17 +1206,12 @@ std::vector<u8> build(std::span<const u8> p, std::span<const u8> dump, const Pla
     // 0-5), each pen's red, green and blue taken from the pen's own as the
     // player's tint has it (kTints).
     {
-        // Which of a pen's red, green, blue (0-2) each of the new one's is:
-        // the character's own colour as it is; another, each channel the
-        // brightest (the cowboy's blue, the Indian's red) or the dimmest.
+        // Which of a pen's red, green, blue (0-2) each of the new one's is
+        // (tint_channels()).
         using Map = std::array<int, 3>;
-        const auto tint = [](int ch, int t) -> Map {
-            if (t == ch) return {0, 1, 2};
-            const int high = ch ? 0 : 2, low = ch ? 2 : 0, c = kTintChannels[static_cast<size_t>(t)];
-            return {c & 1 ? high : low, c & 2 ? high : low, c & 4 ? high : low};
-        };
+        const auto tint = [](int ch, int t) -> Map { return tint_channels(ch, t); };
         constexpr std::array<std::array<u32, 3>, 2> kCrosshair = {std::array<u32, 3>{0, 1, 2}, std::array<u32, 3>{5, 6, 7}};
-        constexpr std::array<std::pair<u32, u32>, 2> kClothes = {std::pair<u32, u32>{10, 14}, std::pair<u32, u32>{0, 5}};
+        const std::array<std::pair<int, int>, 2> kClothes = {tinted_pens(0), tinted_pens(1)};
         std::array<u32, 2> clothes{};  // each character's palette
         for (int ch = 0; ch < 2; ++ch) {
             clothes[static_cast<size_t>(ch)] = word_at(dump, pp.colour[ch]) & 15u;
@@ -1291,7 +1286,8 @@ std::vector<u8> build(std::span<const u8> p, std::span<const u8> dump, const Pla
                     copy(kPalette, cross, kColours / 4);
                     copy(own, wear, kColours / 4);
                     for (const u32 n : kCrosshair[static_cast<size_t>(ch)]) pen(kPalette + 2 * n, cross + 2 * n, m);
-                    for (u32 n = kClothes[static_cast<size_t>(ch)].first; n <= kClothes[static_cast<size_t>(ch)].second; ++n)
+                    for (u32 n = static_cast<u32>(kClothes[static_cast<size_t>(ch)].first);
+                         n <= static_cast<u32>(kClothes[static_cast<size_t>(ch)].second); ++n)
                         pen(own + 2 * n, wear + 2 * n, m);
                 }
             }
@@ -1587,6 +1583,14 @@ std::vector<PlayersHud> players_hud(std::span<const u8> program) {
     }
     return out;
 }
+
+std::array<int, 3> tint_channels(int character, int tint) {
+    if (tint == character || tint < 0 || static_cast<size_t>(tint) >= kTintChannels.size()) return {0, 1, 2};
+    const int high = character ? 0 : 2, low = character ? 2 : 0, c = kTintChannels[static_cast<size_t>(tint)];
+    return {c & 1 ? high : low, c & 2 ? high : low, c & 4 ? high : low};
+}
+
+std::pair<int, int> tinted_pens(int character) { return character ? std::pair{0, 5} : std::pair{10, 14}; }
 
 PlayerLook six_look(int player) { return {(player - 1) % 2, player - 1}; }
 

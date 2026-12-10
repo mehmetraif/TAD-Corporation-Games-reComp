@@ -3468,6 +3468,8 @@ PlayerLooks player_looks(std::span<const u8> p, std::span<const u8> dump) {
         out.players.insert(out.players.end(), more.begin(), more.end());
         for (int n = 3; n <= count; ++n) out.game.push_back(six_look(n));
         out.tints = kTints;
+        out.tinted_pens = {tinted_pens(0), tinted_pens(1)};
+        for (int t = 0; t < static_cast<int>(kTints.size()); ++t) out.tint_channels.push_back({tint_channels(0, t), tint_channels(1, t)});
     }
     out.found = true;
     return out;
