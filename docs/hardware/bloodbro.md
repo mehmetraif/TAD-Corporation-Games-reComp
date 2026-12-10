@@ -130,7 +130,7 @@ code; tried on bloodbroja only):
 | 01e7d0 | the red bird (its timer at 0859f0 run out, from 01e7ac): a bird (type 41, slot from 01a0cc) for every player in, of every pair, its target (+50) the player in the pair's window (0b0820 + 2000 x pair), and 1200 frames more on the timer for each |
 | 01c676 | type 18's test of the players' moves 8 and c (080850 and 080f10): every player's, in the pairs' windows |
 | 01843c | the script's f7 step (if the players have more than n dynamite: 08086d + 080f2d): pair 0's players' dynamite added up, and each other pair's with a player in (0e0013), then shared out among those pairs, so n is for two players as it was |
-| 000da6 | the sprite list (after 800a0's slots): pairs 1 and 2's players and shots, in each player's colours. For pair n, bank n is made from the program's palettes as they are (so it fades with them) whenever palettes 0-2 aren't as their copy at 08ee00 (bank 3's pens, never shown) has them: the pair's first player's crosshair in palette 0 and clothes in 1, its second's crosshair in 11 and clothes in 2: the crosshair from its side's pens (palette 0's 0-2 for the first player, the cowboy's side, 5-7 for the second, the Indian's side, as the crosshair's shape is the side's, whatever the player's character), the clothes from its character's (the cowboy's 10-14 of his own palette, the Indian's 0-5 of hers), each pen's red, green and blue taken from its own as the player's colour has it (the character's brightest channel, the cowboy's blue or the Indian's red, for the colour's channels, its dimmest for the others; the character's own colour as it is); then each player's sprites get bank n, in those palettes |
+| 000da6 | the sprite list (after 800a0's slots): pairs 1 and 2's players and shots, in each player's colours. For pair n, bank n is made from the program's palettes as they are (so it fades with them) whenever palettes 0-2 aren't as their copy at 08ee00 (bank 3's pens, never shown) has them: the pair's first player's crosshair in palette 0 and clothes in 1, its second's crosshair in 11 and clothes in 2: the crosshair from its side's pens (palette 0's 0-2 for the first player, the cowboy's side, 5-7 for the second, the Indian's side, as the crosshair's shape is the side's, whatever the player's character), the clothes from its character's (the cowboy's 10-14 of his own palette, the Indian's 0-5 of hers), each pen's red, green and blue taken from its own as the player's colour has it (the character's brightest channel, the cowboy's blue or the Indian's red, for the colour's channels, its dimmest for the others; the character's own colour as it is) or, in a colour of its own, made from its brightest and dimmest (below); then each player's sprites get bank n, in those palettes |
 | 0057c8 | a scene's setup of the players: for pairs 1 and 2, a copy that calls the pair's copy of the players' code (its first frames, from 0057f6 and 005896) |
 | 0279e6 | the last boss's million points |
 | 019bd4 | what hits a player at its x |
@@ -144,7 +144,16 @@ each, 0 players being six, and the code's size, then
 each patch's address, length and the bytes it replaced) lets tadedit take
 them out again. The code starts with players 3 to 6's looks: LOOK, then
 each one's character (0 the cowboy, 1 the Indian) and colour (0-5: blue,
-red, green, yellow, magenta, cyan), a byte each. A block without it is
+red, green, yellow, magenta, cyan; 6 a colour of its own), a byte each;
+then, if one has a colour of its own, OWNC and each one's colour (0xRGB,
+4 bits a channel), a word each. A pen in a colour of its own gets, for
+each of its red, green and blue, the pen's dimmest channel plus the
+colour's share (0-15 fifteenths, rounded) of how far its brightest is
+over it, the cowboy's brightest blue and dimmest red, the Indian's the
+other way (the six colours are the shares 0 and 15); its number on the
+HUD takes the text palette of the nearest of the six, or text palette 7
+(the game's grey, white to 999) for a grey: the text layer's 16 palettes
+have none to spare. A block without LOOK is
 from before players 3 to 6 had looks of their own, and they look as the
 game has them: 3 a green cowboy, 4 a yellow Indian, 5 a magenta cowboy, 6
 a cyan Indian.

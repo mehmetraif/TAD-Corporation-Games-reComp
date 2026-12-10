@@ -3483,6 +3483,8 @@ PlayerLooks player_looks(std::span<const u8> p, std::span<const u8> dump) {
         out.tinted_pens = {tinted_pens(0), tinted_pens(1)};
         out.crosshair_pens = {crosshair_pens(0), crosshair_pens(1)};
         for (int t = 0; t < static_cast<int>(kTints.size()); ++t) out.tint_channels.push_back({tint_channels(0, t), tint_channels(1, t)});
+        out.custom = true;
+        out.custom_channels = {custom_channels(0), custom_channels(1)};
     }
     out.found = true;
     return out;

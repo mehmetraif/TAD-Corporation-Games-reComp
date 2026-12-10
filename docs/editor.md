@@ -809,7 +809,15 @@ players 3 to 6 too, each under its side (player 1's or player 2's), with
 a character and one of six colours: blue, red, green, yellow, magenta,
 cyan. A colour takes the character's own pens and moves their red, green
 and blue around, so the cowboy in red is as bright as the Indian; the
-crosshair takes it too, and so does the player's number on the HUD. The
+crosshair takes it too, and so does the player's number on the HUD.
+*Custom* gives the player a colour of its own: *Red Green Blue*, 0 to 15
+each as the hardware has them, says how much of each the brightest pens
+get (each pen keeps its shade: a channel at 0 is as dark as the pen's
+dimmest, at 15 as bright as its brightest; the six colours are the ones
+with each 0 or 15). The picture follows the sliders, and the game takes
+the colour once they're let go. The number on the HUD takes the nearest
+of the six, or grey for a grey: the text layer has no palette to spare.
+The
 picture shows the player in its colour, as the game makes it, and its
 crosshair beside it, blinking between its two frames as in the game. The
 crosshair is its side's (player 1's side has one shape, player 2's

@@ -252,6 +252,15 @@ bool set_players(std::span<const u8> program, std::span<const u8> dump, int coun
 // colours are blue, the Indian's red); and each one's number on the HUD in
 // the text palette of that colour.
 inline const std::vector<std::string> kTints = {"Blue", "Red", "Green", "Yellow", "Magenta", "Cyan"};
+// A colour of the player's own (PlayerLook::colour kCustom, past kTints;
+// PlayerLook::rgb the colour): each tinted pen's channels custom_channel()
+// of the pen's brightest and dimmest, as custom_channels() says, and the
+// colour's. Its number on the HUD takes the text palette of the tint
+// nearest it, or the game's grey one (text palette 7) for a grey
+// (nearest_tint() -1): the text layer's 16 palettes have none to spare.
+inline constexpr int kCustom = 6;
+std::pair<int, int> custom_channels(int character);  // brightest, dimmest: the cowboy's blue and red, the Indian's red and blue
+int nearest_tint(u32 rgb);
 // How tint `tint` makes a pen of `character`'s (0 the cowboy, 1 the
 // Indian): which of the pen's red, green and blue (0-2) each of the new
 // one's is. Its own colour keeps them; another has each the brightest (the

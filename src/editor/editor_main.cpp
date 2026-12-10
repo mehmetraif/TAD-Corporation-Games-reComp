@@ -8918,10 +8918,25 @@ void App::players_window() {
             // makes it (PlayerLooks::tint_channels).
             const u32 colour = tinted ? static_cast<u32>(players_.game[static_cast<size_t>(who)].colour) : static_cast<u32>(l.colour);
             const bool tint_known = tinted && l.colour >= 0 && l.colour < static_cast<int>(players_.tint_channels.size());
-            // Pens `first` to `last` of colour `of` in the player's tint, as
-            // a pen of `side`'s character (0 the cowboy, 1 the Indian) takes it.
+            const bool custom = tinted && players_.custom && l.colour == static_cast<int>(players_.tints.size());
+            // Pens `first` to `last` of colour `of` in the player's tint (or
+            // colour of its own), as a pen of `side`'s character (0 the
+            // cowboy, 1 the Indian) takes it.
             const auto tint = [&](int side, u32 of, std::pair<int, int> pens) -> Recolour {
-                if (!tint_known || side < 0 || side > 1) return {};
+                if ((!tint_known && !custom) || side < 0 || side > 1) return {};
+                if (custom) {
+                    const auto [high, low] = players_.custom_channels[static_cast<size_t>(side)];
+                    const u32 own = l.rgb;
+                    return [of, pens, high, low, own](u32 c, int pen, u32 argb) {
+                        if (c != of || pen < pens.first || pen > pens.second) return argb;
+                        // As the game has them: 4 bits a channel.
+                        const u32 v[3] = {(argb >> 16 & 0xff) / 17, (argb >> 8 & 0xff) / 17, (argb & 0xff) / 17};
+                        u32 out = argb & 0xff000000u;
+                        for (int o = 0; o < 3; ++o)
+                            out |= 17 * custom_channel(v[high], v[low], own >> (8 - 4 * o) & 15) << (16 - 8 * o);
+                        return out;
+                    };
+                }
                 const std::array<int, 3> m = players_.tint_channels[static_cast<size_t>(l.colour)][static_cast<size_t>(side)];
                 return [of, m, pens](u32 c, int pen, u32 argb) {
                     if (c != of || pen < pens.first || pen > pens.second) return argb;
@@ -8941,9 +8956,11 @@ void App::players_window() {
                 ImGui::SameLine();
                 sprites_preview(in.frame_sprites(frame, 0), 2.0f, &cross_tex_[static_cast<size_t>(n)], nullptr, &cross);
             }
-            if (tinted && l.colour >= 0 && l.colour < static_cast<int>(std::size(tint_rgb))) {
+            if (tinted && (custom || (l.colour >= 0 && l.colour < static_cast<int>(std::size(tint_rgb))))) {
                 ImGui::SameLine();
-                ImGui::ColorButton("##tint", tint_rgb[l.colour], ImGuiColorEditFlags_NoTooltip | ImGuiColorEditFlags_NoPicker,
+                const ImVec4 swatch = custom ? ImVec4((l.rgb >> 8 & 15) / 15.0f, (l.rgb >> 4 & 15) / 15.0f, (l.rgb & 15) / 15.0f, 1)
+                                             : tint_rgb[l.colour];
+                ImGui::ColorButton("##tint", swatch, ImGuiColorEditFlags_NoTooltip | ImGuiColorEditFlags_NoPicker,
                                    ImVec2(14 * scale_, 14 * scale_));
             }
             ImGui::TableNextColumn();
@@ -8962,18 +8979,40 @@ void App::players_window() {
             ImGui::SetNextItemWidth(140 * scale_);
             if (tinted) {
                 const std::vector<std::string> &tints = players_.tints;
-                const bool known = l.colour >= 0 && l.colour < static_cast<int>(tints.size());
-                if (ImGui::BeginCombo("Colour", known ? tints[static_cast<size_t>(l.colour)].c_str() : "?")) {
-                    for (int t = 0; t < static_cast<int>(tints.size()); ++t)
+                const int own = static_cast<int>(tints.size());  // past the tints: a colour of its own
+                const bool known = l.colour >= 0 && l.colour < own;
+                if (ImGui::BeginCombo("Colour", known ? tints[static_cast<size_t>(l.colour)].c_str() : custom ? "Custom" : "?")) {
+                    for (int t = 0; t < own; ++t)
                         if (ImGui::Selectable(tints[static_cast<size_t>(t)].c_str(), t == l.colour) && t != l.colour) {
                             l.colour = t;
                             done = "Player " + std::to_string(n + 1) + " in " + tints[static_cast<size_t>(t)] + ".";
                         }
+                    if (players_.custom && ImGui::Selectable("Custom", custom) && !custom) {
+                        // From the tint it had: its channels full, the rest none.
+                        static constexpr u32 kFull[] = {0x00f, 0xf00, 0x0f0, 0xff0, 0xf0f, 0x0ff};
+                        if (known && l.colour < static_cast<int>(std::size(kFull))) l.rgb = kFull[l.colour];
+                        l.colour = own;
+                        done = "Player " + std::to_string(n + 1) + " in a colour of its own.";
+                    }
                     ImGui::EndCombo();
                 }
                 ImGui::SetItemTooltip("Its character's colours in this tint: each of their red, green and blue the "
-                                      "brightest of them or the dimmest. Four or six players begin with it %s.",
+                                      "brightest of them or the dimmest. Custom: a colour of its own. Four or six "
+                                      "players begin with it %s.",
                                       players_.tints[static_cast<size_t>(players_.game[static_cast<size_t>(n)].colour)].c_str());
+                if (custom) {
+                    // The picture follows the sliders; the ROM takes it once they're let go.
+                    int c[3] = {static_cast<int>(l.rgb >> 8 & 15), static_cast<int>(l.rgb >> 4 & 15), static_cast<int>(l.rgb & 15)};
+                    ImGui::SetNextItemWidth(140 * scale_);
+                    if (ImGui::SliderInt3("Red Green Blue", c, 0, 15))
+                        l.rgb = static_cast<u32>(c[0]) << 8 | static_cast<u32>(c[1]) << 4 | static_cast<u32>(c[2]);
+                    if (ImGui::IsItemDeactivatedAfterEdit()) done = "Player " + std::to_string(n + 1) + "'s colour changed.";
+                    ImGui::SetItemTooltip("Its colour, 0 to 15 a channel, as the hardware has them. Each of its "
+                                          "character's tinted pens (and its crosshair's) gets the pen's dimmest channel "
+                                          "plus this much of how far its brightest is over it: 15 the brightest, 0 the "
+                                          "dimmest. Its number on the HUD takes the nearest of the six tints, or grey "
+                                          "(the text layer has no palette to spare).");
+                }
             } else {
                 // The picture follows the slider; the ROM takes it once it's let go.
                 ImGui::SliderInt("Colour", &l.colour, 0, 15);

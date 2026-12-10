@@ -36,6 +36,8 @@ constexpr u32 kHudTop = 0x8d880;  // the text layer's top line (1UP, TOP, 2UP)
 // 1UP's and 2UP's own letters not used: they have pens the others don't).
 // Players 1 and 2 are blue and red.
 constexpr std::array<u32, 6> kTextColour = {0x1000, 0x5000, 0x4000, 0x2000, 0x3000, 0x6000};
+// A grey one (white to 999): a player's in a grey colour of its own.
+constexpr u32 kGreyText = 0x7000;
 // Each tint's channels: bit 0 red, 1 green, 2 blue.
 constexpr std::array<int, 6> kTintChannels = {4, 1, 2, 3, 5, 6};
 // RAM of the board's that nothing else uses: palette RAM past the pens any
@@ -54,11 +56,15 @@ constexpr u32 kOutMost = 120;
 // (a long), then each patch (where, how long, then the bytes it had), then
 // the code. The code begins with players 3 to 6's looks: kLooksMagic, then
 // each one's character and tint, a byte each (a block from before they had
-// them has none: they look as six_look() says).
+// them has none: they look as six_look() says); then, if one has a colour
+// of its own (kCustom), kOwnMagic and each one's colour, 0xRGB, a word
+// each.
 constexpr std::array<u8, 6> kSixMagic = {'T', 'A', 'D', 'S', 'I', 'X'};
 constexpr u32 kSixHead = 12, kSixPatch = 24, kSixMost = 16;
 constexpr std::array<u8, 4> kLooksMagic = {'L', 'O', 'O', 'K'};
 constexpr u32 kLooksSize = 12;
+constexpr std::array<u8, 4> kOwnMagic = {'O', 'W', 'N', 'C'};
+constexpr u32 kOwnSize = 12;
 
 u16 word_at(std::span<const u8> p, u32 a) { return a + 1 < p.size() ? static_cast<u16>(p[a] << 8 | p[a + 1]) : 0; }
 u32 long_at(std::span<const u8> p, u32 a) { return static_cast<u32>(word_at(p, a)) << 16 | word_at(p, a + 2); }
@@ -194,12 +200,15 @@ std::optional<Block> six_block(std::span<const u8> p) {
     }
     const u32 code = b.block + kSixHead + kSixPatch * n;
     const bool looks = code + kLooksSize <= b.end && std::equal(kLooksMagic.begin(), kLooksMagic.end(), p.begin() + code);
+    const u32 own = code + kLooksSize;
+    const bool owns = looks && own + kOwnSize <= b.end && std::equal(kOwnMagic.begin(), kOwnMagic.end(), p.begin() + own);
     for (int i = 3; i <= b.players; ++i) {
         PlayerLook l = six_look(i);
         if (looks) {
             const u32 at = code + 4 + 2 * static_cast<u32>(i - 3);
             l.character = p[at] & 1;
-            l.colour = p[at + 1] < kTints.size() ? p[at + 1] : l.colour;
+            l.colour = p[at + 1] < kTints.size() || (owns && p[at + 1] == kCustom) ? p[at + 1] : l.colour;
+            if (l.colour == kCustom) l.rgb = word_at(p, own + 4 + 2 * static_cast<u32>(i - 3)) & 0xfffu;
         }
         b.looks.push_back(l);
     }
@@ -209,7 +218,9 @@ std::optional<Block> six_block(std::span<const u8> p) {
 // The text palette of player n's (from 0) number.
 u32 text_colour(int n, const std::vector<PlayerLook> &looks) {
     if (n < 2 || static_cast<size_t>(n - 2) >= looks.size()) return kTextColour[static_cast<size_t>(n)];
-    return kTextColour[static_cast<size_t>(looks[static_cast<size_t>(n - 2)].colour)];
+    const PlayerLook &l = looks[static_cast<size_t>(n - 2)];
+    const int t = l.colour == kCustom ? nearest_tint(l.rgb) : l.colour;
+    return t < 0 ? kGreyText : kTextColour[static_cast<size_t>(t)];
 }
 
 // The program without six players' patches and block.
@@ -764,6 +775,13 @@ std::vector<u8> build(std::span<const u8> p, std::span<const u8> dump, const Pla
         a.code.push_back(static_cast<u8>(l.character));
         a.code.push_back(static_cast<u8>(l.colour));
     }
+    if (std::any_of(looks.begin(), looks.end(), [](const PlayerLook &l) { return l.colour == kCustom; })) {
+        a.bytes(kOwnMagic);
+        for (int n = 3; n <= 6; ++n) {
+            const size_t i = static_cast<size_t>(n - 3);
+            a.w(i < looks.size() && looks[i].colour == kCustom ? looks[i].rgb & 0xfffu : 0u);
+        }
+    }
     const std::optional<PlayersCode> pc = players_code(p, players);
     const PlayerPlaces pp = player_places(dump);
     if (!pc || !pp.found) {
@@ -1234,6 +1252,41 @@ std::vector<u8> build(std::span<const u8> p, std::span<const u8> dump, const Pla
             }
             a.w(0x33c1), a.l(to);  // move.w d1, to
         };
+        // A pen in a colour of its own (kCustom): each channel the pen's
+        // dimmest plus the colour's share of how much its brightest is
+        // over it (custom_channel(), custom_channels() of character `ch`).
+        const auto own_pen = [&](u32 from, u32 to, int ch, u32 rgb) {
+            const auto [high, low] = custom_channels(ch);
+            a.w(0x48e7), a.w(0x1800);  // movem.l d3-d4, -(sp)
+            a.w(0x3039), a.l(from);    // move.w from, d0
+            a.w(0x7200);               // moveq #0, d1
+            a.w(0x3600);               // move.w d0, d3
+            if (high) a.w(0xe04b | (static_cast<u32>(4 * high) & 7) << 9);  // lsr.w #n, d3
+            a.w(0x0243), a.w(0xf);     // andi.w #$f, d3
+            a.w(0x3800);               // move.w d0, d4
+            if (low) a.w(0xe04c | (static_cast<u32>(4 * low) & 7) << 9);    // lsr.w #n, d4
+            a.w(0x0244), a.w(0xf);     // andi.w #$f, d4
+            a.w(0x9644);               // sub.w d4, d3
+            a.w(0x6402), a.w(0x7600);  // bcc.s +2; moveq #0, d3 (dimmer than the dimmest: none over it)
+            for (int o = 0; o < 3; ++o) {
+                const u32 share = rgb >> (8 - 4 * o) & 15;  // red, green, blue
+                if (!share) {
+                    a.w(0x3404);  // move.w d4, d2
+                } else {
+                    a.w(0x3403);  // move.w d3, d2
+                    if (share < 15) {
+                        a.w(0xc4fc), a.w(share);  // mulu.w #share, d2
+                        a.w(0x5e42);              // addq.w #7, d2
+                        a.w(0x84fc), a.w(15);     // divu.w #15, d2
+                    }
+                    a.w(0xd444);  // add.w d4, d2
+                }
+                if (o) a.w(0xe14a | (static_cast<u32>(4 * o) & 7) << 9);  // lsl.w #n, d2
+                a.w(0x8242);  // or.w d2, d1
+            }
+            a.w(0x33c1), a.l(to);      // move.w d1, to
+            a.w(0x4cdf), a.w(0x0018);  // movem.l (sp)+, d3-d4
+        };
         const auto copy = [&](u32 from, u32 to, int longs) {
             const int loop = a.label();
             a.w(0x41f9), a.l(from), a.w(0x43f9), a.l(to);              // lea from, a0; lea to, a1
@@ -1280,19 +1333,24 @@ std::vector<u8> build(std::span<const u8> p, std::span<const u8> dump, const Pla
                 const u32 bank = kPalette + static_cast<u32>(k) * kBank;
                 for (int j = 0; j < 2; ++j) {
                     const int ch = character(k, j);
-                    const int colour = looks[static_cast<size_t>(2 * k + j - 2)].colour;
+                    const PlayerLook &look = looks[static_cast<size_t>(2 * k + j - 2)];
+                    const int colour = look.colour;
                     const Map m = tint(ch, colour);
+                    // Pen `n` of `from` into `to`, as character `of`'s.
+                    const auto make = [&](u32 from, u32 to, u32 n, int of) {
+                        if (colour == kCustom) own_pen(from + 2 * n, to + 2 * n, of, look.rgb);
+                        else pen(from + 2 * n, to + 2 * n, of == ch ? m : tint(of, colour));
+                    };
                     const u32 own = kPalette + clothes[static_cast<size_t>(ch)] * kColours;
                     const u32 cross = bank + (j ? 11 : 0) * kColours, wear = bank + (j ? 2 : 1) * kColours;
                     copy(kPalette, cross, kColours / 4);
                     copy(own, wear, kColours / 4);
                     // The crosshair is the side's (j), whatever the character.
                     const auto [cross_first, cross_last] = crosshair_pens(j);
-                    for (int n = cross_first; n <= cross_last; ++n)
-                        pen(kPalette + 2 * static_cast<u32>(n), cross + 2 * static_cast<u32>(n), tint(j, colour));
+                    for (int n = cross_first; n <= cross_last; ++n) make(kPalette, cross, static_cast<u32>(n), j);
                     for (u32 n = static_cast<u32>(kClothes[static_cast<size_t>(ch)].first);
                          n <= static_cast<u32>(kClothes[static_cast<size_t>(ch)].second); ++n)
-                        pen(own + 2 * n, wear + 2 * n, m);
+                        make(own, wear, n, ch);
                 }
             }
             a.bind(same);
@@ -1596,6 +1654,24 @@ std::array<int, 3> tint_channels(int character, int tint) {
 
 std::pair<int, int> tinted_pens(int character) { return character ? std::pair{0, 5} : std::pair{10, 14}; }
 
+std::pair<int, int> custom_channels(int character) { return character ? std::pair{0, 2} : std::pair{2, 0}; }
+
+int nearest_tint(u32 rgb) {
+    const int c[3] = {static_cast<int>(rgb >> 8 & 15), static_cast<int>(rgb >> 4 & 15), static_cast<int>(rgb & 15)};
+    const int most = std::max({c[0], c[1], c[2]}), least = std::min({c[0], c[1], c[2]});
+    if (3 * (most - least) <= most) return -1;  // grey (black and white too)
+    int best = 0, best_far = 1 << 30;
+    for (int t = 0; t < static_cast<int>(kTintChannels.size()); ++t) {
+        int far = 0;
+        for (int o = 0; o < 3; ++o) {
+            const int d = 15 * c[o] - (kTintChannels[static_cast<size_t>(t)] >> o & 1 ? 15 * most : 0);
+            far += d * d;
+        }
+        if (far < best_far) best = t, best_far = far;
+    }
+    return best;
+}
+
 std::pair<int, int> crosshair_pens(int side) { return side ? std::pair{5, 7} : std::pair{0, 2}; }
 
 PlayerLook six_look(int player) { return {(player - 1) % 2, player - 1}; }
@@ -1625,8 +1701,8 @@ bool set_players(std::span<const u8> p, std::span<const u8> dump, int count, con
         return false;
     }
     for (const PlayerLook &l : looks)
-        if (l.character < 0 || l.character > 1 || l.colour < 0 || static_cast<size_t>(l.colour) >= kTints.size()) {
-            error = "A player's character is 1 or 2, its colour one of six.";
+        if (l.character < 0 || l.character > 1 || l.colour < 0 || l.colour > kCustom || l.rgb > 0xfff) {
+            error = "A player's character is 1 or 2, its colour one of six or its own (0xRGB).";
             return false;
         }
     // Where the HUD has the players' blocks, kept if the count is the same.

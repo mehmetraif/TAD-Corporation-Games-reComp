@@ -666,6 +666,9 @@ struct BonusCans {
 struct PlayerLook {
     int character = 0;  // whose animations: 0 player 1's, 1 player 2's; -1 mixed (the ROM edited otherwise)
     int colour = 0;     // its sprites' colour, 0-15; past the program's own players, an index in PlayerLooks::tints
+    // Past the program's own players, with colour tints.size(): a colour
+    // of its own (PlayerLooks::custom), 0xRGB, 4 bits a channel.
+    u32 rgb = 0;
     bool operator==(const PlayerLook &) const = default;
 };
 struct PlayerLooks {
@@ -687,7 +690,20 @@ struct PlayerLooks {
     // that side's (tint_channels[tint][side]).
     std::vector<std::vector<u32>> crosshairs;
     std::array<std::pair<int, int>, 2> crosshair_pens{};
+    // Whether those players can have a colour of their own past the tints
+    // (PlayerLook::rgb): each tinted pen's red, green and blue then
+    // custom_channel() of the pen's brightest and dimmest channel (0 red, 1
+    // green, 2 blue), as each character (or side, for the crosshair) has
+    // them, and the colour's own (the tints are the colours with each 0 or
+    // 15).
+    bool custom = false;
+    std::array<std::pair<int, int>, 2> custom_channels{};  // [character]: brightest, dimmest
 };
+
+// A channel (0-15) of a pen in a colour of a player's own
+// (PlayerLooks::custom): the pen's dimmest channel `low` plus `share`
+// fifteenths of how much its brightest `high` is over it, rounded.
+inline u32 custom_channel(u32 high, u32 low, u32 share) { return high < low ? low : low + ((high - low) * share + 7) / 15; }
 
 // A string the program prints with its text printer (Inspect::texts()). Its
 // bytes: 00-0f set the colour of the characters after them, any other is a

@@ -1952,6 +1952,25 @@ int main() {
                   bloodbro::six_look(5) == PlayerLook{0, 4} && bloodbro::six_look(6) == PlayerLook{1, 5} &&
                   bloodbro::six_looks(none).empty(),
               "players 3-6: green cowboy, yellow Indian, magenta cowboy, cyan Indian");
+        // A colour of its own: each channel the pen's dimmest plus the
+        // colour's share of how far its brightest is over it; the tints are
+        // the shares 0 and 15.
+        check(bloodbro::kCustom == static_cast<int>(bloodbro::kTints.size()) &&
+                  bloodbro::custom_channels(0) == std::pair{2, 0} && bloodbro::custom_channels(1) == std::pair{0, 2},
+              "Custom past the six tints; the cowboy's brightest blue and dimmest red, the Indian's the other way");
+        check(custom_channel(14, 4, 15) == 14 && custom_channel(14, 4, 0) == 4 && custom_channel(14, 4, 8) == 9 &&
+                  custom_channel(3, 5, 15) == 5,
+              "a channel: from the dimmest (share 0) to the brightest (15), the dimmest if the brightest is under it");
+        for (int t = 0; t < 6; ++t) {
+            const std::array<int, 3> m = bloodbro::tint_channels(0, t);
+            const u32 full = (m[0] == 2 ? 0xf00u : 0u) | (m[1] == 2 ? 0x0f0u : 0u) | (m[2] == 2 ? 0x00fu : 0u);
+            bool same = true;
+            for (int o = 0; o < 3; ++o) same &= custom_channel(14, 4, full >> (8 - 4 * o) & 15) == (m[o] == 2 ? 14u : 4u);
+            check(t == 0 || same, "a tint is a colour of its own with each channel 0 or 15 (the cowboy's pens)");
+        }
+        check(bloodbro::nearest_tint(0xf80) == 3 && bloodbro::nearest_tint(0xe22) == 1 && bloodbro::nearest_tint(0x0f8) == 5 &&
+                  bloodbro::nearest_tint(0x888) == -1 && bloodbro::nearest_tint(0x000) == -1 && bloodbro::nearest_tint(0xfff) == -1,
+              "the HUD number: the nearest tint (orange yellow, red red, sea green cyan), grey for greys");
     }
 
     std::printf("bloodbro: free space in native mode\n");
