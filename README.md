@@ -5,8 +5,11 @@ Native programs for the arcade games of TAD Corporation (1987-1990):
 [OSD/OS](https://github.com/mehmetraif/OSD-OS) runs on.
 
 **Bring your own ROMs.** This repository holds no ROM data, graphics, sound or
-game code. Its programs read your own dumps of your own boards, check them by
-CRC32, and play them. Don't open issues asking for ROMs.
+game code (the screenshots are of its programs playing a dump). Its programs
+read your own dumps of your own boards, check them by CRC32, and play them.
+Don't open issues asking for ROMs.
+
+![tadedit playing Blood Bros. 1-1: the game with its hit boxes and the scene's layout, the scene's enemy script, and the timeline with a row for each enemy](docs/images/bloodbro-scene.png)
 
 ## Status
 
@@ -134,6 +137,10 @@ The programs then say `68000: native code generated from …` at start; `--inter
 ## Editing: tadedit
 
 ![tadedit: the game running with its sprites outlined, the sprite tiles, the editor with a sprite open, the tilemaps, the sprite list and the palette](docs/images/tadedit.png)
+
+![Blood Bros. in tadedit, Enemy moves: the enemy picked on the timeline, its way across the scene with its pictures along it, and its numbers in the Enemy window](docs/images/bloodbro-enemy-moves.png)
+
+![Blood Bros. in tadedit, the Flow window: stage 1's card picked, and the game on it](docs/images/bloodbro-flow.png)
 
 `tadedit` plays a game and edits its graphics while it runs: sprites, background and foreground tiles, text. Every stroke shows in the running game at once. Your edits are saved as a patch (`.tadpatch`) that the programs apply with `--patch`, as a ROM zip named after your mod (`bloodbro-MyMod-1.0.zip`, *File > Save as ROM*), or as ROM files to burn EPROMs. A native-mode mod (six players, regions grown past the PCB's) saves as a ROM zip too: the room past the PCB's goes in `maincpu.native` and `sprites.native` beside the ROM files, and the TAD reComp programs, `tadedit` and the libretro core play it with `--roms` alone (a PCB or MAME can't). Your dumps are never changed.
 

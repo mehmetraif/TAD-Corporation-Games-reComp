@@ -2498,6 +2498,9 @@ void App::game_window() {
     const ImVec2 origin(corner.x + (w * grow_x - w) / 2, corner.y + (h * grow_y - h) / 2);
     ImDrawList *dl = ImGui::GetWindowDrawList();
     dl->AddRectFilled(corner, ImVec2(corner.x + w * grow_x, corner.y + h * grow_y), IM_COL32(12, 12, 16, 255));
+    // What's drawn over the game stays in the picture and its margin: a box
+    // far off it (a hit box, a mark) doesn't cover the buttons above.
+    dl->PushClipRect(corner, ImVec2(corner.x + w * grow_x, corner.y + h * grow_y), true);
     add_pixels(dl, game_tex_.id(), origin, ImVec2(origin.x + w, origin.y + h));
     dl->AddRect(ImVec2(origin.x - 1, origin.y - 1), ImVec2(origin.x + w + 1, origin.y + h + 1), IM_COL32(255, 255, 255, 160));
     const float sx = w / v.width, sy = h / v.height;
@@ -2655,6 +2658,7 @@ void App::game_window() {
         dl->AddRect(a, b, IM_COL32(255, 255, 255, 120), 3);
         dl->AddText(ImVec2(a.x + (bw - ts.x) / 2, a.y + 4), IM_COL32_WHITE, text);
     }
+    dl->PopClipRect();
     ImGui::End();
 }
 
