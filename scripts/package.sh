@@ -97,9 +97,10 @@ cp "$source_dir/LICENSE" "$source_dir/NOTICE" "$source_dir/README.md" "$notes/"
 } > "$notes/SOURCE.txt"
 if [ "$system" = macOS ]; then
     # Signed ad hoc, each program and then the app: Apple silicon runs no
-    # program without a signature.
+    # program without a signature. The app's own program, tadedit, is signed
+    # with the app, which needs the others signed first.
     for program in "$app"/Contents/MacOS/* "$top"/libretro/tadrecomp_libretro.dylib; do
-        codesign --force --sign - "$program"
+        [ "$program" = "$app/Contents/MacOS/tadedit" ] || codesign --force --sign - "$program"
     done
     codesign --force --sign - "$app"
 fi
