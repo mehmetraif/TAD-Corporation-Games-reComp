@@ -419,6 +419,12 @@ struct Places {
     // 014ece).
     u32 names = 0, names_end = 0;
     std::array<u32, 2> name_blanks{}, name_prompt{}, name_cleared{}, name_clock{};
+    // The title's Starts (010772, each frame of the attract screens): what
+    // it clears as a game begins (019fb0: every object) and what puts each
+    // player in (016052, 0160ce). None: players 3 to 6 come in once the
+    // game plays.
+    u32 title = 0, clear = 0;
+    std::array<u32, 2> come_in{};
     // The tests of what the players' shots hit, and what they pick up, with
     // what each leaves when one does (callers of the others don't read Z).
     struct Hit {
@@ -646,6 +652,20 @@ std::optional<Places> find_places(std::span<const u8> p, std::string &error) {
             }
         else
             s.names_end = 0;
+    }
+    // The title's Starts: move.b $8002d, d0; moveq #0, d1; btst #4, $80000;
+    // beq.b; btst #7, $8002a; bne.b; cmpi.b #2, d0; bcs.b; addq.w #1,
+    // $8003e; moveq #2, d1; move.b #0, $80058; bset #7, #2, #1, #0 $80058;
+    // jsr clear; jsr player 1 in; jsr player 2 in
+    const auto title = find_all(p, {0x10, 0x39, 0x00, 0x08, 0x00, 0x2d, 0x72, 0x00, 0x08, 0x39, 0x00, 0x04, 0x00, 0x08,
+                                    0x00, 0x00, 0x67, -1,   0x08, 0x39, 0x00, 0x07, 0x00, 0x08, 0x00, 0x2a, 0x66, -1,
+                                    0x0c, 0x00, 0x00, 0x02, 0x65, -1,   0x52, 0x79, 0x00, 0x08, 0x00, 0x3e, 0x72, 0x02,
+                                    0x13, 0xfc, 0x00, 0x00, 0x00, 0x08, 0x00, 0x58});
+    if (title.size() == 1 && word_at(p, title[0] + 0x52) == 0x4eb9 && word_at(p, title[0] + 0x58) == 0x4eb9 &&
+        word_at(p, title[0] + 0x5e) == 0x4eb9) {
+        s.title = title[0];
+        s.clear = long_at(p, title[0] + 0x54);
+        s.come_in = {long_at(p, title[0] + 0x5a), long_at(p, title[0] + 0x60)};
     }
     if (!s.join || !s.starts || !s.draw || !s.scene || !s.target || !s.points || !s.hit_player || s.hits.empty() ||
         !s.waiting[0] || !s.waiting[1] || !s.hud_texts[0] || !s.hud_texts[1] || !s.hud_texts[2] || !s.keep_top || !s.bird ||
@@ -908,6 +928,66 @@ std::vector<u8> build(std::span<const u8> p, std::span<const u8> dump, const Pla
         a.bind(out);
         a.rts();
         call(s.loop + 6, hook);
+    }
+    // At the title, players 3 to 6's Starts too (the title reads pair 0's:
+    // 1 brings player 1 in, 2 both): with a credit (two if the coinage
+    // asks, 08002a bit 6; none with free play, bit 7), a Start of a pair
+    // past the first takes it and puts its player in, as the title's Start
+    // 1 does player 1 (its RAM cleared, its pair's copy of 016052 or 0160ce,
+    // a score of 0); and if the game isn't on its way yet (085aea bit 7), it
+    // begins as with Start 1, with pair 0's players out.
+    if (s.title && in_code(s.come_in[0]) && in_code(s.come_in[1]) && pairs > 1) {
+        constexpr u32 kCredits = 0x8002d, kCoinage = 0x8002a, kLeave = 0x85aea, kButtons = 0x80000;
+        constexpr std::array<u32, 2> kStarted = {0x8003c, 0x8003e}, kScore = {0x85be4, 0x85bf6};
+        const u32 hook = a.here();
+        a.push_pair();
+        a.push_all();
+        for (int k = 1; k < pairs; ++k) {
+            a.pick(k);
+            a.jsr(s.starts);
+            for (int j = 0; j < 2; ++j) {
+                const int none = a.label(), pay = a.label(), on = a.label(), clear = a.label();
+                const u32 player = j ? kPlayer2 : kPlayer1;
+                a.w(0x0839), a.w(static_cast<u32>(3 + j)), a.l(kButtons), a.branch(0x6700, none);  // btst #3+j, $80000: its Start
+                a.w(0x4a39), a.l(player), a.branch(0x6600, none);                                  // tst.b player: in already
+                a.w(0x7200);                                                                       // moveq #0, d1
+                a.w(0x0839), a.w(7), a.l(kCoinage), a.branch(0x6600, pay);                         // btst #7: free play
+                a.w(0x7201);                                                                       // moveq #1, d1
+                a.w(0x0839), a.w(6), a.l(kCoinage), a.w(0x6702), a.w(0x7202);                      // btst #6; beq.s; moveq #2, d1
+                a.w(0x1039), a.l(kCredits);                                                        // move.b credits, d0
+                a.w(0xb200), a.branch(0x6200, none);                                               // cmp.b d0, d1; bhi.w none
+                a.w(0x5279), a.l(kStarted[static_cast<size_t>(j)]);                                // addq.w #1, its count
+                a.bind(pay);
+                a.w(0x1039), a.l(kCredits);  // move.b credits, d0
+                a.flags(4);
+                a.w(0x8101);                 // sbcd d1, d0
+                a.w(0x13c0), a.l(kCredits);  // move.b d0, credits
+                a.w(0x0839), a.w(7), a.l(kLeave), a.branch(0x6600, on);  // btst #7, $85aea: the game on its way
+                a.pick(0);
+                a.w(0x13fc), a.w(0), a.l(ram::kGameFlags);  // move.b #0, $80058 (pair 0's players out)
+                a.w(0x08f9), a.w(7), a.l(ram::kGameFlags);  // bset #7, $80058
+                a.jsr(s.clear);
+                a.w(0x08f9), a.w(7), a.l(kLeave);           // bset #7, $85aea: the game begins
+                a.pick(k);
+                a.bind(on);
+                a.w(0x41f9), a.l(player);                              // lea player, a0
+                a.w(0x303c), a.w((kPlayer2 - kPlayer1) / 4 - 1);       // move.w #longs-1, d0
+                a.bind(clear);
+                a.w(0x4298);                                           // clr.l (a0)+
+                a.branch(0x51c8, clear);                               // dbra d0
+                a.w(0x08f9), a.w(static_cast<u32>(j)), a.l(ram::kGameFlags);  // bset #j, $80058 (the pair's)
+                a.w(0x08f9), a.w(7), a.l(ram::kGameFlags);                    // bset #7, $80058
+                a.jsr(s.come_in[static_cast<size_t>(j)] + moved[static_cast<size_t>(k)]);
+                a.w(0x23fc), a.l(0), a.l(kScore[static_cast<size_t>(j)]);    // move.l #0, score
+                a.bind(none);
+            }
+        }
+        a.peek_all();
+        a.drop_all();
+        a.pop_pair();
+        a.w(0x1039), a.l(kCredits);  // move.b credits, d0 (as the title's Starts begin)
+        a.rts();
+        patch(s.title, be({0x4eb9, hook >> 16, hook & 0xffff}));
     }
     call(s.loop + 12, each_pair(sticks, Stop::None));
     // The players: each pair's; then bit 3 of 80058 (all of them walking off)

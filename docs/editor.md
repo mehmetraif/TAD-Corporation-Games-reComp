@@ -1098,7 +1098,11 @@ is empty (0xff) again.
 *File, Players* (in native mode) makes Blood Bros. a game for 2 (its
 own), 4 or 6: players 1, 3 and 5 on player 1's side (cowboys), 2, 4 and
 6 on player 2's (Indians), each joining with its own Start while there's
-a credit (one count of credits for all, coins from any slot). The HUD is
+a credit (one count of credits for all, coins from any slot). Players 3
+to 6 can start at the title too, as player 1 can: each Start a credit,
+one player in; a game begun by player 3 alone has players 1 and 2 out,
+free to join later (player 2's Start at the title still brings in
+players 1 and 2 for two credits, as on the PCB). The HUD is
 all on top: a block of 1UP's size for each, with six 1P, 2P and 3P on
 the top line and 4P, 5P and 6P on the one under it, with four 1P and 2P
 where 1UP and 2UP were and 3P and 4P under them (no hi score). Each

@@ -106,7 +106,7 @@ In address order:
 | 001158, 0011c8 | the game's fade in and fade out; 01085e and 0108ee are the attract mode's |
 | 004e9c | text printer: a0 the string, a1 where in the text RAM (08d800, 0x40 bytes a row); bytes 00-0f set the colour, ff ends, anything else is a character. 46 calls (see Texts) |
 | 0016d0, 01a422, 01a460 | animate an object; step its animation list |
-| 019fb0 | clears every object (fired things to enemies) |
+| 019fb0 | clears every object (fired things to enemies): 0800a0-084540, the players' 080820-0815a0 in it |
 | 01a0cc | a free enemy slot, searched down from 081fc0 (20 slots) |
 | 01a12c | a free scene object slot from 0822c0 (40 slots); nothing calls it |
 | 01a648 | the enemies' hit test (44 enemy routines call it) |
@@ -350,6 +350,7 @@ through a block of its own that this call goes to (see
 
 | Address | What |
 |---|---|
+| 010772 | the title's Starts, each frame of the attract screens (from 01074c, after the frame's wait): P2 Start (080000 bit 4) with two credits (08002d) or free play (08002a bit 7) brings both players in (080058 = 0x87, 019fb0, 016052, 0160ce, scores 085be4 and 085bf6 0, 08003e counted); else P1 Start (bit 3) with a credit, two if 08002a bit 6 is set, brings player 1 in (080058 = 0x81, 019fb0, 016052, 085be4 0, 08003c counted); the credits taken (sbcd at 01084c) and 085aea bit 7 set: the attract leaves for 0144f2 |
 | 0144f2 | the start button: the title fades out, the game begins |
 | 01451e | each scene: its setup (00565a), its music (sound 10, at 0057b2), fade in (014584) |
 | 0145aa | the play loop, until 080058 bit 6 |
