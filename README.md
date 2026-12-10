@@ -136,6 +136,8 @@ The programs then say `68000: native code generated from …` at start; `--inter
 
 ## Editing: tadedit
 
+![Blood Bros. with six players (native mode) in tadedit: all six at the start of 1-1, each in its own colour with its block on the HUD, and the timeline with each player's coin and start lanes](docs/images/bloodbro-six-players.png)
+
 ![Blood Bros. in tadedit, Enemy moves: the enemy picked on the timeline, its way across the scene with its pictures along it, and its numbers in the Enemy window](docs/images/bloodbro-enemy-moves.png)
 
 ![Blood Bros. in tadedit, the Flow window: stage 1's card picked, and the game on it](docs/images/bloodbro-flow.png)
