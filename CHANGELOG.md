@@ -1,0 +1,35 @@
+# Changelog
+
+What each release brings. A release's notes on GitHub are its part of this
+file (`.github/workflows/release.yml`): write the next version's part, under
+`## <version> (<date>)`, before its tag.
+
+## 0.0.2 (2026-12-10)
+
+- Archives for every system the tests run on: macOS (Apple silicon and Intel, `TAD reComp.app`), FreeBSD 15 amd64 and OpenBSD 8.0 amd64, beside Windows x64 and Linux x86_64 and arm64.
+- Blood Bros. with four or six players:
+  - Players 3 to 6 start at the title screen with a coin and their own Start, as players 1 and 2 do.
+  - Each of players 3 to 6 has a character (Cowboy or Indian) and a colour of its own, a crosshair in that colour, and their block on the HUD.
+  - Players 3 to 6 cheer and walk off beside players 1 and 2 at a scene's end. Their names, red birds, dynamite and the ending work for all six.
+  - The 68000 runs at 30 MHz, so many sprites cause no slowdown.
+- tadedit:
+  - Players window: each player's character, colour and crosshair, with a preview. There are six tints, or *Custom* for a colour of the player's own (red, green, blue).
+  - Timeline: lanes for players 3 to 6. The enemy picked is drawn bold on Game, and hidden rows hide their sprites.
+  - Game: *Enemy moves* draws the picked enemy's path across the scene, with its move steps. A lock keeps the lists from moving Game.
+  - Flow, Scenes and Enemies rows take Game to their frame. In Flow, attract screens and scenes are reordered by drag.
+  - The Enemy window plays the enemy's animation.
+  - With four or six players, the Flow window and the debug tools stay.
+- A release published on the Releases page builds its archives too (v0.0.2 had none at first).
+
+## 0.0.1 (2026-12-09)
+
+The first release.
+
+- Programs for Blood Bros., Cabal, Toki and Exzisus: one program per set, and `tadrecomp` for any set. They play your own dumps (`--roms`), checked by CRC32, with SDL 3 built in.
+- The 68000 and Z80 cores, checked against the SingleStepTests suites. The 68000 recompiler, `tadrecomp-gen`, makes C++ from your own dump on your machine; none is shipped.
+- tadedit, the editor:
+  - Graphics, while the game runs: sprites, tiles and palettes, with PNG out and in.
+  - Blood Bros.: scenes, enemies and their scripts, a timeline with input keyframes, the Database, flow and demos, the HUD, fonts and text, and sounds.
+  - Saves a mod as a patch, a ROM zip or ROM files.
+- Blood Bros. native mode: four or six players.
+- A libretro core, whose frontend's netplay (RetroArch's, OSD/OS's) carries LAN play; `tadrecomp-headless` for runs without a window; archives for OSD/OS: Windows x64 and Linux x86_64 and arm64.

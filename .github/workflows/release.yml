@@ -2,12 +2,14 @@
 #
 # Made by pushing a tag v<version>, CMakeLists.txt's project version, or by
 # Publish release on GitHub's Releases page with that tag. Each system's
-# archive is built and checked by tools/release/build.sh (Windows x64 from
-# Linux with MinGW-w64, as the archives have always been made, so they need no
-# DLLs); the tests run on every system (ci.yml); then the release gets the
-# three archives and SHA256SUMS.txt, which OSD/OS pins them by when its
-# engines workflow takes the release. Run by hand (Run workflow), it builds
-# the archives alone, as the run's artifacts.
+# archive is built and checked by tools/release/build.sh: Linux x86_64 and
+# arm64, Windows x64 (from Linux with MinGW-w64, as the archives have always
+# been made, so they need no DLLs), macOS (one program for Apple silicon and
+# Intel), FreeBSD and OpenBSD amd64 (in a VM, as ci.yml tests them); the tests
+# run on every system (ci.yml); then the release gets the six archives and
+# SHA256SUMS.txt, which OSD/OS pins them by when its engines workflow takes
+# the release. Its notes are the version's part of CHANGELOG.md. Run by hand
+# (Run workflow), it builds the archives alone, as the run's artifacts.
 #
 # A release published on the Releases page starts it too (release:
 # published): its tag isn't pushed then if it was there before (a tag made
@@ -79,8 +81,11 @@ jobs:
             runner: ubuntu-24.04-arm
           - system: windows-x64
             runner: ubuntu-24.04
+          - system: macOS
+            runner: macos-15
     name: ${{ matrix.system }}
-    # Ubuntu 24.04's glibc, 2.39, is the oldest the Linux programs run on.
+    # Ubuntu 24.04's glibc, 2.39, is the oldest the Linux programs run on;
+    # macOS 11, the oldest the Mac's.
     runs-on: ${{ matrix.runner }}
     env:
       SYSTEM: ${{ matrix.system }}
@@ -88,9 +93,11 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # SOURCE.txt in each archive names the tag by the project's version.
+      # SOURCE.txt in each archive names the tag by the project's version;
+      # the release's notes are its part of CHANGELOG.md.
       - name: The tag is the project's version
         if: github.ref_type == 'tag'
+        shell: bash
         env:
           TAG: ${{ github.ref_name }}
         run: |
@@ -99,9 +106,17 @@ jobs:
             echo "::error::The tag $TAG is not v$version, CMakeLists.txt's project version"
             exit 1
           fi
+          if ! grep -q "^## $version " CHANGELOG.md; then
+            echo "::error::CHANGELOG.md has no ## $version part for the release's notes"
+            exit 1
+          fi
 
       - name: Build dependencies
         run: |
+          if [ "$SYSTEM" = macOS ]; then
+            brew install ninja
+            exit 0
+          fi
           sudo apt-get update
           if [ "$SYSTEM" = windows-x64 ]; then
             sudo apt-get install -y ninja-build g++-mingw-w64-x86-64-posix zip unzip
@@ -122,6 +137,63 @@ jobs:
           path: dist/TADreComp-*
           if-no-files-found: error
 
+  # FreeBSD and OpenBSD amd64, each in a VM as ci.yml tests them, with the
+  # system's SDL 3 (its sdl3 package). git doesn't read the source in the VM
+  # (another user's files), so SOURCE.txt's commit is given.
+  build-bsd:
+    strategy:
+      fail-fast: false
+      matrix:
+        system: [freebsd-amd64, openbsd-amd64]
+    name: ${{ matrix.system }}
+    runs-on: ubuntu-24.04
+    env:
+      FREEBSD_RELEASE: "15.1"
+      OPENBSD_RELEASE: "8.0"
+      SYSTEM: ${{ matrix.system }}
+      TADRECOMP_COMMIT: ${{ github.sha }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: The tag is the project's version
+        if: github.ref_type == 'tag'
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version=$(sed -n 's/^project(TADreComp VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
+          if [ "$TAG" != "v$version" ]; then
+            echo "::error::The tag $TAG is not v$version, CMakeLists.txt's project version"
+            exit 1
+          fi
+
+      - name: Build and package in a FreeBSD VM
+        if: matrix.system == 'freebsd-amd64'
+        uses: vmactions/freebsd-vm@811efaaac0668df8bfb8308c3ec997b5ab50037b # v1.6.0
+        with:
+          release: ${{ env.FREEBSD_RELEASE }}
+          envs: SYSTEM TADRECOMP_COMMIT
+          usesh: true
+          prepare: env ASSUME_ALWAYS_YES=yes pkg install -y bash cmake-core ninja pkgconf sdl3
+          run: bash tools/release/build.sh "$SYSTEM" dist /var/tmp/tadrecomp-release
+
+      - name: Build and package in an OpenBSD VM
+        if: matrix.system == 'openbsd-amd64'
+        uses: vmactions/openbsd-vm@f1ca8bc8ecc5b6ef7218e5b914836e067e1546d3 # v1.4.9
+        with:
+          release: ${{ env.OPENBSD_RELEASE }}
+          envs: SYSTEM TADRECOMP_COMMIT
+          usesh: true
+          prepare: pkg_add -I bash cmake ninja sdl3
+          run: bash tools/release/build.sh "$SYSTEM" dist /var/tmp/tadrecomp-release
+
+      - name: Upload the archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: TADreComp-${{ matrix.system }}
+          path: dist/TADreComp-*
+          if-no-files-found: error
+
   tests:
     name: Tests
     uses: ./.github/workflows/ci.yml
@@ -129,17 +201,13 @@ jobs:
   release:
     name: Publish the release
     if: github.ref_type == 'tag'
-    needs: [hold-release, build, tests]
+    needs: [hold-release, build, build-bsd, tests]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
-      # The whole history and its tags: the notes list the commits since the
-      # previous release's tag.
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
 
       - name: Download the archives
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -151,21 +219,29 @@ jobs:
       - name: SHA256SUMS.txt
         run: |
           cd dist
-          for file in TADreComp-windows-x64.zip TADreComp-linux-x86_64.tar.gz TADreComp-linux-arm64.tar.gz; do
+          for file in TADreComp-windows-x64.zip TADreComp-linux-x86_64.tar.gz TADreComp-linux-arm64.tar.gz \
+                      TADreComp-macOS.zip TADreComp-freebsd-amd64.tar.gz TADreComp-openbsd-amd64.tar.gz; do
             test -f "$file" || { echo "::error::No $file"; exit 1; }
           done
           sha256sum TADreComp-* > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
+      # The notes: the version's part of CHANGELOG.md as it is, then the
+      # downloads.
       - name: Write release notes
         env:
           TAG: ${{ github.ref_name }}
           REPO: ${{ github.server_url }}/${{ github.repository }}
         run: |
           . tools/release/lib.sh
-          previous=$(git describe --tags --abbrev=0 --match 'v*.*.*' "${TAG}^" 2> /dev/null || true)
+          version=${TAG#v}
+          awk -v v="$version" '/^## / { on = ($2 == v); next } on' CHANGELOG.md > changes.md
+          grep -q '[^[:space:]]' changes.md || { echo "::error::CHANGELOG.md has nothing under ## $version"; exit 1; }
           {
             echo "Native programs for TAD Corporation's Blood Bros., Cabal, Toki and Exzisus, the tadedit editor, and the libretro core. No ROMs and no game code are included: each program plays your own dump of its game (\`--roms <zip or folder>\`)."
+            echo
+            echo "## What's new"
+            cat changes.md
             echo
             echo "## Downloads"
             echo
@@ -174,19 +250,14 @@ jobs:
             echo "| \`TADreComp-windows-x64.zip\` | Windows 10/11 x64 |"
             echo "| \`TADreComp-linux-x86_64.tar.gz\` | Linux x86_64, glibc 2.39 or newer (Ubuntu 24.04, SteamOS) |"
             echo "| \`TADreComp-linux-arm64.tar.gz\` | Linux arm64, glibc 2.39 or newer (Raspberry Pi OS Trixie 64-bit) |"
+            echo "| \`TADreComp-macOS.zip\` | macOS 11 or newer, Apple silicon and Intel |"
+            echo "| \`TADreComp-freebsd-amd64.tar.gz\` | FreeBSD 15 amd64, with the \`sdl3\` package (\`pkg install sdl3\`) |"
+            echo "| \`TADreComp-openbsd-amd64.tar.gz\` | OpenBSD 8.0 amd64, with the \`sdl3\` package (\`pkg_add sdl3\`) |"
             echo "| \`SHA256SUMS.txt\` | The archives' SHA-256 |"
             echo
-            echo "Each has one folder, \`TADreComp/\`: \`tadrecomp\` and a program per set beside it, \`tadedit\`, \`tadrecomp-headless\`, the libretro core and its \`.info\` in \`libretro/\`, and \`SOURCE.txt\` naming this tag and commit. SDL ${SDL_VERSION} is built in; on Linux the programs need only glibc. The 68000 programs run in the interpreter (no code generated from a dump is shipped)."
+            echo "Each has one folder, \`TADreComp/\`: \`tadrecomp\` and a program per set beside it, \`tadedit\`, \`tadrecomp-headless\`, the libretro core and its \`.info\` in \`libretro/\`, and \`SOURCE.txt\` naming this tag and commit. On macOS the programs are in \`TAD reComp.app/Contents/MacOS\` (the app opens tadedit); it is signed ad hoc, not by Apple, so open it the first time with Control-click, Open (or \`xattr -dr com.apple.quarantine TADreComp\`). SDL ${SDL_VERSION} is built in on Windows, Linux and macOS; on Linux the programs need only glibc. The 68000 programs run in the interpreter (no code generated from a dump is shipped)."
             echo
-            echo "To quit a game: Esc, or Coin and Start held together on a gamepad for two seconds. There's no macOS archive yet. The controls, the editor and OSD/OS: ${REPO}/blob/${TAG}/README.md"
-            echo
-            if [ -n "$previous" ]; then
-              echo "## Changes since ${previous}"
-              echo
-              git log --no-merges --format='- %s' "${previous}..${TAG}"
-            else
-              echo "The first release."
-            fi
+            echo "To quit a game: Esc, or Coin and Start held together on a gamepad for two seconds. The controls, the editor and OSD/OS: ${REPO}/blob/${TAG}/README.md. Every version's changes: ${REPO}/blob/${TAG}/CHANGELOG.md"
           } > release-notes.md
           cat release-notes.md
 
@@ -205,6 +276,9 @@ jobs:
             dist/TADreComp-windows-x64.zip
             dist/TADreComp-linux-x86_64.tar.gz
             dist/TADreComp-linux-arm64.tar.gz
+            dist/TADreComp-macOS.zip
+            dist/TADreComp-freebsd-amd64.tar.gz
+            dist/TADreComp-openbsd-amd64.tar.gz
             dist/SHA256SUMS.txt
           body_path: release-notes.md
 
