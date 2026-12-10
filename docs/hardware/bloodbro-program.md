@@ -328,6 +328,8 @@ through a block of its own that this call goes to (see
 | 016052 | puts player 1 in: its colour 1 (operand at 016066), its first frame from 001d62 (operand at 016070) |
 | 0160ce | puts player 2 in: its colour 2 (operand at 0160e2), its first frame from 001ec6 (operand at 0160ea) |
 | 001c68-001dcf, 001dd0-001f31 | the animation lists of player 1's character and player 2's: the same animations in the same order (the n-th list of one is the n-th of the other, 0x168 on, 0x164 from the walk lists at 001d44 and 001ea8) |
+| 005826, 0058c6 | the scene setup puts each player's crosshair in: `move.w ($1b66).l,$80888` (player 1's, object at 080880, frame at +8) and `move.w ($1b78).l,$80f48` (player 2's, object at 080f40), colour 0; the crosshair's shape is the side's, not the character's |
+| 001b66, 001b78 | the crosshairs' animation lists: 006a 006b fffa (player 1's) and 006c 006d fffa (player 2's), two frames each, one after the other every 8 frames; pens 0-2 (player 1's) and 5-7 (player 2's) of palette 0 |
 | 016052-017e20 | each player's code (a copy each) and the walk-off records name its own lists, 19 each; the scene setup copies the first frames too (operands at 0057f6 and 005896) |
 
 ## Rank and difficulty

@@ -680,6 +680,13 @@ struct PlayerLooks {
     // (0-2) each of the tinted pen's is.
     std::array<std::pair<int, int>, 2> tinted_pens{};
     std::vector<std::array<std::array<int, 3>, 2>> tint_channels;  // [tint][character]
+    // Each side's crosshair (player 1's, player 2's: the side's, whatever
+    // character plays it): its animation's frames (frame_sprites(), in
+    // colour 0; Blood Bros. shows each 8 frames, round and round), and the
+    // pens of colour 0 a tint changes in it, as it changes the character of
+    // that side's (tint_channels[tint][side]).
+    std::vector<std::vector<u32>> crosshairs;
+    std::array<std::pair<int, int>, 2> crosshair_pens{};
 };
 
 // A string the program prints with its text printer (Inspect::texts()). Its

@@ -666,6 +666,7 @@ private:
     PlayerLooks players_;
     std::vector<PlayerLook> players_want_;  // as a colour slider has them while it's dragged
     Texture player_tex_[6];
+    Texture cross_tex_[6];  // each player's crosshair
     bool show_debug_ = false;
     u64 debug_revision_ = ~0ull;
     std::vector<DebugTool> debug_tools_;
@@ -8887,12 +8888,14 @@ void App::players_window() {
     if (players_.players.size() > 2)
         ImGui::TextWrapped("With %d players, players 3 on are native mode's: each pair runs a copy of the players' code "
                            "with its own characters, and each of them takes its character's colours in one of six tints "
-                           "(its number on the HUD too).",
+                           "(its crosshair and its number on the HUD too).",
                            static_cast<int>(players_.players.size()));
     std::vector<PlayerLook> &want = players_want_;
     if (want.size() != players_.players.size()) want = players_.players;
     std::string done;
-    static const char *const names[] = {"Player 1's", "Player 2's"};
+    // The game's two characters: player 1's and player 2's.
+    static const char *const names[] = {"Cowboy", "Indian"};
+    static const char *const called[] = {"the cowboy", "the Indian"};
     // Each tint as it shows (kTints: blue, red, green, yellow, magenta, cyan).
     static const ImVec4 tint_rgb[] = {{0.35f, 0.5f, 1.0f, 1}, {1.0f, 0.3f, 0.3f, 1}, {0.3f, 0.9f, 0.3f, 1},
                                       {1.0f, 0.9f, 0.2f, 1},  {1.0f, 0.35f, 1.0f, 1}, {0.3f, 0.95f, 1.0f, 1}};
@@ -8914,18 +8917,30 @@ void App::players_window() {
             // Players 3 on: the character's colour in its tint, as the game
             // makes it (PlayerLooks::tint_channels).
             const u32 colour = tinted ? static_cast<u32>(players_.game[static_cast<size_t>(who)].colour) : static_cast<u32>(l.colour);
-            Recolour recolour;
-            if (tinted && who >= 0 && who < 2 && l.colour >= 0 && l.colour < static_cast<int>(players_.tint_channels.size())) {
-                const std::array<int, 3> m = players_.tint_channels[static_cast<size_t>(l.colour)][static_cast<size_t>(who)];
-                const auto [first, last] = players_.tinted_pens[static_cast<size_t>(who)];
-                recolour = [colour, m, first, last](u32 c, int pen, u32 argb) {
-                    if (c != colour || pen < first || pen > last) return argb;
+            const bool tint_known = tinted && l.colour >= 0 && l.colour < static_cast<int>(players_.tint_channels.size());
+            // Pens `first` to `last` of colour `of` in the player's tint, as
+            // a pen of `side`'s character (0 the cowboy, 1 the Indian) takes it.
+            const auto tint = [&](int side, u32 of, std::pair<int, int> pens) -> Recolour {
+                if (!tint_known || side < 0 || side > 1) return {};
+                const std::array<int, 3> m = players_.tint_channels[static_cast<size_t>(l.colour)][static_cast<size_t>(side)];
+                return [of, m, pens](u32 c, int pen, u32 argb) {
+                    if (c != of || pen < pens.first || pen > pens.second) return argb;
                     const u32 rgb[3] = {argb >> 16 & 0xff, argb >> 8 & 0xff, argb & 0xff};
                     return (argb & 0xff000000u) | rgb[m[0]] << 16 | rgb[m[1]] << 8 | rgb[m[2]];
                 };
-            }
+            };
+            const Recolour clothes = tint(who, colour, players_.tinted_pens[static_cast<size_t>(who & 1)]);
             sprites_preview(in.frame_sprites(players_.frames[static_cast<size_t>(who)], colour), 2.0f, &player_tex_[static_cast<size_t>(n)],
-                            nullptr, &recolour);
+                            nullptr, &clothes);
+            // Its crosshair: its side's (whatever its character), in colour 0.
+            if (players_.crosshairs.size() == 2 && !players_.crosshairs[static_cast<size_t>(n % 2)].empty()) {
+                const int side = n % 2;
+                const std::vector<u32> &frames = players_.crosshairs[static_cast<size_t>(side)];
+                const u32 frame = frames[static_cast<size_t>(ImGui::GetTime() * 60 / 8) % frames.size()];  // 8 frames each
+                const Recolour cross = tint(side, 0, players_.crosshair_pens[static_cast<size_t>(side)]);
+                ImGui::SameLine();
+                sprites_preview(in.frame_sprites(frame, 0), 2.0f, &cross_tex_[static_cast<size_t>(n)], nullptr, &cross);
+            }
             if (tinted && l.colour >= 0 && l.colour < static_cast<int>(std::size(tint_rgb))) {
                 ImGui::SameLine();
                 ImGui::ColorButton("##tint", tint_rgb[l.colour], ImGuiColorEditFlags_NoTooltip | ImGuiColorEditFlags_NoPicker,
@@ -8937,11 +8952,13 @@ void App::players_window() {
                 for (int c = 0; c < 2; ++c)
                     if (ImGui::Selectable(names[c], c == l.character) && c != l.character) {
                         l.character = c;
-                        done = "Player " + std::to_string(n + 1) + " plays " + names[c] + " character.";
+                        done = "Player " + std::to_string(n + 1) + " plays " + called[c] + ".";
                     }
                 ImGui::EndCombo();
             }
-            ImGui::SetItemTooltip("Whose animations this player plays. Any can play the same.");
+            ImGui::SetItemTooltip("Whose animations this player plays: the game has two characters, the cowboy (player "
+                                  "1's) and the Indian (player 2's). Any player can play either, more than one the same. "
+                                  "Its crosshair stays its side's.");
             ImGui::SetNextItemWidth(140 * scale_);
             if (tinted) {
                 const std::vector<std::string> &tints = players_.tints;

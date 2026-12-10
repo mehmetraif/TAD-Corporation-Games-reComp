@@ -3410,6 +3410,11 @@ PlayerPlaces player_places(std::span<const u8> p) {
                 }
         }
     if (!setup[0] || !setup[1]) return pp;
+    constexpr u32 kCrosshairFrame[2] = {0x80888, 0x80f48};  // the crosshairs' +8
+    for (int n = 0; n < 2; ++n)
+        for (u32 a = 0; a + 10 <= p.size() && !pp.crosshair[n]; a += 2)
+            if (word_at(p, a) == 0x33f9 && long_at(p, a + 6) == kCrosshairFrame[n] && long_at(p, a + 2) + 2 <= p.size())
+                pp.crosshair[n] = long_at(p, a + 2);
     // Longs that point near the lists: in the players' code (the 8 KiB
     // from their setups), and the copies of the first frames anywhere
     // (move.w (first).l,...).
@@ -3461,6 +3466,13 @@ PlayerLooks player_looks(std::span<const u8> p, std::span<const u8> dump) {
         out.players.push_back(now);
         out.game.push_back(game);
         out.frames.push_back(word_at(dump, pp.first[n]));
+        if (pp.crosshair[0] && pp.crosshair[1]) {
+            // Its frames up to the list's end mark (fffa: round again).
+            std::vector<u32> frames;
+            for (u32 a = pp.crosshair[n]; a + 2 <= dump.size() && frames.size() < 8 && word_at(dump, a) < 0x8000; a += 2)
+                frames.push_back(word_at(dump, a));
+            out.crosshairs.push_back(frames);
+        }
     }
     const int count = players(p);
     if (count > 2) {
@@ -3469,6 +3481,7 @@ PlayerLooks player_looks(std::span<const u8> p, std::span<const u8> dump) {
         for (int n = 3; n <= count; ++n) out.game.push_back(six_look(n));
         out.tints = kTints;
         out.tinted_pens = {tinted_pens(0), tinted_pens(1)};
+        out.crosshair_pens = {crosshair_pens(0), crosshair_pens(1)};
         for (int t = 0; t < static_cast<int>(kTints.size()); ++t) out.tint_channels.push_back({tint_channels(0, t), tint_channels(1, t)});
     }
     out.found = true;

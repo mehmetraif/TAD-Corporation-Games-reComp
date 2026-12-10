@@ -142,6 +142,11 @@ struct PlayerPlaces {
     bool found = false;
     u32 colour[2] = {};
     u32 first[2] = {};
+    // Each side's crosshair (80880, 80f40): its animation list, as its setup
+    // reads its first frame (move.w (list).l, $80888: 5826 and 58c6 in
+    // bloodbroja, lists 1b66 and 1b78). The crosshair is the side's, whatever
+    // character the player plays. 0: not found.
+    u32 crosshair[2] = {};
     std::vector<u32> sites[2];
     std::map<u32, u32> other[2];
 };
@@ -255,6 +260,10 @@ inline const std::vector<std::string> kTints = {"Blue", "Red", "Green", "Yellow"
 // cowboy's 10-14, the Indian's 0-5.
 std::array<int, 3> tint_channels(int character, int tint);
 std::pair<int, int> tinted_pens(int character);
+// The pens of colour 0 a side's crosshair has, first to last (the
+// cowboy's 0-2, the Indian's 5-7): a tint makes them as it makes that
+// side's character's (tint_channels(side, tint)).
+std::pair<int, int> crosshair_pens(int side);
 // Players 3 to `program`'s count as they look; and as six players gives
 // them at first (3 and 5 the cowboy, green and magenta; 4 and 6 the
 // Indian, yellow and cyan).

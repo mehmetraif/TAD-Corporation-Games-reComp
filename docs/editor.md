@@ -810,7 +810,12 @@ a character and one of six colours: blue, red, green, yellow, magenta,
 cyan. A colour takes the character's own pens and moves their red, green
 and blue around, so the cowboy in red is as bright as the Indian; the
 crosshair takes it too, and so does the player's number on the HUD. The
-picture shows the player in its colour, as the game makes it.
+picture shows the player in its colour, as the game makes it, and its
+crosshair beside it, blinking between its two frames as in the game. The
+crosshair is its side's (player 1's side has one shape, player 2's
+another), whatever the character. The game has two characters, the
+cowboy (player 1's) and the Indian (player 2's), so *Character* offers
+those two.
 Players 1 and 2 keep the 16 colours as above. Each pair past the first
 runs a copy of the players' code of its own, with its players'
 characters, so players 3 to 6 can be either, whatever players 1 and 2

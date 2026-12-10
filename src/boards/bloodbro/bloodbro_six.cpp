@@ -1201,16 +1201,16 @@ std::vector<u8> build(std::span<const u8> p, std::span<const u8> dump, const Pla
     // as 11 and 2. The banks, made from the program's palettes as they are
     // (so they fade with them) whenever palettes 0-2 aren't as they were (a
     // copy of them at kSeen, in bank 3's pens, which nothing shows): 0 and
-    // 11 with each one's crosshair's pens (the cowboy's 0-2, the Indian's
-    // 5-7), 1 and 2 with its clothes' (the cowboy's 10-14, the Indian's
-    // 0-5), each pen's red, green and blue taken from the pen's own as the
-    // player's tint has it (kTints).
+    // 11 with each one's crosshair's pens (its side's crosshair: player 1's
+    // 0-2, player 2's 5-7, crosshair_pens(), whatever its character), 1 and
+    // 2 with its clothes' (the cowboy's 10-14, the Indian's 0-5), each pen's
+    // red, green and blue taken from the pen's own as the player's tint has
+    // it (kTints).
     {
         // Which of a pen's red, green, blue (0-2) each of the new one's is
         // (tint_channels()).
         using Map = std::array<int, 3>;
         const auto tint = [](int ch, int t) -> Map { return tint_channels(ch, t); };
-        constexpr std::array<std::array<u32, 3>, 2> kCrosshair = {std::array<u32, 3>{0, 1, 2}, std::array<u32, 3>{5, 6, 7}};
         const std::array<std::pair<int, int>, 2> kClothes = {tinted_pens(0), tinted_pens(1)};
         std::array<u32, 2> clothes{};  // each character's palette
         for (int ch = 0; ch < 2; ++ch) {
@@ -1280,12 +1280,16 @@ std::vector<u8> build(std::span<const u8> p, std::span<const u8> dump, const Pla
                 const u32 bank = kPalette + static_cast<u32>(k) * kBank;
                 for (int j = 0; j < 2; ++j) {
                     const int ch = character(k, j);
-                    const Map m = tint(ch, looks[static_cast<size_t>(2 * k + j - 2)].colour);
+                    const int colour = looks[static_cast<size_t>(2 * k + j - 2)].colour;
+                    const Map m = tint(ch, colour);
                     const u32 own = kPalette + clothes[static_cast<size_t>(ch)] * kColours;
                     const u32 cross = bank + (j ? 11 : 0) * kColours, wear = bank + (j ? 2 : 1) * kColours;
                     copy(kPalette, cross, kColours / 4);
                     copy(own, wear, kColours / 4);
-                    for (const u32 n : kCrosshair[static_cast<size_t>(ch)]) pen(kPalette + 2 * n, cross + 2 * n, m);
+                    // The crosshair is the side's (j), whatever the character.
+                    const auto [cross_first, cross_last] = crosshair_pens(j);
+                    for (int n = cross_first; n <= cross_last; ++n)
+                        pen(kPalette + 2 * static_cast<u32>(n), cross + 2 * static_cast<u32>(n), tint(j, colour));
                     for (u32 n = static_cast<u32>(kClothes[static_cast<size_t>(ch)].first);
                          n <= static_cast<u32>(kClothes[static_cast<size_t>(ch)].second); ++n)
                         pen(own + 2 * n, wear + 2 * n, m);
@@ -1591,6 +1595,8 @@ std::array<int, 3> tint_channels(int character, int tint) {
 }
 
 std::pair<int, int> tinted_pens(int character) { return character ? std::pair{0, 5} : std::pair{10, 14}; }
+
+std::pair<int, int> crosshair_pens(int side) { return side ? std::pair{5, 7} : std::pair{0, 2}; }
 
 PlayerLook six_look(int player) { return {(player - 1) % 2, player - 1}; }
 
