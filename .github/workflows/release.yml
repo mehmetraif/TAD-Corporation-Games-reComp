@@ -8,12 +8,21 @@
 # three archives and SHA256SUMS.txt, which OSD/OS pins them by when its
 # engines workflow takes the release. Run by hand (Run workflow), it builds
 # the archives alone, as the run's artifacts.
+#
+# A release published on the Releases page starts it too (release:
+# published): its tag isn't pushed then if it was there before (a tag made
+# earlier, or a release made as a draft first), and v0.0.2 went out with no
+# files that way. A tag made by the publish starts two runs, the push and
+# the release: the same group, the later one going on and the earlier one
+# cancelled, so the release is built once.
 name: Release
 
 on:
   push:
     tags:
       - 'v*.*.*'
+  release:
+    types: [published]
   workflow_dispatch:
 
 # The builds read the repository alone; the two release jobs write (their
@@ -22,8 +31,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref }}
-  cancel-in-progress: false
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: true
 
 jobs:
 
