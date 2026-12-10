@@ -113,10 +113,12 @@ if [ "$system" = macOS ]; then
     programs="$look/TADreComp/TAD reComp.app/Contents/MacOS"
     for program in "$programs"/* "$look"/TADreComp/libretro/*.dylib; do
         archs=$(lipo -archs "$program")
-        case " $archs " in
-            *" arm64 "*" x86_64 "* | *" x86_64 "*" arm64 "*) ;;
-            *) echo "$program is for $archs, not arm64 and x86_64 both" >&2; exit 1 ;;
-        esac
+        for arch in arm64 x86_64; do
+            case " $archs " in
+                *" $arch "*) ;;
+                *) echo "$program is for $archs, not arm64 and x86_64 both" >&2; exit 1 ;;
+            esac
+        done
     done
     codesign --verify --deep --strict "$look/TADreComp/TAD reComp.app" ||
         { echo "TAD reComp.app's signature doesn't hold" >&2; exit 1; }
