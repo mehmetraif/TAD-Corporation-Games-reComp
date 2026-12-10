@@ -84,6 +84,12 @@ private:
     bool fullscreen_ = false;
     float mouse_dx_ = 0, mouse_dy_ = 0;
     u64 held_since_ = 0;  // when a pad's Coin and Start were first held together
+    // What the game keeps between runs (its high scores): the file, what it
+    // has, and the frames till it is looked at again.
+    std::filesystem::path nvram_path_;
+    std::vector<u8> nvram_written_;
+    int nvram_wait_ = 0;
+    void store_nvram();
 };
 
 App::~App() {
@@ -92,6 +98,11 @@ App::~App() {
     if (renderer_) SDL_DestroyRenderer(renderer_);
     if (window_) SDL_DestroyWindow(window_);
     SDL_Quit();
+}
+
+void App::store_nvram() {
+    if (!frontend::store_nvram(game_, nvram_path_, nvram_written_))
+        std::fprintf(stderr, "warning: couldn't write %s\n", nvram_path_.string().c_str());
 }
 
 void App::load_settings() {
@@ -127,6 +138,8 @@ bool App::init(std::string &error) {
         return false;
     }
     load_settings();
+    nvram_path_ = nvram_path(o_, session_);
+    nvram_written_ = load_nvram(game_, nvram_path_);
 
     const VideoInfo v = game_.video();
     const std::string title = std::string(session_.set.def->title) + " - TAD reComp";
@@ -292,6 +305,11 @@ void App::run() {
         if (!paused_) {
             game_.run_frame(read_inputs());
             push_audio();
+            // A new high score is on the disk within a second.
+            if (++nvram_wait_ >= 60) {
+                nvram_wait_ = 0;
+                store_nvram();
+            }
         }
         present();
 
@@ -300,6 +318,7 @@ void App::run() {
         if (now < next) SDL_DelayNS(next - now);
         else if (now - next > 4 * period) next = now;  // fell far behind: don't rush to catch up
     }
+    store_nvram();
 }
 
 }  // namespace

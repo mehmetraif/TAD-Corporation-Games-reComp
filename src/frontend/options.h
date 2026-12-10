@@ -79,6 +79,17 @@ struct Session {
 // `keep_dump`, keeps a copy of the ROMs before the patches in `dumped`.
 bool open_session(const Options &options, Session &session, std::string &error, bool keep_dump = false);
 
+// What a game keeps between runs (Game::save_nvram(): Blood Bros.'s high
+// score table), in the saves folder (else the current one): <set>.hi, or
+// with four or six players <set>-4p.hi or <set>-6p.hi, a table for each.
+std::filesystem::path nvram_path(const Options &options, const Session &session);
+// Gives the game what the file keeps, or nothing where there is none (the
+// game keeps it from then on), and returns what was read.
+std::vector<u8> load_nvram(Game &game, const std::filesystem::path &path);
+// Writes what the game keeps now, where it has some and it isn't `written`
+// (what the file has: what was read or last written), then it is.
+bool store_nvram(const Game &game, const std::filesystem::path &path, std::vector<u8> &written);
+
 // DIP switches by name and choice label ([dips] in settings.ini).
 void apply_dips(Game &game, const Ini &ini);
 void store_dips(const Game &game, Ini &ini);

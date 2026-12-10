@@ -1,8 +1,12 @@
 # Changelog
 
 What each release brings. A release's notes on GitHub are its part of this
-file (`.github/workflows/release.yml`): write the next version's part, under
-`## <version> (<date>)`, before its tag.
+file (`.github/workflows/release.yml`): what's done goes under
+`## Unreleased`, which becomes `## <version> (<date>)` before the tag.
+
+## Unreleased
+
+- Blood Bros.'s high score table is kept between runs, in the saves folder: `<set>.hi`, and a table of its own for four or six players (`<set>-4p.hi`, `<set>-6p.hi`).
 
 ## 0.0.2 (2026-12-10)
 

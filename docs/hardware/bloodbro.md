@@ -81,6 +81,23 @@ What tadedit's *Native mode* adds to the board, for mods too big for its ROMs
   tile words at 0575b6 and 0575be (frame 4af, record 0575b0) and at 0575de
   and 0575e6 (frame 4b3, record 0575d8).
 
+### High scores kept between runs
+
+The board has no battery-backed RAM: at power on 010f36 (called once, from
+000442) copies the table at 010d8e to 085b44 (20 scores of 8 bytes: the
+score's 8 BCD digits, the name's 3 letters, the area), its best to 085c14
+(the HI the HUD draws, 0052fa; a score beyond it goes there, 014fd6), and
+the top line's text from 010e2e to 085b04 (the HI's 8 digits are its words
+13-20, each a word's low byte). The programs (not tadedit, the headless
+runner or the libretro core) keep the table in the saves folder: once
+that copy is done (the table, 085c14 and the HI digits all as the program
+has them), they put the one kept in its place, its best in 085c14 and the
+top line's digits, and again after a reset (F3). They write it out when
+it changes (looked at each second) and at the end, as 160 bytes: in
+`<set>.hi`, or with four or six players in `<set>-4p.hi` or `<set>-6p.hi`,
+a table for each. A file that isn't such a table (20 scores in BCD, the
+best first, names of the letters the name entry has) is passed over.
+
 ### Four or six players
 
 tadedit's *Players* (native mode only) gives the game two or three pairs of

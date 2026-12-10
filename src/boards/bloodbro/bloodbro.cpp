@@ -287,6 +287,46 @@ void Board::run_frame(const Inputs &in) {
         if (ran < line_end) main_.run(line_end - ran);
         sync_sound();
     }
+    if (keep_scores_ && !scores_in_ram_) keep_scores();
+}
+
+// The table kept, put in RAM once the power-on routine has copied the
+// program's: its table, its best as the HI, and the top line's text all
+// there as the program has them (the routine is done).
+void Board::keep_scores() {
+    const std::optional<ScoreSources> from = score_sources(main_rom_);
+    if (!from) return;
+    for (u32 i = 0; i < ram::kHighScoreBytes; ++i)
+        if (ram_byte(ram::kHighScores + i) != main_rom_[from->table + i]) return;
+    for (u32 i = 0; i < 4; ++i)
+        if (ram_byte(ram::kTopScore + i) != main_rom_[from->table + i]) return;
+    const u32 digits = ram::kTopLine + 2 * 13;  // as the text's (kHiDigits)
+    if (from->hi_digits)
+        for (u32 d = 0; d < 8; ++d)
+            if (ram_byte(digits + 2 * d + 1) != main_rom_[from->hi_digits + 2 * d + 1]) return;
+    scores_in_ram_ = true;
+    if (scores_.empty()) return;
+    for (u32 i = 0; i < ram::kHighScoreBytes; ++i) set_ram_byte(ram::kHighScores + i, scores_[i]);
+    for (u32 i = 0; i < 4; ++i) set_ram_byte(ram::kTopScore + i, scores_[i]);
+    if (from->hi_digits)
+        for (u32 d = 0; d < 8; ++d) {
+            const u8 bcd = scores_[d / 2];
+            set_ram_byte(digits + 2 * d + 1, static_cast<u8>('0' + (d & 1 ? bcd & 15 : bcd >> 4)));
+        }
+}
+
+std::vector<u8> Board::save_nvram() const {
+    if (!keep_scores_ || !scores_in_ram_) return scores_;
+    std::vector<u8> table(ram::kHighScoreBytes);
+    for (u32 i = 0; i < ram::kHighScoreBytes; ++i) table[i] = ram_byte(ram::kHighScores + i);
+    return score_table_valid(table) ? table : scores_;
+}
+
+void Board::load_nvram(std::span<const u8> table) {
+    keep_scores_ = true;
+    scores_in_ram_ = false;
+    scores_.clear();
+    if (score_table_valid(table)) scores_.assign(table.begin(), table.end());
 }
 
 // ---------------------------------------------------------------------------
@@ -326,6 +366,11 @@ void Board::set_overclock(int times) {
 Board::~Board() = default;
 
 void Board::reset() {
+    // The table kept goes back in after the power-on routine again.
+    if (keep_scores_) {
+        scores_ = save_nvram();
+        scores_in_ram_ = false;
+    }
     ram_.fill(0);
     for (auto &aside : pair_ram_) aside.fill(0);
     pair_ = 0;

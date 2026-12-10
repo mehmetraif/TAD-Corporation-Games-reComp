@@ -411,8 +411,10 @@ button skips it.
 ## High scores and name entry
 
 - Default table at 010d8e: 20 entries of 8 bytes (score in BCD, 3 letters, area).
-  010f36 copies it to 085b44 at power on, and the top line's text from 010e2e to
-  085b04.
+  010f36 (called once, from 000442) copies it to 085b44 at power on, its best to
+  085c14 (010f48: the HI that 0052fa draws, raised by 014fd6), and the top line's
+  text from 010e2e to 085b04. The programs keep the table between runs over these
+  copies (bloodbro.md, High scores kept between runs).
 - Name entry 014b56: 014d00 compares with the table's last (085bdc); the clock is
   the byte at 014d35 (0x60: 60 seconds in BCD), the idle limit at 014d41 and 014ddc;
   input 014d5a; 014e74 puts the name in.
@@ -511,7 +513,8 @@ button skips it.
 | 0859f0 | the red bird's timer |
 | 085aea, 085aeb | the demo count (bit 7: a coin); the attract screen |
 | 085aee | the demo's input pointer |
-| 085b04, 085b44 | the top line's text; the high score table |
+| 085b04, 085b44 | the top line's text; the high score table (kept between runs by the programs) |
+| 085c14 | the HI score (BCD), the table's best at power on |
 | 085be4, 085bf6 | player 1's and player 2's score (BCD) and name entry, 0x12 bytes each |
 | 085c18, 085c1c | the points being given (a long of BCD digits) and the player they go to: 014f5e adds them to its score |
 | 085c22 | kills, 0 to 2 round: an enemy shot down adds 1 (01a7c4, 01a874) as its move becomes 16 (from 12-16), 1b (a shot) or 1c (dynamite) |

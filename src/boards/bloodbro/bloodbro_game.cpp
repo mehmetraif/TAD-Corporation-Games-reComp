@@ -2609,6 +2609,37 @@ HighScores high_scores(std::span<const u8> p) {
     return h;
 }
 
+std::optional<ScoreSources> score_sources(std::span<const u8> p) {
+    const auto init = find(p, kScoreInit);
+    if (!init) return std::nullopt;
+    ScoreSources out;
+    out.table = pc_target(p, static_cast<u32>(*init));
+    if (out.table + ram::kHighScoreBytes > p.size()) return std::nullopt;
+    if (const auto hud = find(p, kHudInit)) {
+        const u32 digits = pc_target(p, static_cast<u32>(*hud)) + 2 * kHiDigits;
+        bool ok = digits + 16 <= p.size();
+        for (u32 d = 0; ok && d < 8; ++d) ok = p[digits + 2 * d + 1] >= '0' && p[digits + 2 * d + 1] <= '9';
+        if (ok) out.hi_digits = digits;
+    }
+    return out;
+}
+
+bool score_table_valid(std::span<const u8> t) {
+    if (t.size() != ram::kHighScoreBytes) return false;
+    u32 before = 0xffffffff;
+    for (u32 i = 0; i < kScores; ++i) {
+        const std::span<const u8> e = t.subspan(i * kScoreSize, kScoreSize);
+        const u32 bcd = static_cast<u32>(e[0]) << 24 | static_cast<u32>(e[1]) << 16 | static_cast<u32>(e[2]) << 8 | e[3];
+        for (int d = 0; d < 8; ++d)
+            if (((bcd >> (4 * d)) & 15) > 9) return false;
+        if (bcd > before) return false;  // (BCD keeps the order)
+        before = bcd;
+        for (int c = 4; c < 7; ++c)
+            if (kNameLetters.find(static_cast<char>(e[static_cast<size_t>(c)])) == std::string_view::npos) return false;
+    }
+    return true;
+}
+
 bool edit_high_scores(std::span<const u8> p, const std::vector<HighScore> &entries, ScriptWrites &out, std::string &error) {
     out = {};
     const auto init = find(p, kScoreInit);

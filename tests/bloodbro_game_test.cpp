@@ -627,6 +627,24 @@ int main() {
         want.pop_back();
         check(!bloodbro::edit_high_scores(hs.bytes, want, out, error), "19 scores: refused");
         check(bloodbro::high_scores(program().bytes).entries.empty(), "no table: none");
+
+        // The table a program keeps between runs: where the power-on copy
+        // comes from, and which tables are the game's kind.
+        const std::optional<bloodbro::ScoreSources> src = bloodbro::score_sources(hs.bytes);
+        check(src && src->table == kScoreTable && src->hi_digits == kHudText + 26, "the copy's table and HI digits");
+        check(!bloodbro::score_sources(program().bytes), "no copy: no sources");
+        const std::vector<u8> table(hs.bytes.begin() + kScoreTable, hs.bytes.begin() + kScoreTable + 160);
+        check(bloodbro::score_table_valid(table), "the program's table is one to keep");
+        std::vector<u8> t = table;
+        t[8 + 1] = 0x99;  // the second above the first
+        check(!bloodbro::score_table_valid(t), "out of order: refused");
+        t = table;
+        t[3] = 0x0a;
+        check(!bloodbro::score_table_valid(t), "not BCD: refused");
+        t = table;
+        t[5] = 'a';
+        check(!bloodbro::score_table_valid(t), "a letter it can't show: refused");
+        check(!bloodbro::score_table_valid(std::span<const u8>(table).first(159)), "159 bytes: refused");
     }
 
     std::printf("bloodbro: debug tools\n");

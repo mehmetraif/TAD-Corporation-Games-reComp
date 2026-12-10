@@ -5,9 +5,12 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <iterator>
+#include <optional>
 #include <sstream>
 
 #include "boards/games.h"
+#include "boards/inspect.h"
 #include "cpu/m68k/m68k.h"
 #include "cpu/m68k/m68k_native.h"
 #include "romset/patch.h"
@@ -361,6 +364,40 @@ void store_dips(const Game &game, Ini &ini) {
             }
         }
     }
+}
+
+fs::path nvram_path(const Options &o, const Session &session) {
+    std::string name = session.set.def->name;
+    if (Inspect *in = session.game->inspect())
+        if (const std::optional<int> players = in->players(); players && *players > 2)
+            name += "-" + std::to_string(*players) + "p";
+    return (o.saves.empty() ? fs::path(".") : o.saves) / (name + ".hi");
+}
+
+std::vector<u8> load_nvram(Game &game, const fs::path &path) {
+    std::vector<u8> data;
+    std::ifstream f(path, std::ios::binary);
+    if (f) data.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+    game.load_nvram(data);
+    return data;
+}
+
+bool store_nvram(const Game &game, const fs::path &path, std::vector<u8> &written) {
+    const std::vector<u8> data = game.save_nvram();
+    if (data.empty() || data == written) return true;
+    std::error_code ec;
+    if (path.has_parent_path()) fs::create_directories(path.parent_path(), ec);
+    // Whole or not at all: a new file, then in the old one's place.
+    fs::path part = path;
+    part += ".part";
+    {
+        std::ofstream f(part, std::ios::binary | std::ios::trunc);
+        if (!f.write(reinterpret_cast<const char *>(data.data()), static_cast<std::streamsize>(data.size()))) return false;
+    }
+    fs::rename(part, path, ec);
+    if (ec) return false;
+    written = data;
+    return true;
 }
 
 }  // namespace tad::frontend

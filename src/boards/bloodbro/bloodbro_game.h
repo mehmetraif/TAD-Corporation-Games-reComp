@@ -65,6 +65,15 @@ constexpr u32 kRankStepTimer = 0x8005e;  // a word: ... till the next
 constexpr u32 kEnemySlots = 0x818a0;    // the enemies, kSlotSize bytes each
 constexpr int kEnemyCount = 27;
 constexpr u32 kSlotSize = 0x60;
+// The high score table: 20 scores of 8 bytes (the score's 8 BCD digits, the
+// name's 3 letters, the area), the best first. The power-on routine (10f36,
+// called once, from 442) copies it from the program, its best to
+// kTopScore (the HI the HUD shows, 52fa; a game's score beyond it goes
+// there, 14fd6), then the top line's text to kTopLine.
+constexpr u32 kHighScores = 0x85b44;
+constexpr u32 kHighScoreBytes = 160;
+constexpr u32 kTopScore = 0x85c14;
+constexpr u32 kTopLine = 0x85b04;
 }  // namespace ram
 
 // The picture's y of an object's y: the board shows lines 16 to 239.
@@ -114,6 +123,16 @@ GameFlow game_flow(std::span<const u8> program, const std::vector<SceneInfo> &sc
 HighScores high_scores(std::span<const u8> program);
 bool edit_high_scores(std::span<const u8> program, const std::vector<HighScore> &entries, ScriptWrites &out,
                       std::string &error);
+// Where the power-on routine copies the high score table from in `program`
+// (ram::kHighScores' kHighScoreBytes), and the HI score's 8 digits in the
+// top line's text it copies (each a word's low byte; 0: not found).
+struct ScoreSources {
+    u32 table = 0, hi_digits = 0;
+};
+std::optional<ScoreSources> score_sources(std::span<const u8> program);
+// Whether `table` is one the game could keep: 20 scores of 8 BCD digits,
+// the best first, and names of the letters it takes.
+bool score_table_valid(std::span<const u8> table);
 // Inspect::debug_tools() and set_debug_tools() on `program`. With four or
 // six players the tools hook the play loop's calls over theirs.
 std::vector<DebugTool> debug_tools(std::span<const u8> program);

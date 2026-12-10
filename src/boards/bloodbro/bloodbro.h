@@ -70,6 +70,14 @@ public:
     const std::vector<DipSetting> &dip_settings() const override;
     u32 dips() const override { return dips_; }
     void set_dips(u32 value) override { dips_ = value & 0xffff; }
+    // The high score table, kept between runs: its 160 bytes (ram::kHighScores).
+    // Once a program has given it (load_nvram(), what it kept, or nothing),
+    // the table it gave is put in RAM as the power-on routine has copied the
+    // program's, with the HI and the top line's to match, and again after
+    // a reset; save_nvram() is the table as the game has it then (until then
+    // the one given). The editor gives none: its runs stay the program's.
+    std::vector<u8> save_nvram() const override;
+    void load_nvram(std::span<const u8> table) override;
 
     // Inspect: the editors' view of the board.
     Inspect *inspect() override { return this; }
@@ -288,6 +296,18 @@ private:
     // at fixed places in it.
     std::array<u16, 0x8000> ram_{};
     std::array<u16, 0x28> crtc_{};  // 0c0000-0c004f
+
+    // The high score table kept between runs (load_nvram()): kept_ once a
+    // program asks, the table to put in RAM (none: the program's), and
+    // whether it is there.
+    bool keep_scores_ = false, scores_in_ram_ = false;
+    std::vector<u8> scores_;
+    void keep_scores();  // after each frame
+    u8 ram_byte(u32 a) const { return static_cast<u8>(ram_[(a - 0x80000) >> 1] >> (a & 1 ? 0 : 8)); }
+    void set_ram_byte(u32 a, u8 v) {
+        u16 &w = ram_[(a - 0x80000) >> 1];
+        w = a & 1 ? static_cast<u16>((w & 0xff00) | v) : static_cast<u16>((w & 0x00ff) | v << 8);
+    }
 
     u64 main_base_ = 0;  // the 68000's cycle count at reset
     // Native mode's four or six players: the 68000 runs this many times as

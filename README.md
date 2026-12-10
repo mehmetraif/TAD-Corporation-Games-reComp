@@ -71,7 +71,7 @@ There is a program per game, named after its ROM set (`cabal`, `cabalus`, `toki`
 | `--roms PATH` (`--rom`) | your dump |
 | `--game SET` | the set to play |
 | `--settings FILE` | `settings.ini`: keys, gamepad buttons, DIP switches, display; filled in with the defaults on first run |
-| `--saves DIR` | where screenshots go (`screenshots/`) |
+| `--saves DIR` | where screenshots go (`screenshots/`), and Blood Bros.'s high scores (below) |
 | `--patch FILE` | apply your edits from `tadedit` (a `.tadpatch`); can be given more than once |
 | `--fullscreen` | start full screen |
 | `--features LIST` | `display_shape=0` (the cabinet's 4:3, default), `=1` (whole pixels), `=2` (fill); `smooth`; `vsync` |
@@ -91,6 +91,8 @@ Other keys:
 - Full screen: F11 or Alt+Enter.
 - Screenshot: F12.
 - Quit: Esc, or Coin and Start held together on a gamepad for two seconds.
+
+Blood Bros.'s high score table is kept between runs, as the board itself can't (it has no battery-backed RAM): in the saves folder (else the current one), `<set>.hi` (`bloodbro.hi`, `bloodbroja.hi`…), and with four or six players `<set>-4p.hi` or `<set>-6p.hi`, so each mode has a table of its own. Delete the file for the game's own table again.
 
 Gamepads:
 - D-pad or left stick to move.
