@@ -136,8 +136,6 @@ The programs then say `68000: native code generated from …` at start; `--inter
 
 ## Editing: tadedit
 
-![tadedit: the game running with its sprites outlined, the sprite tiles, the editor with a sprite open, the tilemaps, the sprite list and the palette](docs/images/tadedit.png)
-
 ![Blood Bros. in tadedit, Enemy moves: the enemy picked on the timeline, its way across the scene with its pictures along it, and its numbers in the Enemy window](docs/images/bloodbro-enemy-moves.png)
 
 ![Blood Bros. in tadedit, the Flow window: stage 1's card picked, and the game on it](docs/images/bloodbro-flow.png)
