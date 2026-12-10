@@ -137,8 +137,10 @@ show them (hover over the frame number to see how many there are).
   where a control changes: a coin drops, a button goes down or up. Each one
   has a picture of the game there, taken when the game ran through it.
   Hover over a picture to see what changed; click it to go there.
-- **Lanes.** One for each control (player 2's when *Player 2* is ticked or
-  they're used). Click an empty spot to hold that control for *New press*
+- **Lanes.** One for each control: player 1's, and the other players' when
+  *Player 2* is ticked or they're used (with four or six players, Blood
+  Bros.' native mode, the box is *Players 2-4* or *Players 2-6* and shows
+  theirs too). Click an empty spot to hold that control for *New press*
   frames. Drag a press to move it, or drag its right end to make it longer
   or shorter. Right-click a press to take it away. The game runs again
   from the change.
@@ -1109,6 +1111,9 @@ in, the game plays as it did. The Flow window and the Debug window's tools
 stay: a tool ticked goes over the players' code, in either order, to the
 same program. It's an edit, and undoes like one; the board
 side and where the code goes are in `docs/hardware/bloodbro.md`.
+The Timeline has lanes for all six (`coin3`, `start3`, `p3_up` ... `p6_b3`),
+saved in the `.tadtimeline` like players 1 and 2's; pads 3 to 6 play them
+live and record them (the keyboard has players 1 and 2).
 
 ## Saving
 

@@ -723,7 +723,9 @@ private:
 
     // Timeline window.
     float tl_zoom_ = 3.0f;    // pixels a frame (before the display's scale)
-    bool tl_p2_ = false;      // player 2's lanes, also when empty
+    bool tl_p2_ = false;      // the other players' lanes (2 on, to the game's count), also when empty
+    int tl_players_ = 2;      // the game's players, as of tl_players_rev_ (Inspect::players())
+    u64 tl_players_rev_ = ~0ull;
     bool tl_enemies_open_ = true;  // a row for each enemy under the enemies row
     // The enemies' rows hidden: by the step that sent them in (0xff000000 |
     // type for those of no step known).
@@ -3799,14 +3801,21 @@ void App::timeline_window() {
     ImGui::SetNextItemWidth(90 * scale_);
     ImGui::SliderInt("New press", &tl_new_length_, 1, 60, "%d frames");
     ImGui::SameLine();
-    ImGui::Checkbox("Player 2", &tl_p2_);
+    // Four or six players (Blood Bros.'s native mode): theirs too.
+    if (tl_players_rev_ != doc_.revision()) {
+        tl_players_rev_ = doc_.revision();
+        tl_players_ = doc_.inspect().players().value_or(2);
+    }
+    const int players = tl_players_;
+    const std::string others = players > 2 ? "Players 2-" + std::to_string(players) : "Player 2";
+    ImGui::Checkbox(others.c_str(), &tl_p2_);
 
-    // The lanes shown: player 2's when asked for or used.
+    // The lanes shown: player 1's, the others' when asked for or used.
     std::vector<int> lanes;
     std::vector<std::vector<Press>> presses;
     for (size_t i = 0; i < kLanes.size(); ++i) {
         std::vector<Press> p = t.presses(static_cast<int>(i));
-        if (kLanes[i].player == 1 && !tl_p2_ && p.empty()) continue;
+        if (kLanes[i].player >= 1 && !(tl_p2_ && kLanes[i].player < players) && p.empty()) continue;
         lanes.push_back(static_cast<int>(i));
         presses.push_back(std::move(p));
     }

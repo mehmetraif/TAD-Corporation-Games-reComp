@@ -146,6 +146,15 @@ int main(int argc, char **argv) {
     t.set(start, 150, 156, true);
     t.set(fire, 210, 260, true);
     t.move(t.presses(left)[0], 360);
+    // Players 3 to 6 have lanes too (Blood Bros.'s four and six players).
+    const int coin3 = lane("coin3"), fire6 = lane("p6_b1");
+    expect(coin3 >= 0 && fire6 >= 0 && lane("service") == static_cast<int>(editor::kLanes.size()) - 1,
+           "lanes for players 3 to 6, service last");
+    t.set(coin3, frames * 2 / 3, frames * 2 / 3 + 6, true);
+    t.set(fire6, frames * 2 / 3 + 10, frames * 2 / 3 + 30, true);
+    expect(t.presses(fire6).size() == 1 && t.presses(fire6)[0].length == 20 &&
+               (t.inputs(frames * 2 / 3 + 10).player[5] & kButton1),
+           "a press on player 6's fire lane");
     expect(t.current() == frames / 2, "edits keep the frame");
     expect(picture(game) == truth(check, t, frames / 2), "after edits, the frame is the frame from reset");
     t.seek(frames);
@@ -165,6 +174,7 @@ int main(int argc, char **argv) {
         for (size_t i = 0; same && i < x.size(); ++i) same = x[i].start == y[i].start && x[i].length == y[i].length;
         if (!same) expect(false, editor::kLanes[l].name);
     }
+    expect(u.presses(fire6).size() == 1 && u.presses(coin3).size() == 1, "player 3's and 6's presses load back");
     u.seek(frames);
     t.seek(frames);
     expect(picture(check) == picture(game), "the loaded timeline plays the same");

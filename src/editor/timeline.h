@@ -25,7 +25,7 @@ namespace tad::editor {
 // A control on the timeline: one lane.
 struct Lane {
     const char *name;  // as --press spells it: coin1, p1_b1...
-    int player;        // 0, 1; -1 for the service button
+    int player;        // 0 to 5 (kMostPlayers); -1 for the service button
     u32 bit;           // in Inputs::player[player]
 };
 extern const std::vector<Lane> kLanes;

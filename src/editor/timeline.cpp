@@ -15,7 +15,21 @@ const std::vector<Lane> kLanes = {
     {"p1_left", 0, kLeft},  {"p1_right", 0, kRight}, {"p1_b1", 0, kButton1}, {"p1_b2", 0, kButton2},
     {"p1_b3", 0, kButton3}, {"coin2", 1, kCoin},     {"start2", 1, kStart},  {"p2_up", 1, kUp},
     {"p2_down", 1, kDown},  {"p2_left", 1, kLeft},   {"p2_right", 1, kRight}, {"p2_b1", 1, kButton1},
-    {"p2_b2", 1, kButton2}, {"p2_b3", 1, kButton3},  {"service", -1, 0},
+    {"p2_b2", 1, kButton2}, {"p2_b3", 1, kButton3},
+    // Players 3 to 6: Blood Bros.'s four and six players (native mode).
+    {"coin3", 2, kCoin},    {"start3", 2, kStart},  {"p3_up", 2, kUp},      {"p3_down", 2, kDown},
+    {"p3_left", 2, kLeft},  {"p3_right", 2, kRight}, {"p3_b1", 2, kButton1}, {"p3_b2", 2, kButton2},
+    {"p3_b3", 2, kButton3},
+    {"coin4", 3, kCoin},    {"start4", 3, kStart},  {"p4_up", 3, kUp},      {"p4_down", 3, kDown},
+    {"p4_left", 3, kLeft},  {"p4_right", 3, kRight}, {"p4_b1", 3, kButton1}, {"p4_b2", 3, kButton2},
+    {"p4_b3", 3, kButton3},
+    {"coin5", 4, kCoin},    {"start5", 4, kStart},  {"p5_up", 4, kUp},      {"p5_down", 4, kDown},
+    {"p5_left", 4, kLeft},  {"p5_right", 4, kRight}, {"p5_b1", 4, kButton1}, {"p5_b2", 4, kButton2},
+    {"p5_b3", 4, kButton3},
+    {"coin6", 5, kCoin},    {"start6", 5, kStart},  {"p6_up", 5, kUp},      {"p6_down", 5, kDown},
+    {"p6_left", 5, kLeft},  {"p6_right", 5, kRight}, {"p6_b1", 5, kButton1}, {"p6_b2", 5, kButton2},
+    {"p6_b3", 5, kButton3},
+    {"service", -1, 0},
 };
 
 bool held(const Inputs &in, const Lane &lane) {
@@ -431,8 +445,10 @@ Phases Timeline::phases() const {
     Phases p;
     for (int f = 0; f < length(); ++f) {
         const Inputs &in = inputs_[static_cast<size_t>(f)];
-        if (p.credit < 0 && ((in.player[0] | in.player[1]) & kCoin)) p.credit = f;
-        if (p.credit >= 0 && ((in.player[0] | in.player[1]) & kStart)) {
+        u32 any = 0;
+        for (const u32 x : in.player) any |= x;
+        if (p.credit < 0 && (any & kCoin)) p.credit = f;
+        if (p.credit >= 0 && (any & kStart)) {
             p.playing = f;
             break;
         }
