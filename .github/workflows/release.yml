@@ -138,8 +138,9 @@ jobs:
           if-no-files-found: error
 
   # FreeBSD and OpenBSD amd64, each in a VM as ci.yml tests them, with the
-  # system's SDL 3 (its sdl3 package). git doesn't read the source in the VM
-  # (another user's files), so SOURCE.txt's commit is given.
+  # system's SDL 3 (its sdl3 package); git fetches Dear ImGui. git doesn't
+  # read the source in the VM (another user's files), so SOURCE.txt's commit
+  # is given.
   build-bsd:
     strategy:
       fail-fast: false
@@ -174,7 +175,7 @@ jobs:
           release: ${{ env.FREEBSD_RELEASE }}
           envs: SYSTEM TADRECOMP_COMMIT
           usesh: true
-          prepare: env ASSUME_ALWAYS_YES=yes pkg install -y bash cmake-core ninja pkgconf sdl3
+          prepare: env ASSUME_ALWAYS_YES=yes pkg install -y bash cmake-core ninja pkgconf sdl3 git
           run: bash tools/release/build.sh "$SYSTEM" dist /var/tmp/tadrecomp-release
 
       - name: Build and package in an OpenBSD VM
@@ -184,7 +185,7 @@ jobs:
           release: ${{ env.OPENBSD_RELEASE }}
           envs: SYSTEM TADRECOMP_COMMIT
           usesh: true
-          prepare: pkg_add -I bash cmake ninja sdl3
+          prepare: pkg_add -I bash cmake ninja sdl3 git
           run: bash tools/release/build.sh "$SYSTEM" dist /var/tmp/tadrecomp-release
 
       - name: Upload the archive
