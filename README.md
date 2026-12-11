@@ -93,7 +93,7 @@ Other keys:
 - Screenshot: F12.
 - Quit: Esc, or Coin and Start held together on a gamepad for two seconds.
 
-Blood Bros.'s high score table is kept between runs, as the board itself can't (it has no battery-backed RAM): in the saves folder (else the current one), `<set>.hi` (`bloodbro.hi`, `bloodbroja.hi`…), and with four or six players `<set>-4p.hi` or `<set>-6p.hi`, so each mode has a table of its own. Delete the file for the game's own table again.
+Blood Bros.'s high score table is kept between runs, as the board itself can't (it has no battery-backed RAM): in the saves folder (else the current one), `<set>.hi` (`bloodbro.hi`, `bloodbroja.hi`…), and with four or six players `<set>-4p.hi` or `<set>-6p.hi`, so each mode has a table of its own. Delete the file for the game's own table again. A score gets into the table with *Allow Continue* at No too: the game's own program asked for a name then only after a game played to its end (`docs/hardware/bloodbro.md`, A score ranked without continues).
 
 Gamepads:
 - D-pad or left stick to move.
