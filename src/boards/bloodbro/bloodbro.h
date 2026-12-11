@@ -86,6 +86,7 @@ public:
     std::vector<GfxBank> gfx_banks() const override;
     std::vector<u32> palette() const override;
     void graphics_changed() override;
+    void bytes_changed() override;
     bool tile_changed(int bank, u32 code) override;
     std::vector<TileLayer> tile_layers() const override;
     Cell cell(int layer, int col, int row) const override;

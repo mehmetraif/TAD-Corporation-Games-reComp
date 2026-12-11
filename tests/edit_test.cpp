@@ -333,6 +333,45 @@ void program_bytes(const fs::path &roms) {
     check(doc.patch().empty(), "all undone: the patch is empty");
     doc.redo();
     check(prog[at] == 0x34 && prog[at + 2] == a[0], "redo puts it again");
+
+    // The board looks at its program again after such an edit
+    // (Inspect::bytes_changed()): a scene table written into the program is
+    // found, a byte of it changed shows, undone it is as before.
+    const u32 code = at - 0x400, table = code + 0x40, routines = code + 0x80, setup = code + 0xc0;
+    std::vector<u8> bytes;
+    const auto words = [&](u32 where, std::initializer_list<u32> w) {
+        bytes.clear();
+        for (u32 v : w) {
+            bytes.push_back(static_cast<u8>(v >> 8));
+            bytes.push_back(static_cast<u8>(v));
+        }
+        doc.write_bytes("maincpu", where, bytes);
+    };
+    check(doc.inspect().scenes().empty(), "no scenes in the program yet");
+    doc.sync();
+    doc.begin_edit();
+    words(code, {0x4e71, 0x41f9, table >> 16, table & 0xffff, 0x41f0, 0x0000, 0x13d8, 0x0008, 0x5c29, 0x4e71});
+    words(code + 0x20, {0x41f9, routines >> 16, routines & 0xffff, 0x2070, 0x0000, 0x4e90, 0x4e75});
+    words(table, {0x1108, 0x20b8, 0x9000, 0, 0x120c, 0x18c0, 0x9000, 0, 0});  // 1-1, 1-2, the end
+    words(routines, {setup >> 16, setup & 0xffff, setup >> 16, setup & 0xffff});
+    words(setup, {0x4e75});
+    // (The routines that copy a map to a layer: the program is known by them.)
+    words(code + 0x100, {0x43f9, 0x0008, 0xc000, 0x3e3c, 0x000f, 0x3c3c, 0x000f, 0x4e75});
+    words(code + 0x120, {0x43f9, 0x0008, 0xd000, 0x3e3c, 0x000f, 0x3c3c, 0x000f, 0x4e75});
+    doc.end_edit();
+    check(doc.sync(), "an edit of the program: the board is told");
+    const std::vector<SceneInfo> found = doc.inspect().scenes();
+    check(found.size() == 2 && found[0].enemies == 8 && found[1].enemies == 12, "it finds the scenes written into it");
+    if (found.size() == 2 && found[0].gauge) {
+        const u8 gauge[1] = {0x15};
+        doc.write_bytes("maincpu", found[0].gauge.address, gauge);
+        check(doc.sync() && doc.inspect().scenes()[0].enemies == 0x15, "a byte of a scene changed: the scene has it");
+        doc.undo();
+        check(doc.sync() && doc.inspect().scenes()[0].enemies == 8, "undone: as it was");
+    }
+    doc.undo();
+    check(doc.sync() && doc.inspect().scenes().empty(), "the table undone: no scenes");
+    check(!doc.sync(), "nothing edited: nothing to tell the board");
 }
 
 // Controls by name for players 1 to 6; a state keeps players 1 and 2 as before.

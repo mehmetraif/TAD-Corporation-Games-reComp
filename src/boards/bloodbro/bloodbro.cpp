@@ -537,6 +537,10 @@ bool Board::tile_changed(int bank, u32 code) {
 
 void Board::graphics_changed() {
     video_.decode(set_->region("txtiles"), set_->region("bgtiles"), set_->region("sprites"));
+    bytes_changed();
+}
+
+void Board::bytes_changed() {
     use_program();
     scenes_ = find_scenes(main_rom_);
     const FrameTables ft = find_frame_tables(main_rom_);

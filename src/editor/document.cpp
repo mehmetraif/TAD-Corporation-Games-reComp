@@ -274,7 +274,7 @@ void Document::put(const TileEdit &e, bool forward) {
         inspect_->graphics_changed();
         banks_ = inspect_->gfx_banks();
         bytes_changed_ = true;
-        decode_ = false;
+        decode_ = program_ = false;
         tiles_changed_.clear();
         return;
     }
@@ -282,7 +282,12 @@ void Document::put(const TileEdit &e, bool forward) {
     if (e.code + v.size() > r.size()) return;
     std::copy(v.begin(), v.end(), r.begin() + e.code);
     bytes_changed_ = true;
-    decode_ = true;  // the board looks at its ROMs again (where its scenes are...)
+    // The board looks at its ROMs again (where its scenes are...), and
+    // decodes its graphics again if the bytes are a bank's.
+    const std::string &region = regions_[static_cast<size_t>(-1 - e.bank)];
+    const bool graphics =
+        std::any_of(banks_.begin(), banks_.end(), [&](const GfxBank &b) { return b.region == region; });
+    (graphics ? decode_ : program_) = true;
 }
 
 void Document::begin_edit() {
@@ -336,14 +341,17 @@ bool Document::redo() {
 }
 
 bool Document::sync() {
-    if (!decode_ && tiles_changed_.empty()) return false;
+    if (!decode_ && !program_ && tiles_changed_.empty()) return false;
     for (const auto &[bank, code] : tiles_changed_)
         if (decode_ = decode_ || !inspect_->tile_changed(bank, code); decode_) break;
     tiles_changed_.clear();
-    if (!decode_) return true;
-    decode_ = false;
-    inspect_->graphics_changed();
-    banks_ = inspect_->gfx_banks();
+    if (decode_) {
+        inspect_->graphics_changed();  // the program too
+        banks_ = inspect_->gfx_banks();
+    } else if (program_) {
+        inspect_->bytes_changed();
+    }
+    decode_ = program_ = false;
     return true;
 }
 

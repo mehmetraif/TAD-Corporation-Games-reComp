@@ -152,6 +152,7 @@ private:
     std::map<std::pair<int, u32>, size_t> pending_index_;
     long saved_ = 0;  // undo_.size() when saved; -1 when that state can't come back
     bool decode_ = false;  // the board decodes its graphics again (sync())
+    bool program_ = false; // or looks again at a region that holds none (the program)
     std::vector<std::pair<int, u32>> tiles_changed_;  // or only these tiles: (bank, tile)
     std::vector<std::string> regions_;  // regions edited as bytes
     bool bytes_changed_ = false;

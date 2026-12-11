@@ -288,6 +288,10 @@ bool Board::tile_changed(int bank, u32 code) {
 
 void Board::graphics_changed() {
     video_.decode(set_->region("chars"), set_->region("sprites"), set_->region("bgtiles"), set_->region("fgtiles"));
+    bytes_changed();
+}
+
+void Board::bytes_changed() {
     // The program edited (an instruction's operand, say): code generated from
     // the dump would run the dump's, so it's interpreted until it's back.
     if (!trace_ && (!main_.program() || !m68k::program_matches(*main_.program(), main_rom_)))
