@@ -12,7 +12,7 @@ match it.
 - tadedit:
   - A set opens with the patch *Save patch* wrote for it (`<set>.tadpatch` in `--saves`, else beside the ROMs): the edits go on from where they were saved. *File > Open patch...* opens another, *File > Open without its patch* or `--no-patch` the ROMs alone. *Save patch* asks before it writes over a patch that isn't the one opened or saved here.
   - Enemies tab: a step's text and controls wrap in their column and are no longer cut off; a narrow pane scrolls sideways. A type's tooltip, and the Step library's enemy lines, show the enemy's picture.
-  - Game: the toolbar's rows wrap in a narrow window, and it says when the keys go to the game. Ctrl+Z and Ctrl+Y say why they did nothing then.
+  - Game: the toolbar's rows wrap in a narrow window, and it says when the keys go to the game. Its button to run the game is *Play*, as Timeline's (it was *Run*). Ctrl+Z and Ctrl+Y say why they did nothing then.
   - Timeline: the ruler stays in view with the lanes scrolled down, and End no longer scrolls them.
   - The lists of Flow, Objects, Sounds and Texts fill their windows. Tooltips wrap. The first window fits a small screen.
   - Players: the pictures keep their colours while the game's palette fades.

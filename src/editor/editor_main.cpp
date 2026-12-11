@@ -2571,7 +2571,7 @@ void App::game_window() {
     const VideoInfo v = game.video();
     // The buttons go on to a line more where the window is too narrow for
     // them: none is cut off.
-    if (ImGui::Button(paused_ ? "Run" : "Pause")) paused_ = !paused_;
+    if (ImGui::Button(paused_ ? "Play" : "Pause")) paused_ = !paused_;
     ImGui::SameLine();
     if (ImGui::Button("Step")) {
         paused_ = true;
