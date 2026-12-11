@@ -281,7 +281,7 @@ void Board::run_frame(const Inputs &in) {
     // (more: on into the lines after, where it takes time like the rest).
     s64 spare = kLineNum * kLinesPerFrame / kLineDen;
     for (int line = 0; line < kLinesPerFrame; ++line) {
-        if (line == kVblankLine) {
+        if (line == kVblankLine && drawing()) {
             // The editor's hidden layers on top of the CRTC's own.
             const u16 hidden = static_cast<u16>(((hidden_layers_ & 1) ? 0x01 : 0) | ((hidden_layers_ & 2) ? 0x02 : 0) |
                                                 ((hidden_layers_ & 4) ? 0x10 : 0) | ((hidden_layers_ & 8) ? 0x08 : 0));
@@ -295,8 +295,8 @@ void Board::run_frame(const Inputs &in) {
                                         static_cast<u16>(crtc_[kCrtcLayerDisable] | hidden),
                                         &crtc_[kCrtcScroll]};
             video_.render(state, frame_.data());
-            main_.set_irq_level(4);
         }
+        if (line == kVblankLine) main_.set_irq_level(4);
         ++lines_;
         const s64 line_end = mul_div(lines_, kLineNum, kLineDen);
         for (;;) {

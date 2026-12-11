@@ -78,8 +78,14 @@ public:
     // Emulates one video frame.
     virtual void run_frame(const Inputs &in) = 0;
 
-    // The last frame, XRGB8888, video().width x video().height.
+    // The last frame drawn, XRGB8888, video().width x video().height.
     virtual const u32 *frame() const = 0;
+    // Whether run_frame() draws its picture. It does unless told not to,
+    // for frames run only to get to a later one (fast forward, the editor's
+    // timeline on its way to a frame): frame() then stays the last picture
+    // drawn. The game, its sound and its state are the same either way.
+    void set_drawing(bool on) { drawing_ = on; }
+    bool drawing() const { return drawing_; }
     virtual VideoInfo video() const = 0;
 
     // Mono samples produced by the last run_frame(), at audio_rate() Hz.
@@ -129,6 +135,8 @@ protected:
     virtual void state(State &s) { (void)s; }
 
 private:
+    bool drawing_ = true;
+
     bool restore(std::span<const u8> in) {
         State s(in);
         s.tag(state_tag("TADS"));

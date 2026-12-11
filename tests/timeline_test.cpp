@@ -179,6 +179,31 @@ int main(int argc, char **argv) {
     u.seek(frames);
     t.seek(frames);
     expect(picture(check) == picture(game), "the loaded timeline plays the same");
+    // The pictures kept (a keyframe's, a section's) are the same whether the
+    // frames were stepped through, each of them drawn, or gone to in one
+    // run, which draws only the frames whose picture is kept.
+    {
+        u.seek(0);
+        expect(u.load(file, error) && u.current() == 0, "loaded at the start");
+        while (u.current() < frames) u.step();
+        expect(t.load(file, error) && t.current() == frames, "loaded and run again to the frame");
+        int kept = 0;
+        bool same = picture(check) == picture(game);
+        for (const int k : t.keyframes()) {
+            if (k >= frames) continue;
+            const std::vector<u32> *x = t.thumbnail(k), *y = u.thumbnail(k);
+            same = same && x && y && *x == *y;
+            ++kept;
+        }
+        const std::vector<editor::Section> sections = t.sections();
+        same = same && sections.size() == u.sections().size();
+        for (const editor::Section &s : sections) {
+            const std::vector<u32> *x = t.section_picture(s.start), *y = u.section_picture(s.start);
+            same = same && !x == !y && (!x || *x == *y);
+            kept += x != nullptr;
+        }
+        expect(same && kept > 0, "the kept pictures, the same of a run that draws only them");
+    }
     expect(!u.shield(), "player 1 can be hit, as saved");
     // A file with a line that isn't a timeline's is refused, with what it
     // has left as it was: no number in it is taken as it stands.

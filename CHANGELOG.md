@@ -33,6 +33,7 @@ match it.
 - A `.tadpatch` or a zip that declares a size far beyond a ROM's is refused before memory is taken for it, and unpacking stops at the size declared.
 - Faster, with the same picture and sound (the frames, the sound and the save states of 3000-frame runs are the same byte for byte):
   - Blood Bros., Toki and Cabal draw a tile at a time, not a pixel at a time. A frame of Blood Bros. takes 30 to 40% less time (0.78 → 0.46 ms in the attract mode, 0.96 → 0.67 ms with six players, on the machine it was measured on).
+  - Frames nobody sees aren't drawn: the frames of a fast forward between the ones shown (F9), and in tadedit the frames the timeline runs on its way to a frame, and the catalog's and the traces' own runs. With the faster drawing, the timeline runs again after an edit in a bit over half the time (0.85 → 0.46 ms a frame) and goes to a frame picked at random in 14 ms on average (29 before). The pictures it keeps (keyframes, sections) are the same.
   - A game starts sooner. A zip and a loose file are read at once and not a byte at a time, a zip is opened once for a set and not once for each file, a folder's files have their CRCs worked out once, and the graphics are unpacked with each pixel's place worked out once. To the first frame: Blood Bros. from a zip 187 → 58 ms, a set in a folder 135–275 → 12–26 ms.
 - Fixed in the game programs:
   - Cabal's trackball sets: a third or fourth pad's right stick moved player 1's aim and wrote outside the inputs.

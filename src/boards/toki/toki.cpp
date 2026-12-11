@@ -145,17 +145,19 @@ void Board::run_frame(const Inputs &in) {
     for (int line = 0; line < kLinesPerFrame; ++line) {
         if (line == kVblankLine) {
             sprite_buffer_ = spriteram_;
-            std::array<u32, 1024> rgb;
-            for (int i = 0; i < 1024; ++i) rgb[i] = gfx::xbgr444(palette_[i]);
-            for (size_t i = 0; i < pens_.size(); ++i)
-                frame_[i] = pens_[i] == Video::kBlack ? 0xff000000u : rgb[pens_[i] & 1023];
+            if (drawing()) {
+                std::array<u32, 1024> rgb;
+                for (int i = 0; i < 1024; ++i) rgb[i] = gfx::xbgr444(palette_[i]);
+                for (size_t i = 0; i < pens_.size(); ++i)
+                    frame_[i] = pens_[i] == Video::kBlack ? 0xff000000u : rgb[pens_[i] & 1023];
+            }
             main_.set_irq_level(1);
         }
         ++lines_;
         const s64 line_end = lines_ * kCyclesPerLine;
         if (main_cycles() < line_end) main_.run(line_end - main_cycles());
         sync_sound();
-        if (line >= Video::kFirstLine && line < Video::kFirstLine + Video::kHeight)
+        if (drawing() && line >= Video::kFirstLine && line < Video::kFirstLine + Video::kHeight)
             video_.draw_line(state, line, &pens_[static_cast<size_t>(line - Video::kFirstLine) * Video::kWidth]);
     }
 }

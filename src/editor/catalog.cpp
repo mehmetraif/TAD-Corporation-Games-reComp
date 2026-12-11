@@ -158,6 +158,7 @@ void CatalogScan::run() {
         if (error.empty()) error = "the board shows the editor nothing";
         return finish();
     }
+    game->set_drawing(false);  // played for what the game does: no picture of it is looked at
     cat.tables = ins->catalog_tables();
     const std::vector<SceneInfo> scenes = ins->scenes();
     if (cat.tables.empty()) {

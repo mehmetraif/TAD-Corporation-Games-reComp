@@ -106,8 +106,14 @@ public:
     // The same a part at a time: runs no more than `frames` frames toward f
     // (from the snapshot before it, or on from here), so that a long run
     // can be spread over the editor's frames. True once at f, and the frame
-    // there up to date (stale() false).
+    // there up to date (stale() false). The game draws the last frame run
+    // (Game::frame() is the picture of where the timeline is) and the frames
+    // whose picture is kept (thumbnail(), section_picture()); the frames on
+    // the way aren't drawn.
     bool seek_toward(int f, int frames);
+    // A timeline run for what the game does and not for how it looks (a
+    // trace's own copy): no frame is drawn and no picture kept.
+    void set_pictures(bool on) { pictures_ = on; }
     // How many frames seek(f) runs from here.
     int frames_to(int f) const;
     // Edits (set(), move(), cut(), redraw()) run the frames they change
@@ -118,7 +124,7 @@ public:
     // Runs the next frame on the timeline, as seek() would (with the shield
     // and the writes to RAM): what a trace of its frames sees is what it
     // plays (trace_slots()).
-    void step() { run(inputs(current_)); }
+    void step() { run(inputs(current_), true); }
     // Throws away the inputs from `f` on: the game goes on from there with
     // what you play.
     void cut(int f);
@@ -254,7 +260,11 @@ public:
     size_t snapshot_bytes() const;
 
 private:
-    void run(const Inputs &in);
+    // Runs the next frame. `shown`: its picture is looked at (it is drawn);
+    // otherwise it is drawn only if its picture is kept.
+    void run(const Inputs &in, bool shown);
+    bool picture_kept(int f) const;  // frame f, about to run, is drawn for a thumbnail or a section's picture
+    int section_start(int f, u16 section) const;
     void rerun(int f) {
         if (!later_) seek(f);
     }
@@ -274,6 +284,8 @@ private:
     bool stale_ = false;   // the inputs of a frame already run changed
     bool shield_ = false;  // set_shield()
     bool later_ = false;   // run_edits_later()
+    bool pictures_ = true; // set_pictures()
+    bool drawn_ = true;    // the frame just run was drawn
     u32 default_dips_ = 0;
     std::map<int, std::map<u32, u8>> pokes_;
     std::map<int, std::vector<Birth>> births_;  // frame -> the enemies that came in during it

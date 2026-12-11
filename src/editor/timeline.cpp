@@ -161,7 +161,28 @@ u32 Timeline::spawn_step(u32 slot, int f) const {
     return 0;
 }
 
-void Timeline::run(const Inputs &in) {
+// Where the section of frame f begins, given which it is: looked for no
+// further back than a section's picture is taken.
+int Timeline::section_start(int f, u16 section) const {
+    int start = f;
+    while (start > 0 && frame_states_[static_cast<size_t>(start - 1)].section == section && f - start <= kSectionPicture)
+        --start;
+    return start;
+}
+
+// Before frame f runs: whether its picture is one run() keeps. A keyframe's
+// thumbnail; and a section's picture, taken kSectionPicture frames into it,
+// which this frame is if it is still in the section of the frame before
+// (if it begins another, no picture is taken of it, and one drawn for
+// nothing does no harm).
+bool Timeline::picture_kept(int f) const {
+    if (is_keyframe(f) && !thumbnails_.count(f)) return true;
+    if (f < kSectionPicture || static_cast<size_t>(f) > frame_states_.size()) return false;
+    const int start = section_start(f, frame_states_[static_cast<size_t>(f - 1)].section);
+    return f - start == kSectionPicture && !section_pictures_.count(start);
+}
+
+void Timeline::run(const Inputs &in, bool shown) {
     Inspect *board = game_.inspect();
     if (board) board->before_frame();
     // The enemy slots' types before the frame, to see which change in it;
@@ -180,7 +201,10 @@ void Timeline::run(const Inputs &in) {
         }
         if (enemies_.kills) kills = ram.byte(enemies_.kills);
     }
+    drawn_ = pictures_ && (shown || picture_kept(current_));
+    game_.set_drawing(drawn_);
     game_.run_frame(in);
+    game_.set_drawing(true);
     if (board) {
         std::vector<Birth> born = board->births();
         if (born.empty()) births_.erase(current_);
@@ -235,7 +259,7 @@ void Timeline::run(const Inputs &in) {
     const int f = current_++;
     ran_to_ = std::max(ran_to_, current_);
     if (states_ && current_ % kInterval == 0 && !snapshots_.count(current_)) game_.save_state(snapshots_[current_]);
-    if (is_keyframe(f) && !thumbnails_.count(f)) picture(game_, thumbnails_[f]);
+    if (drawn_ && is_keyframe(f) && !thumbnails_.count(f)) picture(game_, thumbnails_[f]);
     note_state(f);
     if (f == old_from_)
         old_from_ = f + 1 < static_cast<int>(frame_states_.size()) ? f + 1 : std::numeric_limits<int>::max();
@@ -261,10 +285,8 @@ void Timeline::note_state(int f) {
     if (static_cast<size_t>(f) >= frame_states_.size()) frame_states_.resize(static_cast<size_t>(f) + 1);
     frame_states_[static_cast<size_t>(f)] = s;
     // The section's picture, a little way into it.
-    int start = f;
-    while (start > 0 && frame_states_[static_cast<size_t>(start - 1)].section == s.section && f - start <= kSectionPicture)
-        --start;
-    if (f - start == kSectionPicture && !section_pictures_.count(start)) picture(game_, section_pictures_[start]);
+    const int start = section_start(f, s.section);
+    if (drawn_ && f - start == kSectionPicture && !section_pictures_.count(start)) picture(game_, section_pictures_[start]);
 }
 
 std::vector<Section> Timeline::sections() const {
@@ -300,7 +322,7 @@ void Timeline::advance(const Inputs &live) {
         inputs_.resize(static_cast<size_t>(current_));
         inputs_.push_back(live);
     }
-    run(inputs_[static_cast<size_t>(current_)]);
+    run(inputs_[static_cast<size_t>(current_)], true);
 }
 
 Timeline::Timeline(Game &game, Copy copy)
@@ -357,7 +379,8 @@ bool Timeline::seek_toward(int f, int frames) {
         }
         stale_ = false;
     }
-    for (; current_ < f && frames > 0; --frames) run(inputs(current_));
+    // Drawn: the frame gone to, or the last of this part.
+    for (; current_ < f && frames > 0; --frames) run(inputs(current_), current_ + 1 == f || frames == 1);
     return current_ == f;
 }
 

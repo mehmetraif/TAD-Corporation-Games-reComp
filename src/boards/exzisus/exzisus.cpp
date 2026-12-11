@@ -190,7 +190,7 @@ void Board::run_frame(const Inputs &in) {
     z80::Cpu *cpus[3] = {&cpu_a_, &cpu_b_, &cpu_c_};
     for (int line = 0; line < kLinesPerFrame; ++line) {
         if (line == kVblankLine) {
-            video_.render(vcu_, flip_, hidden_layers_, frame_.data());
+            if (drawing()) video_.render(vcu_, flip_, hidden_layers_, frame_.data());
             for (z80::Cpu *c : cpus) c->set_irq_line(true);
         }
         ++lines_;

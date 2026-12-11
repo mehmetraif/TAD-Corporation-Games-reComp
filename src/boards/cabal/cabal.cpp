@@ -329,8 +329,9 @@ void Board::run_frame(const Inputs &in) {
 
     for (int line = 0; line < kLinesPerFrame; ++line) {
         if (line == kVblankLine) {
-            video_.render({text_vram_.data(), bg_vram_.data(), ram_.data() + 0x1c00, palette_.data(), flip_, hidden_layers_},
-                          frame_.data());
+            if (drawing())
+                video_.render({text_vram_.data(), bg_vram_.data(), ram_.data() + 0x1c00, palette_.data(), flip_, hidden_layers_},
+                              frame_.data());
             irq1_ = true;
             main_.set_irq_level(1);
         }

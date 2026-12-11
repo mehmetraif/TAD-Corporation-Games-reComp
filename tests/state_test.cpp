@@ -165,6 +165,38 @@ bool check(const std::filesystem::path &roms, int before, int after) {
         std::printf("  the game wasn't the same after %d damaged states had loaded\n", loaded);
         ok = false;
     }
+    // Frames run without their pictures (Game::set_drawing(), for the frames
+    // on the way to another): the same sound and state, and the same
+    // picture whenever one is drawn.
+    if (other.load_state(saved)) {
+        Run undrawn = first;
+        bool pictures = true;
+        for (int f = before; f < before + after; ++f) {
+            const bool drawn = f % 5 == 4 || f + 1 == before + after;
+            other.set_drawing(drawn);
+            other.run_frame(inputs_at(f));
+            other.set_drawing(true);
+            const size_t i = static_cast<size_t>(f - before);
+            const VideoInfo v = other.video();
+            const u32 picture = romset::crc32(
+                {reinterpret_cast<const u8 *>(other.frame()), static_cast<size_t>(v.width) * v.height * 4});
+            if (drawn) undrawn.frames[i] = picture;
+            // Not drawn: the picture before stays.
+            else pictures = pictures && (i == 0 || picture == undrawn.frames[i - 1]), undrawn.frames[i] = picture;
+            const std::vector<s16> &a = other.audio();
+            undrawn.sounds[i] = romset::crc32({reinterpret_cast<const u8 *>(a.data()), a.size() * 2});
+        }
+        other.save_state(undrawn.end);
+        // The frames not drawn are compared as drawn ones' pictures only.
+        for (int f = before; f < before + after; ++f)
+            if (!(f % 5 == 4 || f + 1 == before + after)) undrawn.frames[static_cast<size_t>(f - before)] = first.frames[static_cast<size_t>(f - before)];
+        if (!pictures || !same("with frames not drawn", first, undrawn)) {
+            std::printf("  frames run without their pictures: not the same game%s\n", pictures ? "" : " (a picture changed without being drawn)");
+            ok = false;
+        }
+    } else {
+        ok = false;
+    }
     std::printf("%s: %s (%zu bytes of state; %d of %zu damaged states loaded)\n", roms.string().c_str(),
                 ok ? "ok" : "FAILED", saved.size(), loaded, spots.size());
     return ok;

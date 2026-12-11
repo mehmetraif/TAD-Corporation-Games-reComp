@@ -3576,6 +3576,7 @@ void App::trace_tile_sources() {
                 if (rec) ins->record_demo(rec->first, rec->second);
             }
             Timeline t(*game, std::move(copy));
+            t.set_pictures(false);
             j->sources = trace_tiles(*game, t, j->from, j->to, &j->stop, &j->ran, false);
         }
         j->done = true;
@@ -6765,6 +6766,7 @@ void App::trace_scene(int scene) {
                 if (rec) ins->record_demo(rec->first, rec->second);
             }
             Timeline t(*game, std::move(copy));
+            t.set_pictures(false);
             j->lives = trace_slots(*game, t, j->from, j->to, &j->stop, false);
         }
         j->done = true;

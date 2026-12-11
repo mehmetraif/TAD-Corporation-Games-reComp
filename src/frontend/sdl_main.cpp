@@ -343,8 +343,9 @@ void App::run() {
         }
         if (!running) break;
         // Fast: more frames for each shown, the last one's sound played (so
-        // it keeps its pitch, in pieces).
+        // it keeps its pitch, in pieces). Only the one shown is drawn.
         for (int i = 0; !paused_ && i < speed_; ++i) {
+            game_.set_drawing(i + 1 == speed_);
             game_.run_frame(read_inputs());
             if (i + 1 == speed_) push_audio();
             // A new high score is on the disk within a second of play.
