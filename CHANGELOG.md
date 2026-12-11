@@ -6,6 +6,8 @@ file (`.github/workflows/release.yml`): what's done goes under
 
 ## Unreleased
 
+- Blood Bros. with four or six players: the 68000's clock follows the pairs of players playing (10, 20 or 30 MHz), so one or two players play at the PCB's speed. At a fixed 30 MHz, the game ran faster than the PCB with one or two players (the attract screens much faster).
+- Blood Bros.: the frame's wait loop is passed without running each turn, the same frames bit for bit with less CPU.
 - Blood Bros.'s high score table is kept between runs, in the saves folder: `<set>.hi`, and a table of its own for four or six players (`<set>-4p.hi`, `<set>-6p.hi`).
 
 ## 0.0.2 (2026-12-10)

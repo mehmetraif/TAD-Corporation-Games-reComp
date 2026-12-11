@@ -205,13 +205,35 @@ begin at*, everyone firing and walking): 1-2, 1-3, 2-1, 2-3, 2-4, 3-1,
 3-2, 4-1, 4-2 and 5-1 missed 650 to 910 of their frames (a third to half:
 the game at half speed), 3-3, 4-3, 4-4 and 5-4 240 to 400, the others
 below 100, 3-4 none; two players in native mode miss none in 1-2. So with four
-or six players the board runs the 68000 three times as fast
-(`Board::kOverclock`, 30 MHz; the sound keeps the PCB's time), and the
-same runs miss no frame in any scene. Native mode alone: a game of two
-players, and the PCB's program, run at 10 MHz as the PCB does. Which
-frames a slow 68000 misses moves with any change in the code's length, so
-two builds of the patch couldn't be held frame by frame against each
-other at 10 MHz.
+or six players the board runs the 68000 at the PCB's clock times the pairs
+playing, read each frame from the pair port's live bits (`pairs_in()`, 1 to
+3: 10, 20 or 30 MHz; the sound keeps the PCB's time), and the same runs
+miss no frame in any scene. Native mode alone: the PCB's program runs at
+10 MHz as the PCB does. Which frames a slow 68000 misses moves with any
+change in the code's length, so two builds of the patch couldn't be held
+frame by frame against each other at 10 MHz.
+
+The clock doesn't stay at 30 MHz for a pair alone: the game counts time in
+turns of its loop (one a frame, 000980), not in frames, so a frame the PCB
+misses is a frame the game stands still, and a faster 68000 that misses
+fewer hurries the game. Measured on bloodbroja (a turn per write of 08004c
+with bit 7 clear, 30000 frames, P1 alone): the PCB's 10 MHz misses 18.6%
+of all frames (1-1 5.9%, the high scores 37.7%, the TAD logo 54%, the
+title 31%, the demos 5-14%); the four/six-player patch at 30 MHz missed
+1.9% (1-1 1.0%, the TAD logo 11.4%: it lasted 1540 frames for the PCB's
+2427), so one or two players played faster than the PCB (1-1 by 5%) and
+the attract screens far faster. With the clock per pair, a pair alone
+misses what the PCB does (1-1 5.9%), and three pairs about 2%.
+
+The frame's wait: 000980 clears bit 7 of 08004c (`bclr #7`), then 000988
+loops on it (`btst #7,$8004c; beq.w 000988`) until the vblank interrupt
+(00045e) does the frame's work and sets it (00049c); a frame the loop
+missed finds the bit still set, and the interrupt skips that work (000462 to
+0004a4). Nothing else writes 08004c in the loop, so while no interrupt is
+held the board passes the loop's turns by whole turns, their cycles added
+as if run (`Board::skip_wait`): the same RAM, frames and sound bit for bit,
+and 5-15% less host time a frame (the interpreter: bloodbroja 0.79 to
+0.75 ms, six players 1.35 to 1.24 ms).
 
 The editor's debug tools (see `docs/editor.md`) hook three calls of the
 play loop: the sprite viewer's at 0145b0 (the join's above), the animation

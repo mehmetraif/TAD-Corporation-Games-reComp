@@ -231,12 +231,14 @@ public:
     // picks the pair the RAM holds (0-2), the others kept aside; reading it
     // gives the pair. The sticks and Starts read are the pair's players'.
     static constexpr int kPairs = 3;
-    // With four or six players, the 68000's clock times this: the play loop
-    // runs each pair's players, and with three pairs in, most scenes take
-    // more than the frame the PCB's 10 MHz gives (1-2, 1-3, 2-1, 2-3 to 3-2,
-    // 4-1, 4-2 and 5-1 miss a third to half of their frames). At 30 MHz none
-    // misses one. Native mode alone: the PCB's game keeps its own speed.
-    static constexpr int kOverclock = 3;
+    // With four or six players the play loop runs each pair's players, and
+    // with three pairs in, most scenes take more than the frame the PCB's
+    // 10 MHz gives (1-2, 1-3, 2-1, 2-3 to 3-2, 4-1, 4-2 and 5-1 miss a third
+    // to half of their frames). So the 68000's clock is the PCB's times the
+    // pairs playing (each frame: pairs_in()'s, 1 to 3): a pair alone runs
+    // at 10 MHz, its frames missed as on the PCB (the game's counts are of
+    // the loop's turns, so a faster clock would hurry it); three at 30 MHz
+    // miss none. Native mode alone: the PCB's game keeps its own speed.
     static constexpr u32 kPairPort = 0xe0010;
     // Read: bit 8 + pair, that pair has something going (a player or a shot,
     // or a name to enter), and bit 15 if pair 1 or 2 has; bit 2 x pair + n,
@@ -311,10 +313,19 @@ private:
 
     u64 main_base_ = 0;  // the 68000's cycle count at reset
     // Native mode's four or six players: the 68000 runs this many times as
-    // fast (kOverclock), as each pair runs the players' code again. 1: as
-    // the PCB has it.
+    // fast, the pairs playing, as each pair runs the players' code again
+    // (pairs_clock_: the program has them). 1: as the PCB has it.
     int overclock_ = 1;
+    bool pairs_clock_ = false;
     void set_overclock(int times);
+    // The frame's wait (000988: btst #7,$8004c; beq back) till the vblank
+    // interrupt sets the bit: its turns read RAM that nothing else changes,
+    // so while no interrupt is held they're passed by whole turns
+    // (skip_wait(), with the cycles they take), as if run. 0: not found.
+    u32 wait_loop_ = 0;
+    s64 wait_turn_ = 0;  // a turn's cycles, once one has run
+    void skip_wait(s64 cycles);
+    void use_clock();  // pairs_clock_, wait_loop_ and the clock for main_rom_
     // The 68000's time since reset, in its cycles at the PCB's clock (an
     // overclocked one's over overclock_); during an instruction, before it.
     s64 main_cycles() const { return static_cast<s64>(main_.total_cycles() - main_base_) / overclock_; }

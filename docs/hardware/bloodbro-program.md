@@ -92,10 +92,10 @@ In address order:
 | Address | What |
 |---|---|
 | 000410 | reset |
-| 00045e | vblank interrupt; draws the next random number (000500, from 0004f8) |
+| 00045e | vblank interrupt; draws the next random number (000500, from 0004f8). 000462: with 08004c bit 7 clear (the loop waits at 000988), the frame's work (0c00c0, 0c0080, calls 000770 to 000576) and 00049c sets the bit; still set (a frame the loop missed), it goes on at 0004a4 (counts 08004d and the timers) |
 | 000714 | clears the text layer |
 | 0007da | reads the start and coin buttons (0e0004) into 080000/080001 |
-| 000980 | waits for the next frame (and holds the hidden pause, below) |
+| 000980 | waits for the next frame (and holds the hidden pause, below): clears 08004c bit 7, then 000988 loops (`btst #7,$8004c; beq.w`) till the vblank interrupt sets it |
 | 000a46 | adds 1 to the frame count (08004e) |
 | 000a80 | reads the joysticks (0e0002) into held (080016/080017) and new presses (080018/080019) |
 | 000d1a, 000d86, 000d56 | starts the sprite list (08b000), puts the objects in it, clears what is left of the last frame's |

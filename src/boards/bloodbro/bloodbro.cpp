@@ -4,6 +4,7 @@
 #include "boards/bloodbro/bloodbro_game.h"
 
 #include <algorithm>
+#include <bit>
 
 #include "cpu/m68k/m68k_native.h"
 #include "machine/seibu/seibu_driver.h"
@@ -248,6 +249,7 @@ u16 Board::input_word(u32 a) const {
 
 void Board::run_frame(const Inputs &in) {
     in_ = in;
+    if (pairs_clock_) set_overclock(std::max(1, std::popcount(static_cast<unsigned>(pairs_in() >> 8) & 7u)));
     // The editor's start scene: the attract mode sets where a new game
     // begins (ff: the first scene); begin at the one asked for instead.
     if (start_scene_ > 0 && start_scene_ < static_cast<int>(scenes_.size())) {
@@ -283,8 +285,8 @@ void Board::run_frame(const Inputs &in) {
         }
         ++lines_;
         const s64 line_end = lines_ * kLineNum / kLineDen * overclock_;
-        const s64 ran = static_cast<s64>(main_.total_cycles() - main_base_);
-        if (ran < line_end) main_.run(line_end - ran);
+        if (const s64 ran = static_cast<s64>(main_.total_cycles() - main_base_); ran < line_end) skip_wait(line_end - ran);
+        if (const s64 ran = static_cast<s64>(main_.total_cycles() - main_base_); ran < line_end) main_.run(line_end - ran);
         sync_sound();
     }
     if (keep_scores_ && !scores_in_ram_) keep_scores();
@@ -351,7 +353,34 @@ Board::Board(romset::LoadedSet &set)
     main_.attach(m68k::find_program(main_rom_));
     video_.decode(set.region("txtiles"), set.region("bgtiles"), set.region("sprites"));
     reset();
-    set_overclock(native() && bloodbro::players(main_rom_) > 2 ? kOverclock : 1);
+    use_clock();
+}
+
+void Board::use_clock() {
+    pairs_clock_ = native() && bloodbro::players(main_rom_) > 2;
+    if (!pairs_clock_) set_overclock(1);
+    // btst #7,$8004c; beq.w back to it
+    static constexpr std::array<u8, 12> kWait = {0x08, 0x39, 0x00, 0x07, 0x00, 0x08, 0x00, 0x4c, 0x67, 0x00, 0xff, 0xf6};
+    wait_loop_ = 0;
+    wait_turn_ = 0;
+    for (size_t at = 0; at + kWait.size() <= std::min<size_t>(main_rom_.size(), kPcbProgramEnd) && !wait_loop_; at += 2)
+        if (std::equal(kWait.begin(), kWait.end(), main_rom_.begin() + static_cast<std::ptrdiff_t>(at))) wait_loop_ = static_cast<u32>(at);
+}
+
+void Board::skip_wait(s64 cycles) {
+    m68k::Registers &r = main_.regs();
+    if (!wait_loop_ || r.pc != wait_loop_ || main_.irq_level() != 0 || r.t || (ram_[(0x8004c - 0x80000) >> 1] & 0x8000))
+        return;
+    if (!wait_turn_) {  // one turn run, for its length (where a run would run it too)
+        if (cycles < 64) return;
+        const u64 from = main_.total_cycles();
+        main_.step();
+        main_.step();
+        if (r.pc != wait_loop_) return;
+        wait_turn_ = static_cast<s64>(main_.total_cycles() - from);
+        cycles -= wait_turn_;
+    }
+    if (cycles >= wait_turn_) main_.add_cycles(cycles / wait_turn_ * wait_turn_);
 }
 
 // The time so far kept as it is: the cycles run from here on count as the
@@ -495,7 +524,7 @@ void Board::use_program() {
     // the dump would run the dump's, so it's interpreted until it's back.
     if (!trace_ && (!main_.program() || !m68k::program_matches(*main_.program(), main_rom_)))
         main_.attach(m68k::find_program(main_rom_));
-    set_overclock(native() && bloodbro::players(main_rom_) > 2 ? kOverclock : 1);
+    use_clock();
 }
 
 bool Board::record_demo(int scene, int difficulty) {
@@ -864,6 +893,7 @@ void Board::state(State &s) {
     if (native()) {
         s(pair_);
         s(pair_ram_);
+        s(overclock_);  // (main_base_ is the time at it)
     }
 }
 
