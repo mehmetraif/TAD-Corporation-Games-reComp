@@ -204,26 +204,42 @@ scenes from its start, 2400 frames each (the scenes picked with *New games
 begin at*, everyone firing and walking): 1-2, 1-3, 2-1, 2-3, 2-4, 3-1,
 3-2, 4-1, 4-2 and 5-1 missed 650 to 910 of their frames (a third to half:
 the game at half speed), 3-3, 4-3, 4-4 and 5-4 240 to 400, the others
-below 100, 3-4 none; two players in native mode miss none in 1-2. So with four
-or six players the board runs the 68000 at the PCB's clock times the pairs
-playing, read each frame from the pair port's live bits (`pairs_in()`, 1 to
-3: 10, 20 or 30 MHz; the sound keeps the PCB's time), and the same runs
-miss no frame in any scene. Native mode alone: the PCB's program runs at
-10 MHz as the PCB does. Which frames a slow 68000 misses moves with any
-change in the code's length, so two builds of the patch couldn't be held
-frame by frame against each other at 10 MHz.
+below 100, 3-4 none; two players in native mode miss none in 1-2. Which
+frames a slow 68000 misses moves with any change in the code's length, so
+two builds of the patch couldn't be held frame by frame against each other
+at 10 MHz.
 
-The clock doesn't stay at 30 MHz for a pair alone: the game counts time in
-turns of its loop (one a frame, 000980), not in frames, so a frame the PCB
-misses is a frame the game stands still, and a faster 68000 that misses
-fewer hurries the game. Measured on bloodbroja (a turn per write of 08004c
-with bit 7 clear, 30000 frames, P1 alone): the PCB's 10 MHz misses 18.6%
-of all frames (1-1 5.9%, the high scores 37.7%, the TAD logo 54%, the
-title 31%, the demos 5-14%); the four/six-player patch at 30 MHz missed
-1.9% (1-1 1.0%, the TAD logo 11.4%: it lasted 1540 frames for the PCB's
-2427), so one or two players played faster than the PCB (1-1 by 5%) and
-the attract screens far faster. With the clock per pair, a pair alone
-misses what the PCB does (1-1 5.9%), and three pairs about 2%.
+The game counts time in turns of its loop (one a frame, 000980), not in
+frames: a frame the loop misses is a frame the game stands still, so the
+frames missed set the game's speed. Release 0.0.2 ran the 68000 at 30 MHz
+with four or six players: no frame missed, but the game ran faster than
+the PCB's (one player, 30000 frames from power on: the PCB's 10 MHz missed
+18.6% of all frames, the high scores 37.7%, the TAD logo 54%, the title
+31%; at 30 MHz 1.9%, and the TAD logo lasted 1540 frames for the PCB's
+2427). A clock by the pairs playing (10, 20 or 30 MHz) left 2-4 15% faster
+than the PCB's with three players or more (59.1 frames a second for 51.3).
+
+So in native mode the 68000 runs at the PCB's 10 MHz, and two kinds of its
+cycles take no time (`Board::main_cycles()`, the time the lines and the
+sound follow): those run while pair 1 or 2 is picked (from the write of
+0e0010 that picks one to the write that picks pair 0 again), and those of
+the code native mode adds, from 100000 (from the first instruction fetched
+there to the first fetched below it; not while code generated from the
+ROM runs, as it fetches nothing). They run within the line they begin in
+(a frame's cycles of them at most a frame), so the lines and pair 0's time
+keep in step. What takes time is the PCB's own program for pair 0, as in
+a game of two. Each of bloodbroja's 20 scenes from its start, 2400 frames,
+everyone firing and walking, counting the frames in play that the loop's
+count (08004e) didn't move, against the PCB's program with two players
+(frames a second, 59.39 with none missed): two players in four- or
+six-player mode play within 0.5 of it in 19 scenes, three to six within
+0.5 in 18 or 19. The others are 2-4, where the PCB itself misses 13.6%
+(51.3), and 2-3 (58.7): four players 51.9 and 59.4, six 52.3 and 59.4
+(with other inputs the PCB 52.9 and six 56.1 in 2-4: more players shooting,
+fewer enemies). Over the 20 scenes: the PCB's 58.92, two players 58.96,
+four 59.01, six 59.03. The scenes' intros take the same frames in every
+mode, give or take 3. A frame with six players takes the host 1.05 ms in
+the interpreter (1.24 at 30 MHz).
 
 The frame's wait: 000980 clears bit 7 of 08004c (`bclr #7`), then 000988
 loops on it (`btst #7,$8004c; beq.w 000988`) until the vblank interrupt

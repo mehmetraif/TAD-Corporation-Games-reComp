@@ -234,11 +234,12 @@ public:
     // With four or six players the play loop runs each pair's players, and
     // with three pairs in, most scenes take more than the frame the PCB's
     // 10 MHz gives (1-2, 1-3, 2-1, 2-3 to 3-2, 4-1, 4-2 and 5-1 miss a third
-    // to half of their frames). So the 68000's clock is the PCB's times the
-    // pairs playing (each frame: pairs_in()'s, 1 to 3): a pair alone runs
-    // at 10 MHz, its frames missed as on the PCB (the game's counts are of
-    // the loop's turns, so a faster clock would hurry it); three at 30 MHz
-    // miss none. Native mode alone: the PCB's game keeps its own speed.
+    // to half of their frames). So in native mode what the 68000 runs while
+    // pair 1 or 2 is picked, and the code native mode adds (from
+    // kNativeProgram), take no time (main_cycles()): only the PCB's program
+    // for pair 0 does, at the PCB's 10 MHz, and the game misses about the
+    // frames a game of two misses on the PCB, at any number of players (the
+    // game's counts are of the loop's turns, so a faster clock would hurry it).
     static constexpr u32 kPairPort = 0xe0010;
     // Read: bit 8 + pair, that pair has something going (a player or a shot,
     // or a name to enter), and bit 15 if pair 1 or 2 has; bit 2 x pair + n,
@@ -311,13 +312,17 @@ private:
         w = a & 1 ? static_cast<u16>((w & 0xff00) | v) : static_cast<u16>((w & 0x00ff) | v << 8);
     }
 
-    u64 main_base_ = 0;  // the 68000's cycle count at reset
-    // Native mode's four or six players: the 68000 runs this many times as
-    // fast, the pairs playing, as each pair runs the players' code again
-    // (pairs_clock_: the program has them). 1: as the PCB has it.
-    int overclock_ = 1;
-    bool pairs_clock_ = false;
-    void set_overclock(int times);
+    // The 68000's cycle count at reset, plus the cycles that took no time.
+    u64 main_base_ = 0;
+    // Pair 1 or 2 picked, or the code native mode adds running (in_added_,
+    // seen by MainBus::fetch16(); not while code generated from the ROM is
+    // attached, free_code_): the cycles run take no time, main_cycles()
+    // stands still from free_since_ (free_).
+    bool free_ = false;
+    u64 free_since_ = 0;
+    bool free_code_ = false;
+    bool in_added_ = false;
+    void set_free(bool free);
     // The frame's wait (000988: btst #7,$8004c; beq back) till the vblank
     // interrupt sets the bit: its turns read RAM that nothing else changes,
     // so while no interrupt is held they're passed by whole turns
@@ -325,10 +330,10 @@ private:
     u32 wait_loop_ = 0;
     s64 wait_turn_ = 0;  // a turn's cycles, once one has run
     void skip_wait(s64 cycles);
-    void use_clock();  // pairs_clock_, wait_loop_ and the clock for main_rom_
-    // The 68000's time since reset, in its cycles at the PCB's clock (an
-    // overclocked one's over overclock_); during an instruction, before it.
-    s64 main_cycles() const { return static_cast<s64>(main_.total_cycles() - main_base_) / overclock_; }
+    void program_changed();  // wait_loop_ and free_code_ for main_rom_
+    // The 68000's time since reset, in its cycles at the PCB's clock, but for
+    // those that took none; during an instruction, before it.
+    s64 main_cycles() const { return static_cast<s64>((free_ ? free_since_ : main_.total_cycles()) - main_base_); }
     s64 lines_ = 0;
 
     u32 dips_ = 0xffff;

@@ -4,7 +4,6 @@
 #include "boards/bloodbro/bloodbro_game.h"
 
 #include <algorithm>
-#include <bit>
 
 #include "cpu/m68k/m68k_native.h"
 #include "machine/seibu/seibu_driver.h"
@@ -62,6 +61,12 @@ u16 Board::MainBus::read16(u32 a) {
 }
 
 u16 Board::MainBus::fetch16(u32 a) {
+    // The code native mode adds takes no time: from its first instruction
+    // fetched (the cycles before it counted) to the first after it.
+    if (const bool added = (a & 0xffffff) >= kNativeProgram; added != b.in_added_ && b.free_code_) {
+        b.in_added_ = added;
+        b.set_free(added || b.pair_ != 0);
+    }
     const u16 w = word(a);
     if (b.trace_) b.trace_->read(a & 0xfffffe, w, 0);
     return w;
@@ -95,6 +100,7 @@ void Board::trace_writes(u32 from, u32 to, WriteTrace fn) {
     if (!fn) {
         trace_.reset();
         main_.attach(m68k::find_program(main_rom_));
+        program_changed();
         return;
     }
     trace_ = std::make_unique<WriteTracer>();
@@ -109,6 +115,7 @@ void Board::trace_writes(u32 from, u32 to, WriteTrace fn) {
         return after_call(rom(), static_cast<u32>(ram_[(sp - 0x80000) >> 1]) << 16 | ram_[(sp + 2 - 0x80000) >> 1]);
     };
     main_.attach(nullptr);
+    program_changed();
 }
 
 void Board::MainBus::write16(u32 a, u16 v) {
@@ -200,6 +207,9 @@ u16 Board::pairs_in() const {
 
 void Board::select_pair(int pair) {
     if (pair < 0 || pair >= kPairs || pair == pair_) return;
+    // Pairs 1 and 2's time is free: from pair 0 the time stands still, and
+    // back to it, the cycles run since then are left out of it.
+    set_free(pair != 0 || in_added_);
     swap_pair(pair_ram_[static_cast<size_t>(pair_)], true);
     swap_pair(pair_ram_[static_cast<size_t>(pair)], false);
     pair_ = pair;
@@ -249,7 +259,6 @@ u16 Board::input_word(u32 a) const {
 
 void Board::run_frame(const Inputs &in) {
     in_ = in;
-    if (pairs_clock_) set_overclock(std::max(1, std::popcount(static_cast<unsigned>(pairs_in() >> 8) & 7u)));
     // The editor's start scene: the attract mode sets where a new game
     // begins (ff: the first scene); begin at the one asked for instead.
     if (start_scene_ > 0 && start_scene_ < static_cast<int>(scenes_.size())) {
@@ -266,6 +275,10 @@ void Board::run_frame(const Inputs &in) {
     // 59.39 Hz x 256 lines: 10 MHz / 15203.8 Hz = 657.7 cycles a line.
     constexpr s64 kLineNum = static_cast<s64>(kMainClock) * 100;
     constexpr s64 kLineDen = 5939 * kLinesPerFrame;
+    // What takes no time (free_) runs within the line it begins in, so the
+    // lines and pair 0's time keep in step; a frame's cycles of it at most
+    // (more: on into the lines after).
+    s64 spare = kLineNum * kLinesPerFrame / kLineDen;
     for (int line = 0; line < kLinesPerFrame; ++line) {
         if (line == kVblankLine) {
             // The editor's hidden layers on top of the CRTC's own.
@@ -284,9 +297,14 @@ void Board::run_frame(const Inputs &in) {
             main_.set_irq_level(4);
         }
         ++lines_;
-        const s64 line_end = lines_ * kLineNum / kLineDen * overclock_;
-        if (const s64 ran = static_cast<s64>(main_.total_cycles() - main_base_); ran < line_end) skip_wait(line_end - ran);
-        if (const s64 ran = static_cast<s64>(main_.total_cycles() - main_base_); ran < line_end) main_.run(line_end - ran);
+        const s64 line_end = lines_ * kLineNum / kLineDen;
+        for (;;) {
+            if (const s64 ran = main_cycles(); ran < line_end) skip_wait(line_end - ran);
+            const s64 ran = main_cycles();
+            if (ran >= line_end) break;
+            const s64 did = main_.run(line_end - ran);
+            if (did <= 0 || (main_cycles() == ran && (spare -= did) <= 0)) break;
+        }
         sync_sound();
     }
     if (keep_scores_ && !scores_in_ram_) keep_scores();
@@ -353,12 +371,16 @@ Board::Board(romset::LoadedSet &set)
     main_.attach(m68k::find_program(main_rom_));
     video_.decode(set.region("txtiles"), set.region("bgtiles"), set.region("sprites"));
     reset();
-    use_clock();
+    program_changed();
 }
 
-void Board::use_clock() {
-    pairs_clock_ = native() && bloodbro::players(main_rom_) > 2;
-    if (!pairs_clock_) set_overclock(1);
+void Board::program_changed() {
+    // Generated code runs without fetches: the added code isn't seen.
+    free_code_ = native() && !main_.program();
+    if (!free_code_ && in_added_) {
+        in_added_ = false;
+        set_free(pair_ != 0);
+    }
     // btst #7,$8004c; beq.w back to it
     static constexpr std::array<u8, 12> kWait = {0x08, 0x39, 0x00, 0x07, 0x00, 0x08, 0x00, 0x4c, 0x67, 0x00, 0xff, 0xf6};
     wait_loop_ = 0;
@@ -383,13 +405,13 @@ void Board::skip_wait(s64 cycles) {
     if (cycles >= wait_turn_) main_.add_cycles(cycles / wait_turn_ * wait_turn_);
 }
 
-// The time so far kept as it is: the cycles run from here on count as the
-// new clock's.
-void Board::set_overclock(int times) {
-    if (times == overclock_) return;
-    const s64 now = main_cycles();
-    overclock_ = times;
-    main_base_ = main_.total_cycles() - static_cast<u64>(now * times);
+// From here on the cycles run take no time (free), or do again.
+void Board::set_free(bool free) {
+    if (free == free_) return;
+    const u64 now = main_.total_cycles();
+    if (free) free_since_ = now;
+    else main_base_ += now - free_since_;
+    free_ = free;
 }
 
 Board::~Board() = default;
@@ -408,6 +430,8 @@ void Board::reset() {
     main_.reset();
     main_.set_irq_level(0);
     main_base_ = main_.total_cycles();
+    free_ = false;
+    in_added_ = false;
     lines_ = 0;
     std::fill(frame_.begin(), frame_.end(), 0);
 }
@@ -524,7 +548,7 @@ void Board::use_program() {
     // the dump would run the dump's, so it's interpreted until it's back.
     if (!trace_ && (!main_.program() || !m68k::program_matches(*main_.program(), main_rom_)))
         main_.attach(m68k::find_program(main_rom_));
-    use_clock();
+    program_changed();
 }
 
 bool Board::record_demo(int scene, int difficulty) {
@@ -893,7 +917,9 @@ void Board::state(State &s) {
     if (native()) {
         s(pair_);
         s(pair_ram_);
-        s(overclock_);  // (main_base_ is the time at it)
+        s(free_);
+        s(free_since_);
+        s(in_added_);
     }
 }
 
