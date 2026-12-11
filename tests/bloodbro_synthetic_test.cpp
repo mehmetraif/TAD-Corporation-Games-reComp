@@ -269,11 +269,28 @@ void ranking_test() {
     auto game = bloodbro::create(set, error);
     check(game != nullptr, "native board created");
     if (!game) return;
-    const RamView ram = game->inspect()->work_ram();
+    RamView ram = game->inspect()->work_ram();
     const auto record = [&](u32 a) { return static_cast<u32>(ram.word(a)) << 16 | ram.word(a + 2); };
     const auto frames = [&](int n) {
         for (int i = 0; i < n; ++i) game->run_frame({});
     };
+    // A program without the continue screens' code (another game on the
+    // board, a mod that has it right): its RAM is its own.
+    game->set_dips(0x4000);
+    frames(3);
+    check(record(0x85be4) == 0 && record(0x82010) == 0, "a program without the continue screens' code: left alone");
+    // The code, as the program has it for each player: the switch's test,
+    // and past it the score's copy to the record.
+    for (u32 p = 0; p < 2; ++p) {
+        const u16 r = p ? 0x5bf6 : 0x5be4;
+        put16(rom, 0x1000 + p * 0x100, {0x0839, 0x0006, 0x0008, 0x0002, 0x6600, 0x0100});                  // btst #6,$80002; bne.w
+        put16(rom, 0x1040 + p * 0x100, {0x2028, 0x0040, 0xb0b9, 0x0008, r, 0x6506, 0x23c0, 0x0008, r});   // move.l $40(a0),d0; cmp.l; bcs.s; move.l
+    }
+    set.regions["maincpu"] = rom;
+    game = bloodbro::create(set, error);
+    check(game != nullptr, "native board created");
+    if (!game) return;
+    ram = game->inspect()->work_ram();
     game->set_dips(0x0000);  // continues allowed: the program's own business
     frames(3);
     check(record(0x85be4) == 0 && record(0x85bf6) == 0x9900 && record(0x82010) == 0, "continues allowed: the records as the program left them");

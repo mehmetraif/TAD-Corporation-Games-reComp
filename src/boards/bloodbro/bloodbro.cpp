@@ -4,6 +4,7 @@
 #include "boards/bloodbro/bloodbro_game.h"
 
 #include <algorithm>
+#include <string_view>
 #include <utility>
 
 #include "cpu/m68k/m68k_native.h"
@@ -331,10 +332,11 @@ void Board::run_frame(const Inputs &in) {
 // with the record still 0, and only a game played to its end (013266,
 // 0132a2) is ranked. So with the switch at No the record follows the score
 // here, by the program's own rule (the higher of the two), between two
-// frames of a game: the 68000 in the frame's wait, the RAM whole.
+// frames of a game: the 68000 in the frame's wait, the RAM whole. Only for
+// a program with that code (unranked_, program_changed()).
 void Board::rank_scores() {
     const u32 pc = main_.regs().pc;
-    if (!wait_loop_ || (pc != wait_loop_ && pc != wait_loop_ + 8)) return;
+    if (!unranked_ || !wait_loop_ || (pc != wait_loop_ && pc != wait_loop_ + 8)) return;
     const u16 flags = ram_[(kPairFlags - 0x80000) >> 1];
     // A game (bit 7; the attract mode's demo has it clear), no continues.
     if (!(flags & 0x8000) || !(ram_[(0x80002 - 0x80000) >> 1] & 0x4000)) return;
@@ -432,6 +434,24 @@ void Board::program_changed() {
     wait_turn_ = 0;
     for (size_t at = 0; at + kWait.size() <= std::min<size_t>(main_rom_.size(), kPcbProgramEnd) && !wait_loop_; at += 2)
         if (std::equal(kWait.begin(), kWait.end(), main_rom_.begin() + static_cast<std::ptrdiff_t>(at))) wait_loop_ = static_cast<u32>(at);
+    // The continue screens' test of Allow Continue (btst #6,$80002; bne.w),
+    // each with the score's copy to the record past it (move.l $40(a0),d0;
+    // cmp.l record,d0; bcs.s; move.l d0,record): what rank_scores() is for.
+    static constexpr std::array<u8, 9> kNoContinue = {0x08, 0x39, 0x00, 0x06, 0x00, 0x08, 0x00, 0x02, 0x66};
+    static constexpr std::array<u8, 18> kRecord1 = {0x20, 0x28, 0x00, 0x40, 0xb0, 0xb9, 0x00, 0x08, 0x5b, 0xe4,
+                                                    0x65, 0x06, 0x23, 0xc0, 0x00, 0x08, 0x5b, 0xe4};
+    static constexpr std::array<u8, 18> kRecord2 = {0x20, 0x28, 0x00, 0x40, 0xb0, 0xb9, 0x00, 0x08, 0x5b, 0xf6,
+                                                    0x65, 0x06, 0x23, 0xc0, 0x00, 0x08, 0x5b, 0xf6};
+    const auto bytes = [](std::span<const u8> b) { return std::string_view(reinterpret_cast<const char *>(b.data()), b.size()); };
+    const std::string_view code = bytes(main_rom_.first(std::min<size_t>(main_rom_.size(), kPcbProgramEnd)));
+    bool skips[2] = {};
+    for (size_t at = 0; (at = code.find(bytes(kNoContinue), at)) != code.npos; ++at) {
+        if (at & 1) continue;
+        const std::string_view after = code.substr(at, 0x80);
+        if (after.find(bytes(kRecord1)) != after.npos) skips[0] = true;
+        if (after.find(bytes(kRecord2)) != after.npos) skips[1] = true;
+    }
+    unranked_ = skips[0] && skips[1];
 }
 
 void Board::skip_wait(s64 cycles) {

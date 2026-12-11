@@ -110,7 +110,11 @@ score (080860, 080f20) in its record when it is the higher of the two, the
 rule of the program's own copy: before each frame's interrupt, with the
 68000 in the frame's wait (000980), for the pair picked and, with four or
 six players, the pairs put aside. The ROM stays as it is. With continues
-allowed nothing is done: the program's own copy is there.
+allowed nothing is done: the program's own copy is there. Nor is anything
+done for a program without that code: the board looks for both players'
+test of the switch with the copy past it (`btst #6, $80002`, `bne.w`, and
+within 0x80 bytes `move.l $40(a0), d0`, `cmp.l` with the record, `bcs.s`,
+`move.l d0` to the record).
 
 ### Four or six players
 
