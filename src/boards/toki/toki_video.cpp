@@ -11,6 +11,8 @@
 //            word 3: -------Y YYYYYYYY
 #include "boards/toki/toki.h"
 
+#include <algorithm>
+
 #include "video/gfx.h"
 
 namespace tad::toki {
@@ -57,6 +59,9 @@ void Video::decode(std::span<const u8> chars, std::span<const u8> sprites, std::
     fg_ = gfx::decode(fg, kTileLayout, fg_count_);
 }
 
+// The lines are drawn a tile at a time, whole tiles across the screen.
+static_assert(Video::kWidth % 16 == 0);
+
 void Video::draw_line(const State &s, int y, u16 *line) const {
     const bool flip = (s.scroll[0x28] & 0x8000) == 0;
     const int sy = flip ? 255 - y : y;  // the line in unflipped screen space
@@ -65,12 +70,20 @@ void Video::draw_line(const State &s, int y, u16 *line) const {
                           bool opaque) {
         const int ty = (sy + sy0) & 511;
         const u16 *row = vram + (ty >> 4) * 32;
-        for (int x = 0; x < kWidth; ++x) {
+        // A tile at a time: its code and colour once, then its pixels on the line
+        // (flipped: from the tile's right end down).
+        for (int x = 0; x < kWidth;) {
             const int tx = ((flip ? 255 - x : x) + sx) & 511;
+            const int n = std::min(flip ? (tx & 15) + 1 : 16 - (tx & 15), kWidth - x);
             const u16 tile = row[tx >> 4];
             const u32 code = (tile & 0xfffu) % count;
-            const u8 pen = gfx[code * 256 + (ty & 15) * 16 + (tx & 15)];
-            if (opaque || pen != kTransparent) line[x] = static_cast<u16>(color_base + (tile >> 12) * 16 + pen);
+            const u8 *src = &gfx[code * 256 + (ty & 15) * 16 + (tx & 15)];
+            const u16 base = static_cast<u16>(color_base + (tile >> 12) * 16);
+            for (int k = 0; k < n; ++k) {
+                const u8 pen = flip ? src[-k] : src[k];
+                if (opaque || pen != kTransparent) line[x + k] = static_cast<u16>(base + pen);
+            }
+            x += n;
         }
     };
 
@@ -120,12 +133,15 @@ void Video::draw_line(const State &s, int y, u16 *line) const {
 
     // Text: not scrolled.
     const u16 *row = s.text_vram + (sy >> 3) * 32;
-    for (int x = 0; x < kWidth && !(s.hidden & 8); ++x) {
-        const int tx = flip ? 255 - x : x;
-        const u16 tile = row[tx >> 3];
+    for (int col = 0; col < kWidth / 8 && !(s.hidden & 8); ++col) {
+        const u16 tile = row[flip ? 31 - col : col];
         const u32 code = (tile & 0xfffu) % char_count_;
-        const u8 pen = chars_[code * 64 + (sy & 7) * 8 + (tx & 7)];
-        if (pen != kTransparent) line[x] = static_cast<u16>(kTextColorBase + (tile >> 12) * 16 + pen);
+        const u8 *src = &chars_[code * 64 + (sy & 7) * 8];
+        const u16 base = static_cast<u16>(kTextColorBase + (tile >> 12) * 16);
+        for (int k = 0; k < 8; ++k) {
+            const u8 pen = src[flip ? 7 - k : k];
+            if (pen != kTransparent) line[col * 8 + k] = static_cast<u16>(base + pen);
+        }
     }
 }
 

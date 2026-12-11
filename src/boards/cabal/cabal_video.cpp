@@ -56,6 +56,9 @@ void Video::decode(std::span<const u8> chars, std::span<const u8> tiles, std::sp
     sprites_ = gfx::decode(sprites, kSpriteLayout, sprite_count_);
 }
 
+// The lines are drawn a tile at a time, whole tiles across the screen.
+static_assert(Video::kWidth % 16 == 0);
+
 void Video::render(const State &s, u32 *out) const {
     constexpr int kTop = kFirstLine, kBottom = kFirstLine + kHeight;  // screen lines [16, 240)
     std::vector<u16> pens(static_cast<size_t>(kWidth) * kHeight);
@@ -65,13 +68,15 @@ void Video::render(const State &s, u32 *out) const {
     constexpr u16 kBlack = 0xffff;
     if (s.hidden & 1) std::fill(pens.begin(), pens.end(), kBlack);
     for (int y = kTop; y < kBottom && !(s.hidden & 1); ++y) {
+        // A tile at a time: its code and colour once, then its pixels on the line.
         const int my = s.flip ? 255 - y : y;
-        for (int x = 0; x < kWidth; ++x) {
-            const int mx = s.flip ? 255 - x : x;
-            const u16 tile = s.bg_vram[(my >> 4) * 16 + (mx >> 4)];
+        u16 *line = &pen_at(0, y);
+        for (int col = 0; col < kWidth / 16; ++col) {
+            const u16 tile = s.bg_vram[(my >> 4) * 16 + (s.flip ? 15 - col : col)];
             const u32 code = (tile & 0xfffu) % tile_count_;
-            const u8 pen = tiles_[code * 256 + (my & 15) * 16 + (mx & 15)];
-            pen_at(x, y) = static_cast<u16>(kBgColorBase + (tile >> 12) * 16 + pen);
+            const u8 *src = &tiles_[code * 256 + (my & 15) * 16];
+            const u16 base = static_cast<u16>(kBgColorBase + (tile >> 12) * 16);
+            for (int k = 0; k < 16; ++k) line[col * 16 + k] = static_cast<u16>(base + src[s.flip ? 15 - k : k]);
         }
     }
 
@@ -109,12 +114,16 @@ void Video::render(const State &s, u32 *out) const {
     // Text: 32x32 tiles of 8x8 pixels; pen 3 is transparent.
     for (int y = kTop; y < kBottom && !(s.hidden & 4); ++y) {
         const int my = s.flip ? 255 - y : y;
-        for (int x = 0; x < kWidth; ++x) {
-            const int mx = s.flip ? 255 - x : x;
-            const u16 tile = s.text_vram[(my >> 3) * 32 + (mx >> 3)];
+        u16 *line = &pen_at(0, y);
+        for (int col = 0; col < kWidth / 8; ++col) {
+            const u16 tile = s.text_vram[(my >> 3) * 32 + (s.flip ? 31 - col : col)];
             const u32 code = (tile & 0x3ffu) % char_count_;
-            const u8 pen = chars_[code * 64 + (my & 7) * 8 + (mx & 7)];
-            if (pen != 3) pen_at(x, y) = static_cast<u16>(kTextColorBase + (tile >> 10) * 4 + pen);
+            const u8 *src = &chars_[code * 64 + (my & 7) * 8];
+            const u16 base = static_cast<u16>(kTextColorBase + (tile >> 10) * 4);
+            for (int k = 0; k < 8; ++k) {
+                const u8 pen = src[s.flip ? 7 - k : k];
+                if (pen != 3) line[col * 8 + k] = static_cast<u16>(base + pen);
+            }
         }
     }
 

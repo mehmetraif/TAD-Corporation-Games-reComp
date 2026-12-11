@@ -2,8 +2,10 @@
 #include "boards/games.h"
 
 #include <algorithm>
+#include <iterator>
 #include <string>
 #include <unordered_set>
+#include <vector>
 
 #include "boards/bloodbro/bloodbro.h"
 #include "boards/cabal/cabal.h"
@@ -35,38 +37,69 @@ const romset::SetDef *find_set(std::string_view name) {
     return nullptr;
 }
 
-// How many of the set's files (those it needs) `roms` holds, by CRC.
-static size_t files_found(const romset::SetDef &s, const std::filesystem::path &roms, const std::vector<u64> &sizes,
-                          size_t &needed) {
-    const romset::FileSource src = romset::sources_for(s, roms);
-    const std::vector<u32> crcs = src.all_crcs(&sizes);
-    const std::unordered_set<u32> have(crcs.begin(), crcs.end());
-    size_t found = 0;
-    needed = 0;
-    for (const romset::Rom &r : s.roms) {
-        if (r.optional) continue;
-        ++needed;
-        found += have.count(r.crc);
-    }
-    return found;
-}
+namespace {
 
-// Whether every file the set needs is there, by CRC or else by name and
-// size: such a set loads, with a warning for the files of another CRC.
-static bool files_there(const romset::SetDef &s, const std::filesystem::path &roms, const std::vector<u64> &sizes) {
-    const romset::FileSource src = romset::sources_for(s, roms);
-    const std::vector<u32> crcs = src.all_crcs(&sizes);
-    const std::unordered_set<u32> have(crcs.begin(), crcs.end());
-    for (const romset::Rom &r : s.roms)
-        if (!r.optional && !have.count(r.crc) && !src.has_named(r.name, r.size)) return false;
-    return true;
-}
+// What `roms` holds for each set, looked at once for each: finding which
+// set a dump is asks about the same sets several times over.
+class Held {
+public:
+    explicit Held(const std::filesystem::path &roms) : roms_(roms) {
+        for (const romset::SetDef *s : kSets)
+            for (const romset::Rom &r : s->roms)
+                if (std::find(sizes_.begin(), sizes_.end(), r.size) == sizes_.end()) sizes_.push_back(r.size);
+        of_.resize(std::size(kSets));
+    }
+
+    // How many of the set's files (those it needs) are there, by CRC.
+    size_t found(const romset::SetDef &s, size_t &needed) {
+        const Of &of = look(s);
+        size_t found = 0;
+        needed = 0;
+        for (const romset::Rom &r : s.roms) {
+            if (r.optional) continue;
+            ++needed;
+            found += of.crcs.count(r.crc);
+        }
+        return found;
+    }
+
+    // Whether every file the set needs is there, by CRC or else by name and
+    // size: such a set loads, with a warning for the files of another CRC.
+    bool there(const romset::SetDef &s) {
+        const Of &of = look(s);
+        for (const romset::Rom &r : s.roms)
+            if (!r.optional && !of.crcs.count(r.crc) && !of.src.has_named(r.name, r.size)) return false;
+        return true;
+    }
+
+private:
+    struct Of {
+        bool looked = false;
+        romset::FileSource src;
+        std::unordered_set<u32> crcs;
+    };
+    const Of &look(const romset::SetDef &s) {
+        Of &of = of_[static_cast<size_t>(std::find(std::begin(kSets), std::end(kSets), &s) - std::begin(kSets))];
+        if (!of.looked) {
+            of.looked = true;
+            of.src = romset::sources_for(s, roms_);
+            const std::vector<u32> crcs = of.src.all_crcs(&sizes_);
+            of.crcs.insert(crcs.begin(), crcs.end());
+        }
+        return of;
+    }
+
+    std::filesystem::path roms_;
+    std::vector<u64> sizes_;  // the sizes of the sets' files: loose files of other sizes aren't read
+    std::vector<Of> of_;      // as kSets
+};
+
+}  // namespace
 
 const romset::SetDef *identify_set(const std::filesystem::path &roms, std::string_view set_name) {
-    std::vector<u64> sizes;
-    for (const romset::SetDef *s : kSets)
-        for (const romset::Rom &r : s->roms)
-            if (std::find(sizes.begin(), sizes.end(), r.size) == sizes.end()) sizes.push_back(r.size);
+    Held held(roms);
+    const auto files_found = [&](const romset::SetDef &s, size_t &needed) { return held.found(s, needed); };
+    const auto files_there = [&](const romset::SetDef &s) { return held.there(s); };
 
     // Of the sets of `of`'s game, the one with most of its files there
     // (`of` itself unless another has more): a dump of a clone with a file
@@ -76,20 +109,20 @@ const romset::SetDef *identify_set(const std::filesystem::path &roms, std::strin
     // by name. A mod saved as a ROM zip has other CRCs in the files it
     // changed, and then only the names tell a clone from its parent.
     const auto nearest = [&](const romset::SetDef *of) {
-        if (files_there(*of, roms, sizes)) return of;
+        if (files_there(*of)) return of;
         size_t needed = 0;
         const romset::SetDef *best = nullptr;
         size_t most = 0;
         for (const romset::SetDef *s : kSets) {
-            if (s == of || game(s) != game(of) || !files_there(*s, roms, sizes)) continue;
-            if (const size_t found = files_found(*s, roms, sizes, needed); !best || found > most) most = found, best = s;
+            if (s == of || game(s) != game(of) || !files_there(*s)) continue;
+            if (const size_t found = files_found(*s, needed); !best || found > most) most = found, best = s;
         }
         if (best) return best;
         best = of;
-        most = files_found(*of, roms, sizes, needed);
+        most = files_found(*of, needed);
         for (const romset::SetDef *s : kSets) {
             if (s == of || game(s) != game(of)) continue;
-            if (const size_t found = files_found(*s, roms, sizes, needed); found > most) most = found, best = s;
+            if (const size_t found = files_found(*s, needed); found > most) most = found, best = s;
         }
         return best;
     };
@@ -101,9 +134,9 @@ const romset::SetDef *identify_set(const std::filesystem::path &roms, std::strin
     if (!set_name.empty()) {
         const romset::SetDef *want = find_set(set_name);
         size_t needed = 0;
-        if (!want || files_found(*want, roms, sizes, needed) == needed) return want;
+        if (!want || files_found(*want, needed) == needed) return want;
         for (const romset::SetDef *s : kSets)
-            if (s != want && game(s) == game(want) && files_found(*s, roms, sizes, needed) == needed) return s;
+            if (s != want && game(s) == game(want) && files_found(*s, needed) == needed) return s;
         return nearest(want);
     }
 
@@ -129,7 +162,7 @@ const romset::SetDef *identify_set(const std::filesystem::path &roms, std::strin
         }
     }
     size_t needed = 0;
-    if (named && files_found(*named, roms, sizes, needed) == needed) return named;
+    if (named && files_found(*named, needed) == needed) return named;
 
     // Otherwise the first set whose files are all there, by CRC; failing
     // that, the named one's game's nearest, or the one with most of them
@@ -137,7 +170,7 @@ const romset::SetDef *identify_set(const std::filesystem::path &roms, std::strin
     const romset::SetDef *best = nullptr;
     double best_score = 0;
     for (const romset::SetDef *s : kSets) {
-        const size_t found = files_found(*s, roms, sizes, needed);
+        const size_t found = files_found(*s, needed);
         if (found == needed) return s;
         const double score = needed ? static_cast<double>(found) / static_cast<double>(needed) : 0;
         if (score > best_score) {
@@ -151,8 +184,8 @@ const romset::SetDef *identify_set(const std::filesystem::path &roms, std::strin
     const romset::SetDef *whole = nullptr;
     size_t most = 0;
     for (const romset::SetDef *s : kSets) {
-        if (!files_there(*s, roms, sizes)) continue;
-        if (const size_t found = files_found(*s, roms, sizes, needed); !whole || found > most) most = found, whole = s;
+        if (!files_there(*s)) continue;
+        if (const size_t found = files_found(*s, needed); !whole || found > most) most = found, whole = s;
     }
     return whole ? whole : best;
 }

@@ -29,7 +29,14 @@ bool ZipArchive::open(const std::filesystem::path &path, std::string &error) {
         error = "cannot open " + path.string();
         return false;
     }
-    data_.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+    // Its size asked for and its bytes read at once (a byte at a time through
+    // the stream's iterators took most of a game's start).
+    f.seekg(0, std::ios::end);
+    const std::streamoff length = f.tellg();
+    f.seekg(0, std::ios::beg);
+    data_.assign(length > 0 ? static_cast<size_t>(length) : 0, 0);
+    f.read(reinterpret_cast<char *>(data_.data()), static_cast<std::streamsize>(data_.size()));
+    data_.resize(static_cast<size_t>(f.gcount()));
     const size_t n = data_.size();
     if (n < 22) {
         error = path.string() + " is not a zip file";

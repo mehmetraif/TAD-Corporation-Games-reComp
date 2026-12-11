@@ -64,10 +64,42 @@ void Video::decode(std::span<const u8> chars, std::span<const u8> tiles, std::sp
     sprites_ = gfx::decode(sprites, kTileLayout, sprite_count_);
 }
 
+// The lines are drawn a tile at a time, whole tiles across the screen.
+static_assert(Video::kWidth % 16 == 0);
+
 void Video::render(const State &s, u32 *out) const {
     std::array<u32, 2049> rgb;
     for (int i = 0; i < 2048; ++i) rgb[i] = gfx::xbgr444(s.palette[i]);
     rgb[kBlack] = 0xff000000u;
+
+    // The sprites that reach a visible line, in the list's order, with what
+    // a line needs of each worked out once.
+    struct Sprite {
+        int sx, sy, sizex, sizey;
+        u32 code, pmask;
+        u16 pen_base;
+        bool flipx, flipy;
+    };
+    std::array<Sprite, 512> list;
+    int listed = 0;
+    if (!(s.layer_disable & 0x10)) {
+        for (int i = 0; i < 512; ++i) {
+            const u16 *w = s.spriteram + i * 4;
+            if (w[0] & 0x8000) continue;
+            Sprite p;
+            p.flipy = w[0] & 0x4000, p.flipx = w[0] & 0x2000;
+            p.pmask = ((w[0] & 0x0800) ? 0x02u : 0u) | 0x80000000u;
+            p.sizex = ((w[0] >> 7) & 7) + 1, p.sizey = ((w[0] >> 4) & 7) + 1;
+            const u32 color = sprite_bank(w[1], sprite_count_) * 16 + (w[0] & 15);
+            p.pen_base = static_cast<u16>(kSpriteColorBase + color * 16);
+            p.code = sprite_tile(w[1], sprite_count_);
+            p.sx = w[2] & 0x1ff, p.sy = w[3] & 0x1ff;
+            if (p.sx >= 0x180) p.sx -= 0x200;
+            if (p.sy >= 0x180) p.sy -= 0x200;
+            if (p.sy >= kFirstLine + kHeight || p.sy + 16 * p.sizey <= kFirstLine) continue;
+            list[static_cast<size_t>(listed++)] = p;
+        }
+    }
 
     std::array<u16, kWidth> pens;
     std::array<u8, kWidth> pri;
@@ -75,64 +107,66 @@ void Video::render(const State &s, u32 *out) const {
         pens.fill(kBlack);
         pri.fill(0);
 
+        // A tile at a time: its code and colour once, then its pixels on the line.
         auto draw_layer = [&](const u16 *vram, u32 tile_base, u32 color_base, u16 sx, u16 sy, bool opaque) {
             const int ty = (y + sy) & 255;
             const u16 *row = vram + (ty >> 4) * 32;
-            for (int x = 0; x < kWidth; ++x) {
+            for (int x = 0; x < kWidth;) {
                 const int tx = (x + sx) & 511;
+                const int n = std::min(16 - (tx & 15), kWidth - x);
                 const u16 tile = row[tx >> 4];
                 const u32 code = (tile_base + (tile & 0xfffu)) % tile_count_;
-                const u8 pen = tiles_[code * 256 + (ty & 15) * 16 + (tx & 15)];
-                if (!opaque && pen == kTransparent) continue;
-                pens[x] = static_cast<u16>(color_base + (tile >> 12) * 16 + pen);
-                if (!opaque) pri[x] = kPriFg;
+                const u8 *src = &tiles_[code * 256 + (ty & 15) * 16 + (tx & 15)];
+                const u16 base = static_cast<u16>(color_base + (tile >> 12) * 16);
+                if (opaque) {
+                    for (int k = 0; k < n; ++k) pens[x + k] = static_cast<u16>(base + src[k]);
+                } else {
+                    for (int k = 0; k < n; ++k) {
+                        if (src[k] == kTransparent) continue;
+                        pens[x + k] = static_cast<u16>(base + src[k]);
+                        pri[x + k] = kPriFg;
+                    }
+                }
+                x += n;
             }
         };
         if (!(s.layer_disable & 0x01)) draw_layer(s.bg_vram, 0, kBgColorBase, s.scroll[0], s.scroll[1], true);
         if (!(s.layer_disable & 0x02))
             draw_layer(s.fg_vram, kFgTileBase, kFgColorBase, s.scroll[2], s.scroll[3], false);
 
-        if (!(s.layer_disable & 0x10)) {
-            for (int i = 0; i < 512; ++i) {
-                const u16 *w = s.spriteram + i * 4;
-                if (w[0] & 0x8000) continue;
-                const bool flipy = w[0] & 0x4000, flipx = w[0] & 0x2000;
-                const u32 pmask = ((w[0] & 0x0800) ? 0x02u : 0u) | 0x80000000u;
-                const int sizex = ((w[0] >> 7) & 7) + 1, sizey = ((w[0] >> 4) & 7) + 1;
-                const u32 color = sprite_bank(w[1], sprite_count_) * 16 + (w[0] & 15);
-                const u32 code = sprite_tile(w[1], sprite_count_);
-                int sx = w[2] & 0x1ff, sy = w[3] & 0x1ff;
-                if (sx >= 0x180) sx -= 0x200;
-                if (sy >= 0x180) sy -= 0x200;
-                const int r = y - sy;
-                if (r < 0 || r >= 16 * sizey) continue;
-                const int block = r >> 4;  // which tile row of the sprite, on screen
-                const int ay = flipy ? sizey - 1 - block : block;
-                const int srow = flipy ? 15 - (r & 15) : (r & 15);
-                for (int ax = 0; ax < sizex; ++ax) {
-                    // Tiles run down each column, then across.
-                    const u32 tile = (code + static_cast<u32>(ax * sizey + ay)) % sprite_count_;
-                    const int left = flipx ? sx + 16 * (sizex - ax - 1) : sx + 16 * ax;
-                    const u8 *src = &sprites_[tile * 256 + srow * 16];
-                    for (int px = 0; px < 16; ++px) {
-                        const int dx = left + px;
-                        if (dx < 0 || dx >= kWidth) continue;
-                        const u8 pen = src[flipx ? 15 - px : px];
-                        if (pen == kTransparent) continue;
-                        if (!((1u << pri[dx]) & pmask)) pens[dx] = static_cast<u16>(kSpriteColorBase + color * 16 + pen);
-                        pri[dx] = kPriSprite;
-                    }
+        for (int i = 0; i < listed; ++i) {
+            const Sprite &p = list[static_cast<size_t>(i)];
+            const int r = y - p.sy;
+            if (r < 0 || r >= 16 * p.sizey) continue;
+            const int block = r >> 4;  // which tile row of the sprite, on screen
+            const int ay = p.flipy ? p.sizey - 1 - block : block;
+            const int srow = p.flipy ? 15 - (r & 15) : (r & 15);
+            for (int ax = 0; ax < p.sizex; ++ax) {
+                // Tiles run down each column, then across.
+                const u32 tile = (p.code + static_cast<u32>(ax * p.sizey + ay)) % sprite_count_;
+                const int left = p.flipx ? p.sx + 16 * (p.sizex - ax - 1) : p.sx + 16 * ax;
+                if (left <= -16 || left >= kWidth) continue;
+                const u8 *src = &sprites_[tile * 256 + srow * 16];
+                const int from = left < 0 ? -left : 0, to = left + 16 > kWidth ? kWidth - left : 16;
+                for (int px = from; px < to; ++px) {
+                    const int dx = left + px;
+                    const u8 pen = src[p.flipx ? 15 - px : px];
+                    if (pen == kTransparent) continue;
+                    if (!((1u << pri[dx]) & p.pmask)) pens[dx] = static_cast<u16>(p.pen_base + pen);
+                    pri[dx] = kPriSprite;
                 }
             }
         }
 
         if (!(s.layer_disable & 0x08)) {
             const u16 *row = s.text_vram + (y >> 3) * 32;
-            for (int x = 0; x < kWidth; ++x) {
-                const u16 tile = row[x >> 3];
+            for (int col = 0; col < kWidth / 8; ++col) {
+                const u16 tile = row[col];
                 const u32 code = (tile & 0xfffu) % char_count_;
-                const u8 pen = chars_[code * 64 + (y & 7) * 8 + (x & 7)];
-                if (pen != kTransparent) pens[x] = static_cast<u16>(kTextColorBase + (tile >> 12) * 16 + pen);
+                const u8 *src = &chars_[code * 64 + (y & 7) * 8];
+                const u16 base = static_cast<u16>(kTextColorBase + (tile >> 12) * 16);
+                for (int k = 0; k < 8; ++k)
+                    if (src[k] != kTransparent) pens[col * 8 + k] = static_cast<u16>(base + src[k]);
             }
         }
 

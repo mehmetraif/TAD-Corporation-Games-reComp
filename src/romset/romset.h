@@ -5,6 +5,7 @@
 
 #include <filesystem>
 #include <map>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -58,7 +59,12 @@ struct LoadedSet {
     std::vector<u8> &mutable_region(std::string_view name) { return regions.find(name)->second; }
 };
 
+class ZipArchive;
+
 // The files available to a set: zip archives and folders, searched in order.
+// A zip's directory and a folder's list of files are read when first asked
+// for and kept with the source (a set's load asks for each of its files in
+// turn), so a source is for one load or one look, not for keeping.
 class FileSource {
 public:
     void add(const std::filesystem::path &zip_or_dir);
@@ -74,10 +80,23 @@ public:
     std::vector<u32> all_crcs(const std::vector<u64> *sizes = nullptr) const;
     // Whether a file named `name` of `size` bytes is there (not read).
     bool has_named(std::string_view name, u64 size) const;
-    bool empty() const { return paths_.empty(); }
+    bool empty() const { return places_.empty(); }
 
 private:
-    std::vector<std::filesystem::path> paths_;
+    struct Place {
+        struct File {
+            std::filesystem::path path;
+            u64 size = 0;
+        };
+        std::filesystem::path path;
+        bool is_zip = false;
+        bool read = false;
+        std::shared_ptr<const ZipArchive> zip;  // a zip that opened
+        std::vector<File> files;                // a folder's files
+    };
+    const Place &place(size_t i) const;
+
+    mutable std::vector<Place> places_;
 };
 
 // A native mod's room (tadedit's native mode: a region grown past the

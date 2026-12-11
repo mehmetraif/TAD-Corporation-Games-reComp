@@ -329,6 +329,10 @@ if(TADRECOMP_TESTS)
   target_include_directories(romset_test PRIVATE tests)
   add_test(NAME romset COMMAND romset_test)
 
+  add_executable(video_test tests/video_test.cpp)
+  target_link_libraries(video_test PRIVATE tadcore)
+  add_test(NAME video COMMAND video_test)
+
   # games/<set>/game.cfg, what OSD/OS reads of a release's sets, as the set
   # table makes them (game_cfg --write games, after a change to the table).
   add_executable(game_cfg tests/game_cfg.cpp)

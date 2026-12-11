@@ -31,6 +31,9 @@ match it.
 - A game left running no longer stops after days: the clocks' sums passed 64 bits after about 4.5 days on Exzisus (the sound stopped) and 7 days on Cabal and Blood Bros. (the game stopped).
 - Blood Bros. with four or six players: code a mod adds that waits for more than a frame costs the time of the wait, not hundreds of millions of 68000 cycles a frame.
 - A `.tadpatch` or a zip that declares a size far beyond a ROM's is refused before memory is taken for it, and unpacking stops at the size declared.
+- Faster, with the same picture and sound (the frames, the sound and the save states of 3000-frame runs are the same byte for byte):
+  - Blood Bros., Toki and Cabal draw a tile at a time, not a pixel at a time. A frame of Blood Bros. takes 30 to 40% less time (0.78 → 0.46 ms in the attract mode, 0.96 → 0.67 ms with six players, on the machine it was measured on).
+  - A game starts sooner. A zip and a loose file are read at once and not a byte at a time, a zip is opened once for a set and not once for each file, a folder's files have their CRCs worked out once, and the graphics are unpacked with each pixel's place worked out once. To the first frame: Blood Bros. from a zip 187 → 58 ms, a set in a folder 135–275 → 12–26 ms.
 - Fixed in the game programs:
   - Cabal's trackball sets: a third or fourth pad's right stick moved player 1's aim and wrote outside the inputs.
   - With `[controllers]`, the first of two pads alike came back as player 2 after it was unplugged or went to sleep.

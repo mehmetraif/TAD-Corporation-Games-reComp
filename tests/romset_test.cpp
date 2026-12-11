@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Checks CRC-32, inflate, the zip reader and writer, and set loading (with
 // made-up data).
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -15,6 +16,7 @@
 #include "romset/romset.h"
 #include "romset/zip.h"
 #include "romset_vectors.h"
+#include "video/gfx.h"
 
 using namespace tad;
 namespace fs = std::filesystem;
@@ -104,6 +106,47 @@ int main() {
     report = romset::load(set, romset::sources_for(set, loose), loaded);
     CHECK(!report.ok && report.missing.size() == 1 && report.missing[0] == "big.bin");
 
+    // Loose files' CRCs are kept between looks, for files written a while
+    // ago. A file changed since (another time of writing) is read again;
+    // bytes of another CRC under a kept one (the same size and time) are
+    // never given as the dump's; and nothing is kept of a file just written.
+    {
+        const fs::path kept = dir / "kept";
+        fs::create_directories(kept);
+        const auto now = fs::file_time_type::clock::now();
+        const auto write = [&](const char *name, const std::vector<u8> &bytes, fs::file_time_type time) {
+            std::ofstream(kept / name, std::ios::binary)
+                .write(reinterpret_cast<const char *>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+            fs::last_write_time(kept / name, time);
+        };
+        const std::vector<u8> dump = pattern(5000);
+        std::vector<u8> other = dump;
+        other[10] ^= 0xff;
+        const auto holds = [&](u32 crc) {
+            romset::FileSource src;
+            src.add(kept);
+            const std::vector<u32> crcs = src.all_crcs();
+            return std::find(crcs.begin(), crcs.end(), crc) != crcs.end();
+        };
+        const auto loads = [&](bool as_dumped, u8 byte) {
+            report = romset::load(set, romset::sources_for(set, kept), loaded);
+            return report.ok && report.wrong_crc.empty() == as_dumped && loaded.region("other")[10] == byte;
+        };
+        write("small.bin", pattern(300), now - std::chrono::hours(2));
+        write("big.bin", dump, now - std::chrono::minutes(60));
+        CHECK(holds(kPatternCrc5000) && loads(true, dump[10]));
+        write("big.bin", other, now - std::chrono::minutes(30));
+        CHECK(!holds(kPatternCrc5000) && loads(false, other[10]));
+        write("big.bin", dump, now - std::chrono::minutes(20));
+        CHECK(holds(kPatternCrc5000) && loads(true, dump[10]));
+        write("big.bin", other, now - std::chrono::minutes(20));  // as the kept one: the bytes say
+        CHECK(loads(false, other[10]));
+        write("big.bin", dump, now + std::chrono::hours(1));  // not written a while ago: not kept
+        CHECK(holds(kPatternCrc5000) && loads(true, dump[10]));
+        write("big.bin", other, now + std::chrono::hours(1));
+        CHECK(!holds(kPatternCrc5000) && loads(false, other[10]));
+    }
+
     // A zip written, then read: its files and its comment.
     const fs::path written = dir / "written.zip";
     CHECK(romset::write_zip(written, {{"a.bin", pattern(300)}, {"b.bin", {}}}, "a comment", error));
@@ -140,6 +183,34 @@ int main() {
     CHECK(report.ok && report.wrong_crc.size() == 1 && report.wrong_crc[0] == "big.bin");
     CHECK(edited.region("other").size() == 5000 && edited.region("other")[10] == (pattern(5000)[10] ^ 0xff));
     CHECK(edited.region("main").size() == 600 && edited.region("main")[598] == p300[299]);
+
+    // Tiles decoded all at once are the tiles decoded one by one: with
+    // planes side by side in bytes and tiles on bytes (the boards'), with
+    // tiles that don't start on a byte, and with data that ends in a tile.
+    {
+        gfx::Layout wide = {16, 16, 4, {0, 4, 8, 12}, {}, {}, 16 * 16 * 4 * 2};
+        gfx::Layout odd = {8, 8, 3, {0, 1, 2}, {}, {}, 8 * 8 * 3 + 5};
+        for (u32 i = 0; i < 16; ++i) wide.x[i] = (i < 8 ? 3 - (i & 3) + 16 * (i / 4) : 1024 + 3 - (i & 3) + 16 * ((i - 8) / 4)), wide.y[i] = i * 32;
+        for (u32 i = 0; i < 8; ++i) odd.x[i] = i * 3, odd.y[i] = i * 24;
+        std::vector<u8> data(8 * 256 * 7 + 100);
+        u32 seed = 12345;
+        for (u8 &b : data) b = static_cast<u8>((seed = seed * 1664525 + 1013904223) >> 24);
+        for (const gfx::Layout *l : {&wide, &odd}) {
+            for (const size_t size : {data.size(), data.size() - 77, size_t{300}}) {
+                const std::span<const u8> src(data.data(), size);
+                u32 count = static_cast<u32>(size * 8 / l->increment) + 2;  // the last ones past the data
+                const std::vector<u8> all = gfx::decode(src, *l, count);
+                const size_t area = static_cast<size_t>(l->width * l->height);
+                std::vector<u8> one(area);
+                bool same = all.size() == count * area;
+                for (u32 t = 0; same && t < count; ++t) {
+                    gfx::decode_tile(src, *l, t, one.data());
+                    same = std::equal(one.begin(), one.end(), all.begin() + static_cast<std::ptrdiff_t>(t * area));
+                }
+                CHECK(same);
+            }
+        }
+    }
 
     // Which set a dump is, with no file of it as dumped (a mod that changed
     // every file, saved under a name of its own): the set whose files are
