@@ -60,8 +60,14 @@ template <typename T> u32 add(u32 crc, const std::vector<T> &out) {
 u32 bloodbro_pictures() {
     rng_state = 0x9e3779b97f4a7c15ull;
     bloodbro::Video v;
-    // Counts that aren't powers of two: codes past them wrap.
-    v.decode(bytes(0x4000), bytes(5000 * 128), bytes(3000 * 128));
+    // Counts that aren't powers of two: codes past them wrap. (Each made
+    // in a statement of its own, the last bank first: as arguments, the
+    // order they are made in is the compiler's choice, and the hashes above
+    // were taken with that one.)
+    const std::vector<u8> sprites = bytes(3000 * 128);
+    const std::vector<u8> tiles = bytes(5000 * 128);
+    const std::vector<u8> chars = bytes(0x4000);
+    v.decode(chars, tiles, sprites);
     std::vector<u16> bg(4096), fg(4096), text(4096), spr(4096), pal(4096), scr(256);
     std::vector<u32> out(static_cast<size_t>(v.kWidth) * v.kHeight);
     u32 crc = 0;
@@ -77,7 +83,11 @@ u32 bloodbro_pictures() {
 u32 toki_pictures() {
     rng_state = 0x9e3779b97f4a7c15ull;
     toki::Video v;
-    v.decode(bytes(0x4000), bytes(3000 * 128), bytes(1500 * 128), bytes(1000 * 128));
+    const std::vector<u8> fg_tiles = bytes(1000 * 128);
+    const std::vector<u8> bg_tiles = bytes(1500 * 128);
+    const std::vector<u8> sprites = bytes(3000 * 128);
+    const std::vector<u8> chars = bytes(0x4000);
+    v.decode(chars, sprites, bg_tiles, fg_tiles);
     std::vector<u16> text(4096), bg(4096), fg(4096), spr(4096), scr(256);
     std::vector<u16> out(static_cast<size_t>(v.kWidth) * v.kHeight);
     u32 crc = 0;
@@ -98,7 +108,10 @@ u32 toki_pictures() {
 u32 cabal_pictures() {
     rng_state = 0x9e3779b97f4a7c15ull;
     cabal::Video v;
-    v.decode(bytes(1000 * 16), bytes(1500 * 128), bytes(2500 * 128));
+    const std::vector<u8> sprites = bytes(2500 * 128);
+    const std::vector<u8> tiles = bytes(1500 * 128);
+    const std::vector<u8> chars = bytes(1000 * 16);
+    v.decode(chars, tiles, sprites);
     std::vector<u16> text(4096), bg(4096), spr(4096), pal(4096);
     std::vector<u32> out(static_cast<size_t>(v.kWidth) * v.kHeight);
     u32 crc = 0;
