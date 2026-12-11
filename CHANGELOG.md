@@ -4,7 +4,7 @@ What each release brings. A release's notes on GitHub are its part of this
 file (`.github/workflows/release.yml`): what's done goes under
 `## Unreleased`, which becomes `## <version> (<date>)` before the tag.
 
-## Unreleased
+## 0.0.3 (2026-12-11)
 
 - Fast forward in the game programs and tadedit: F9 runs the game at 2x, 4x or 8x, then 1x again, and Shift+F9 goes back; `--features speed=N` or `[game] speed` in `settings.ini` sets the speed to start at. tadedit also has *Game > Speed* and a speed button on Game.
 - Blood Bros. with four or six players plays at the PCB's speed in every scene, with any number of players. The 68000 runs at the PCB's 10 MHz, and the turns of players 3 to 6 and the code the four/six-player mode adds take no time. At the 30 MHz of 0.0.2, the game ran faster than the PCB (the attract screens much faster).
