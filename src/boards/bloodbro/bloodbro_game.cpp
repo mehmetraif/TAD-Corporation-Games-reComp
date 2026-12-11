@@ -23,7 +23,7 @@ u32 long_at(std::span<const u8> p, size_t at) {
 u16 word_at(std::span<const u8> p, size_t at) {
     return at + 2 <= p.size() ? static_cast<u16>((p[at] << 8) | p[at + 1]) : 0;
 }
-RomValue rom_byte(std::span<const u8> p, u32 at) { return {at, 1, p[at]}; }
+RomValue rom_byte(std::span<const u8> p, u32 at) { return at < p.size() ? RomValue{at, 1, p[at]} : RomValue{}; }
 RomValue rom_word(std::span<const u8> p, u32 at) { return {at, 2, static_cast<s16>(word_at(p, at))}; }
 
 // The routines and tables that what follows reads the scenes with.
@@ -69,7 +69,7 @@ struct Stub {
 };
 Stub stub_at(std::span<const u8> p, const Code &code, u32 a) {
     Stub s;
-    for (int i = 0; i < 256 && a + 10 <= p.size(); ++i, a += 10) {
+    for (int i = 0; i < 256 && u64{a} + 10 <= p.size(); ++i, a += 10) {
         if (word_at(p, a) == 0x4ef9) {
             const u32 r = long_at(p, a + 2);
             if (r == code.object_a || r == code.object_b) s.routine = r;
@@ -99,7 +99,7 @@ std::vector<ObjectDrop> drops_of(std::span<const u8> p, u32 script, bool tiles, 
     std::vector<ObjectDrop> out;
     int stage = 1;
     hp = std::max(hp, 1);
-    for (u32 a = script, n = 0; a + 2 <= p.size() && n < 512; ++n) {
+    for (u32 a = script, n = 0; u64{a} + 2 <= p.size() && n < 512; ++n) {
         const u16 w = word_at(p, a);
         a += 2;
         if (!(w & 0x8000)) {
@@ -147,7 +147,7 @@ std::vector<SceneObject> objects_of(std::span<const u8> p, const Code &code, u32
                 count = (word_at(p, a - 2) & 0xff) + 1;
             for (int i = 0; i < count && out.size() < 256; ++i) {
                 const u32 r = *a0;
-                if (r + 26 > p.size()) return out;
+                if (u64{r} + 26 > p.size()) return out;
                 SceneObject o;
                 o.record = r;
                 o.slot = *a1;
@@ -199,11 +199,12 @@ std::vector<SceneObject> objects_of(std::span<const u8> p, const Code &code, u32
 // scene add_scene() made) sets it itself, last.
 u32 script_of(std::span<const u8> p, u32 setup, u32 end) {
     u32 script = 0;
-    for (u32 a = setup; a + 6 <= end; a += 2) {
+    // (Places in 64 bits: one from an edited program can be near the end of 32.)
+    for (u64 a = setup; a + 6 <= end && a + 6 <= p.size(); a += 2) {
         if (a + 10 <= end && word_at(p, a) == 0x23fc && long_at(p, a + 6) == ram::kScript) script = long_at(p, a + 2);
         if (word_at(p, a) != 0x4eb9) continue;
-        const u32 to = long_at(p, a + 2);
-        for (u32 b = to; b + 10 <= std::min<size_t>(p.size(), to + 0x40); b += 2) {
+        const u64 to = long_at(p, a + 2);
+        for (u64 b = to; b + 10 <= std::min<u64>(p.size(), to + 0x40); b += 2) {
             if (word_at(p, b) == 0x4e75) break;
             if (word_at(p, b) == 0x23fc && long_at(p, b + 6) == ram::kScript) {
                 script = long_at(p, b + 2);
@@ -225,10 +226,10 @@ constexpr u8 kHideJump = 0x80, kHideMark = 0x48;
 // Where a hidden spawn's spawn is, and the step's size; 0 if the step at
 // `a` isn't one.
 std::pair<u32, u32> hidden_spawn(std::span<const u8> p, u32 a) {
-    if (a + 14 <= p.size() && p[a] == 0xf1 && p[a + 2] == kHideJump && p[a + 3] == kHideMark &&
+    if (u64{a} + 14 <= p.size() && p[a] == 0xf1 && p[a + 2] == kHideJump && p[a + 3] == kHideMark &&
         long_at(p, a + 4) == a + 14 && p[a + 8] > 0 && p[a + 8] < 0x80)
         return {a + 8, 14};
-    if (a + 12 <= p.size() && p[a] == kHideJump && p[a + 1] == kHideMark && long_at(p, a + 2) == a + 12 &&
+    if (u64{a} + 12 <= p.size() && p[a] == kHideJump && p[a + 1] == kHideMark && long_at(p, a + 2) == a + 12 &&
         p[a + 6] > 0 && p[a + 6] < 0x80)
         return {a + 6, 12};
     return {0, 0};
@@ -252,7 +253,7 @@ std::pair<u32, u32> hidden_spawn(std::span<const u8> p, u32 a) {
 std::vector<SpawnStep> steps_of(std::span<const u8> p, const Code &code, u32 script) {
     std::map<u32, SpawnStep> steps;
     std::vector<u32> work{script};
-    const auto valid = [&](u32 a) { return a != 0 && a % 2 == 0 && a + 10 <= p.size(); };
+    const auto valid = [&](u32 a) { return a != 0 && a % 2 == 0 && u64{a} + 10 <= p.size(); };
     while (!work.empty() && steps.size() < 4096) {
         u32 a = work.back();
         work.pop_back();
@@ -273,7 +274,7 @@ std::vector<SpawnStep> steps_of(std::span<const u8> p, const Code &code, u32 scr
                 else st.wait.value = 0;
                 st.moves = long_at(p, spawn + 2);
                 st.screen_dy = kScreenDy;
-                if (st.moves + 12 <= p.size() && p[st.moves] == 1) {
+                if (u64{st.moves} + 12 <= p.size() && p[st.moves] == 1) {
                     st.x = rom_word(p, st.moves + 4);
                     st.y = rom_word(p, st.moves + 8);
                 }
@@ -296,7 +297,7 @@ std::vector<SpawnStep> steps_of(std::span<const u8> p, const Code &code, u32 scr
                 st.screen_dy = kScreenDy;
                 // Its moves begin by putting it on screen: 01, three bytes,
                 // then x and y (16.16).
-                if (st.moves + 12 <= p.size() && p[st.moves] == 1) {
+                if (u64{st.moves} + 12 <= p.size() && p[st.moves] == 1) {
                     st.x = rom_word(p, st.moves + 4);
                     st.y = rom_word(p, st.moves + 8);
                 }
@@ -563,7 +564,8 @@ std::optional<SceneTables> scene_tables(std::span<const u8> p) {
         t.frame_leas.push_back(static_cast<u32>(*at + 12));
     }
     while (t.count < 0xfe && t.table + t.count * 8 + 8 <= p.size() && p[t.table + t.count * 8] != 0) ++t.count;
-    if (t.table >= kBlockHead && std::equal(kBlockMagic.begin(), kBlockMagic.end(), p.begin() + t.table - 8) &&
+    if (t.table >= kBlockHead && t.table <= p.size() &&
+        std::equal(kBlockMagic.begin(), kBlockMagic.end(), p.begin() + t.table - 8) &&
         word_at(p, t.table - 2) == t.count) {
         const u32 look = t.table + static_cast<u32>((t.count + 1) * 8 + t.count * 8);
         if (look + 2 * t.count <= p.size()) {
@@ -697,13 +699,13 @@ std::vector<SceneInfo> find_scenes(std::span<const u8> p) {
         s.setup = long_at(p, routines + i * 4);
         // In the setup routine, up to its first rts:
         //   lea map, a0; jsr copy     41f9 xxxx xxxx 4eb9 cccc cccc
-        if (s.setup + 2 > p.size()) break;
+        if (u64{s.setup} + 2 > p.size()) break;
         size_t end = s.setup;
-        while (end + 2 <= p.size() && !(p[end] == 0x4e && p[end + 1] == 0x75)) end += 2;
+        while (u64{end} + 2 <= p.size() && !(p[end] == 0x4e && p[end + 1] == 0x75)) end += 2;
         for (size_t a = s.setup; a + 12 <= end; a += 2) {
             if (p[a] != 0x41 || p[a + 1] != 0xf9 || p[a + 6] != 0x4e || p[a + 7] != 0xb9) continue;
             const u32 map = long_at(p, a + 2), copy = long_at(p, a + 8);
-            if (map + 0x200 > p.size()) continue;  // 16 x 16 words
+            if (u64{map} + 0x200 > p.size()) continue;  // 16 x 16 words
             // Layers 0 and 1 of Board::tile_layers(): the background and
             // the foreground.
             if (copy == *bg_copy) s.maps.push_back({0, map, 16, 16, static_cast<u32>(a)});
@@ -714,7 +716,7 @@ std::vector<SceneInfo> find_scenes(std::span<const u8> p) {
         if (per_frame && per_frame + i * 4 + 4 <= p.size()) {
             s.routine = long_at(p, per_frame + i * 4);
             size_t to = s.routine;
-            while (to + 2 <= p.size() && !(p[to] == 0x4e && p[to + 1] == 0x75)) to += 2;
+            while (u64{to} + 2 <= p.size() && !(p[to] == 0x4e && p[to + 1] == 0x75)) to += 2;
             if (s.routine < p.size()) s.falls = falls_of(p, code, s.routine, static_cast<u32>(to));
         }
         if (s.script) s.steps = steps_of(p, code, s.script);
@@ -911,7 +913,7 @@ bool edit_script(std::span<const u8> p, int scene, const ScriptEdit &edit, u32 f
         const bool hidden = (st.hidden || has(edit.hide, st.at)) && !has(edit.show, st.at);
         const bool copy = has(edit.copy, st.at);
         const size_t m0 = spawn(type, copy ? 0 : wait, st.moves, hidden);
-        if (edit.fresh && st.x && st.own_moves && st.moves + 12 <= p.size()) {
+        if (edit.fresh && st.x && st.own_moves && u64{st.moves} + 12 <= p.size()) {
             // Moves of its own (one for the spawns that shared them).
             if (!fresh_moves.count(st.moves)) {
                 std::vector<u8> mv(p.begin() + st.moves, p.begin() + st.moves + 12);
@@ -927,7 +929,7 @@ bool edit_script(std::span<const u8> p, int scene, const ScriptEdit &edit, u32 f
         if (!copy) continue;
         copies.push_back(code.size());
         const size_t m = spawn(type, wait, st.moves, false);
-        if (st.x && st.moves + 12 <= p.size()) {
+        if (st.x && u64{st.moves} + 12 <= p.size()) {
             std::vector<u8> mv(p.begin() + st.moves, p.begin() + st.moves + 12);
             const u16 x = static_cast<u16>(word_at(p, st.moves + 4) + kCopyDx);
             mv[4] = static_cast<u8>(x >> 8);
@@ -990,7 +992,7 @@ bool edit_script(std::span<const u8> p, int scene, const ScriptEdit &edit, u32 f
     std::copy(code.begin(), code.end(), rom.begin() + *base);
     // What sets the script (move.l #step, $859e4) of a step that moved;
     // in a new order, the scene's begins with its first step.
-    for (size_t a = 0; a + 10 <= rom.size() && !edit.fresh; a += 2) {
+    for (size_t a = 0; u64{a} + 10 <= rom.size() && !edit.fresh; a += 2) {
         if (word_at(rom, a) != 0x23fc || long_at(rom, a + 6) != ram::kScript) continue;
         if (!edit.order.empty() && long_at(rom, a + 2) == sc.script) set32(rom, a + 2, *base);
         else if (const auto it = to.find(long_at(rom, a + 2)); it != to.end())
@@ -1035,7 +1037,7 @@ std::optional<std::vector<u8>> copy_setup(std::vector<u8> &rom, u32 setup, u32 s
     bool set = false;
     u32 a = setup;
     for (int n = 0;; ++n) {
-        if (n > 1000 || a + 10 > rom.size()) {
+        if (n > 1000 || u64{a} + 10 > rom.size()) {
             error = "The scene's setup routine doesn't end where the editor can see.";
             return std::nullopt;
         }
@@ -1056,7 +1058,7 @@ std::optional<std::vector<u8>> copy_setup(std::vector<u8> &rom, u32 setup, u32 s
                 // hide_objects()'s stub: its tests, its jmp, its skips.
                 u32 b = to;
                 size_t k = 0;
-                while (b + 10 <= rom.size() && word_at(rom, b) == 0xb1fc && word_at(rom, b + 6) == 0x6700) b += 10, ++k;
+                while (u64{b} + 10 <= rom.size() && word_at(rom, b) == 0xb1fc && word_at(rom, b + 6) == 0x6700) b += 10, ++k;
                 if (word_at(rom, b) != 0x4ef9) {
                     error = "The setup's call goes somewhere the editor didn't put it.";
                     return std::nullopt;
@@ -1168,17 +1170,17 @@ struct FadeCode {
 
 // A call at `a` (bsr.b, bsr.w or jsr): where to, and its length (0: none).
 std::pair<u32, u32> call_at(std::span<const u8> p, u32 a, bool short_ok = true) {
-    if (a + 4 > p.size()) return {0, 0};
+    if (u64{a} + 4 > p.size()) return {0, 0};
     const u16 w = word_at(p, a);
     if (w == 0x6100) return {word_target(p, a), 4};
     if (short_ok && (w >> 8) == 0x61 && (w & 0xff) != 0xff) return {short_target(p, a), 2};
-    if (w == 0x4eb9 && a + 6 <= p.size()) return {long_at(p, a + 2), 6};
+    if (w == 0x4eb9 && u64{a} + 6 <= p.size()) return {long_at(p, a + 2), 6};
     return {0, 0};
 }
 
 // A branch's length at `a` (bcc.b or bcc.w of condition `op`; 0: none).
 u32 branch_at(std::span<const u8> p, u32 a, u8 op) {
-    if (a + 2 > p.size() || p[a] != op) return 0;
+    if (u64{a} + 2 > p.size() || p[a] != op) return 0;
     return p[a + 1] ? 2 : 4;
 }
 
@@ -1186,7 +1188,7 @@ u32 branch_at(std::span<const u8> p, u32 a, u8 op) {
 // m + 1 frames. Its length (0: none).
 u32 frame_check(std::span<const u8> p, u32 a, int &every) {
     static constexpr std::array<int, 9> k = {0x30, 0x39, 0x00, 0x08, 0x00, 0x4e, 0x02, 0x40, 0x00};
-    if (a + 14 > p.size() || !matches(p, a, k) || p[a + 10] != 0x66) return 0;
+    if (u64{a} + 14 > p.size() || !matches(p, a, k) || p[a + 10] != 0x66) return 0;
     every = p[a + 9] + 1;
     return p[a + 11] ? 12 : 14;
 }
@@ -1201,7 +1203,7 @@ std::optional<FadeCode> fade_code(std::span<const u8> p, u32 a) {
     FadeCode f;
     f.routine = a;
     u32 c = a + 8, n;
-    if (c + 0x40 > p.size()) return std::nullopt;
+    if (u64{c} + 0x40 > p.size()) return std::nullopt;
     if (!(n = branch_at(p, c, 0x65))) return std::nullopt;
     c += n;
     if (!(n = branch_at(p, c, 0x67))) return std::nullopt;
@@ -1226,7 +1228,7 @@ std::optional<FadeCode> fade_code(std::span<const u8> p, u32 a) {
         f.copy = t1;
         const u32 from = c;
         u32 t2 = 0, n2 = 0;
-        for (; c < from + 0x20 && c + 6 <= p.size(); c += 2) {
+        for (; c < from + 0x20 && u64{c} + 6 <= p.size(); c += 2) {
             std::tie(t2, n2) = call_at(p, c, false);
             if (n2 && addq_state(p, c + n2, f.state)) break;
             n2 = 0;
@@ -1320,7 +1322,7 @@ std::optional<FadeBlock> fade_block(std::span<const u8> p) {
     if (m == p.end()) return std::nullopt;
     FadeBlock b;
     b.block = static_cast<u32>(m - p.begin());
-    if (b.block & 1 || b.block + 12 > p.size()) return std::nullopt;
+    if (b.block & 1 || u64{b.block} + 12 > p.size()) return std::nullopt;
     const u16 n = word_at(p, b.block + 6);
     b.end = b.block + long_at(p, b.block + 8);
     if (b.end > p.size() || b.block + 12 + 12u * n > b.end) return std::nullopt;
@@ -1474,7 +1476,7 @@ bool fade_ok(const Fade &f) {
 // The calls (jsr) of the program to `to`.
 std::vector<u32> calls_of(std::span<const u8> p, u32 to) {
     std::vector<u32> out;
-    for (u32 a = 0; a + 6 <= p.size(); a += 2)
+    for (u32 a = 0; u64{a} + 6 <= p.size(); a += 2)
         if (word_at(p, a) == 0x4eb9 && long_at(p, a + 2) == to) out.push_back(a);
     return out;
 }
@@ -1567,7 +1569,7 @@ bool edit_fades(std::span<const u8> p, const Fades &want, u32 free_from, ScriptW
     }
     for (const FadeCall &c : want.own) {
         const FadeCode *f = code_of(c.routine);
-        if (!f || c.at + 6 > rom.size() || word_at(rom, c.at) != 0x4eb9 || long_at(rom, c.at + 2) != c.routine) {
+        if (!f || u64{c.at} + 6 > rom.size() || word_at(rom, c.at) != 0x4eb9 || long_at(rom, c.at + 2) != c.routine) {
             error = "A call of a fade isn't one.";
             return false;
         }
@@ -1701,7 +1703,7 @@ struct FlowCode {
 
 // The steps of a loop from `a`, and where they end.
 u32 flow_steps(std::span<const u8> p, u32 a, std::vector<std::pair<int, u32>> &steps) {
-    while (a + 26 <= p.size() && matches(p, a, kFlowStep)) {
+    while (u64{a} + 26 <= p.size() && matches(p, a, kFlowStep)) {
         steps.emplace_back(p[a + 3], long_at(p, a + 10));
         const u16 w = word_at(p, a + 22);
         if (w == 0x6600) {
@@ -1744,7 +1746,7 @@ std::optional<FlowCode> flow_code(std::span<const u8> p) {
         end += 16;
         const u16 n = word_at(p, end);
         end += 2;
-        for (u16 i = 0; i < n && end + 6 <= p.size(); ++i, end += 6)
+        for (u16 i = 0; i < n && u64{end} + 6 <= p.size(); ++i, end += 6)
             f.screens.emplace_back(word_at(p, end), long_at(p, end + 2));
         f.block_end = end;
     } else {
@@ -1753,15 +1755,15 @@ std::optional<FlowCode> flow_code(std::span<const u8> p) {
     }
     if (f.steps.empty()) return std::nullopt;
     for (const auto &[screen, routine] : f.screens)
-        if (routine + kNotice.size() <= p.size() && matches(p, routine, kNotice)) {
+        if (u64{routine} + kNotice.size() <= p.size() && matches(p, routine, kNotice)) {
             f.notice = routine;
             f.fbi = word_target(p, routine + 16);
-            if (f.fbi + 4 > p.size() || (word_at(p, f.fbi) != 0x6000 && word_at(p, f.fbi) != 0x4e71)) {
+            if (u64{f.fbi} + 4 > p.size() || (word_at(p, f.fbi) != 0x6000 && word_at(p, f.fbi) != 0x4e71)) {
                 f.fbi = 0;
                 break;
             }
             // Its end: the routine's rts.
-            for (u32 a = f.fbi + 4; a < f.fbi + 0x200 && a + 2 <= p.size(); a += 2)
+            for (u32 a = f.fbi + 4; a < f.fbi + 0x200 && u64{a} + 2 <= p.size(); a += 2)
                 if (word_at(p, a) == 0x4e75) {
                     f.fbi_end = a;
                     break;
@@ -1839,7 +1841,7 @@ std::optional<DemoCode> demo_code(std::span<const u8> p) {
     for (u32 a = from; a + 10 <= d.after_pick; a += 2) {
         const u32 b = long_at(p, a + 2);
         if (word_at(p, a) != 0x4eb9 || word_at(p, a + 6) != 0x6000 || word_target(p, a + 6) != d.after_pick ||
-            b + kDemoHead > p.size() || !std::equal(kDemoMagic.begin(), kDemoMagic.end(), p.begin() + b + kDemoHead - 8))
+            u64{b} + kDemoHead > p.size() || !std::equal(kDemoMagic.begin(), kDemoMagic.end(), p.begin() + b + kDemoHead - 8))
             continue;
         d.pick = a;
         d.block = b;
@@ -1854,7 +1856,7 @@ std::optional<DemoCode> demo_code(std::span<const u8> p) {
             for (int k = 0; k < d.count; ++k)
                 if (long_at(p, d.table + 8u * static_cast<u32>(k) + 4) == end) {
                     u32 a2 = end;
-                    while (a2 + 4 <= p.size() && word_at(p, a2) != 0xffff) a2 += 4;
+                    while (u64{a2} + 4 <= p.size() && word_at(p, a2) != 0xffff) a2 += 4;
                     end = std::min<u32>(a2 + 4, static_cast<u32>(p.size()));
                     more = true;
                     break;
@@ -1870,7 +1872,7 @@ std::optional<DemoCode> demo_code(std::span<const u8> p) {
 std::pair<u32, int> demo_length(std::span<const u8> p, u32 a) {
     int frames = 0;
     u32 at = a;
-    while (at + 4 <= p.size() && word_at(p, at) != 0xffff) {
+    while (u64{at} + 4 <= p.size() && word_at(p, at) != 0xffff) {
         frames += word_at(p, at + 2);
         at += 4;
     }
@@ -1903,7 +1905,7 @@ std::vector<DemoInfo> demos(std::span<const u8> p) {
         const u8 level = d->block ? p[at + 1] : p[d->force + 3];
         i.difficulty = std::min(level / kLevelStep, 3);
         i.data = d->block ? long_at(p, at + 4) : long_at(p, d->datas + 4u * static_cast<u32>(k));
-        if (i.data + 4 > p.size()) i.data = 0;
+        if (u64{i.data} + 4 > p.size()) i.data = 0;
         if (i.data) std::tie(i.bytes, i.frames) = demo_length(p, i.data);
         i.own = d->block && i.data >= d->table && i.data < d->block_end;
         out.push_back(i);
@@ -2267,7 +2269,7 @@ std::vector<RomValue> sound_words(std::span<const u8> p, u32 from, u32 to) {
 // below 0 loops).
 int pictures(std::span<const u8> p, u32 list) {
     int n = 0;
-    for (u32 a = list; a + 2 <= p.size() && n < 256; a += 2) {
+    for (u32 a = list; u64{a} + 2 <= p.size() && n < 256; a += 2) {
         const u16 w = word_at(p, a);
         if (w == 0 || (w & 0x8000)) break;
         ++n;
@@ -2375,7 +2377,7 @@ GameFlow game_flow(std::span<const u8> program, const std::vector<SceneInfo> &sc
         const u32 K = static_cast<u32>(*k);
         // btst #2, $85c29; bne.b boss
         u32 boss = 0;
-        for (u32 a = K + 22; a + 2 <= K + 0x40 && a + 2 <= p.size(); a += 2)
+        for (u32 a = K + 22; a + 2 <= K + 0x40 && u64{a} + 2 <= p.size(); a += 2)
             if (p[a] == 0x66 && word_at(p, a - 8) == 0x0839) {
                 boss = a + 2 + p[a + 1];
                 clear_sounds = sound_words(p, a + 2, boss);
@@ -2507,7 +2509,7 @@ GameFlow game_flow(std::span<const u8> program, const std::vector<SceneInfo> &sc
     if (const auto e = find(p, kEntry)) {
         RomValue time;
         std::vector<RomValue> idle;
-        for (u32 a = static_cast<u32>(*e); a + 6 <= *e + 0x200 && a + 6 <= p.size(); a += 2) {
+        for (u32 a = static_cast<u32>(*e); a + 6 <= *e + 0x200 && u64{a} + 6 <= p.size(); a += 2) {
             if (word_at(p, a) != 0x1d7c || p[a + 2] != 0) continue;
             if (word_at(p, a + 4) == 0x000d && !time) time = rom_byte(p, a + 3);
             if (word_at(p, a + 4) == 0x0010) idle.push_back(rom_byte(p, a + 3));
@@ -2548,7 +2550,7 @@ GameFlow game_flow(std::span<const u8> program, const std::vector<SceneInfo> &sc
             "THE END; it waits for a name entry still going, then fades out and the attract mode begins."};
         std::vector<FlowStep> pics;
         u32 first_hold = 0;
-        for (u32 a = E; a + 8 <= E + 0x1000 && a + 8 <= p.size(); a += 2) {
+        for (u32 a = E; a + 8 <= E + 0x1000 && u64{a} + 8 <= p.size(); a += 2) {
             if (word_at(p, a) == 0x13fc && p[a + 2] == 0 && long_at(p, a + 4) == 0x859ed) {
                 if (!first_hold) first_hold = a;
                 const size_t k = pics.size();
@@ -2617,7 +2619,7 @@ std::optional<ScoreSources> score_sources(std::span<const u8> p) {
     if (out.table + ram::kHighScoreBytes > p.size()) return std::nullopt;
     if (const auto hud = find(p, kHudInit)) {
         const u32 digits = pc_target(p, static_cast<u32>(*hud)) + 2 * kHiDigits;
-        bool ok = digits + 16 <= p.size();
+        bool ok = u64{digits} + 16 <= p.size();
         for (u32 d = 0; ok && d < 8; ++d) ok = p[digits + 2 * d + 1] >= '0' && p[digits + 2 * d + 1] <= '9';
         if (ok) out.hi_digits = digits;
     }
@@ -2678,7 +2680,7 @@ bool edit_high_scores(std::span<const u8> p, const std::vector<HighScore> &entri
     // The top line's HI score, shown till a game puts its own there: the best.
     if (const auto hud = find(p, kHudInit)) {
         const u32 digits = pc_target(p, static_cast<u32>(*hud)) + 2 * kHiDigits;
-        bool ok = digits + 16 <= p.size();
+        bool ok = u64{digits} + 16 <= p.size();
         for (u32 d = 0; ok && d < 8; ++d) ok = p[digits + 2 * d + 1] >= '0' && p[digits + 2 * d + 1] <= '9';
         for (u32 d = 0, n = entries[0].score; ok && d < 8; ++d, n /= 10) rom[digits + 2 * (7 - d) + 1] = static_cast<u8>('0' + n % 10);
     }
@@ -2747,7 +2749,7 @@ std::optional<DebugBlock> debug_block(std::span<const u8> p) {
     if (m == p.end()) return std::nullopt;
     DebugBlock b;
     b.block = static_cast<u32>(m - p.begin());
-    if (b.block & 1 || b.block + kDebugHead > p.size()) return std::nullopt;
+    if (b.block & 1 || u64{b.block} + kDebugHead > p.size()) return std::nullopt;
     const u16 n = word_at(p, b.block + 6);
     b.end = b.block + long_at(p, b.block + 8);
     if (b.end > p.size() || b.block + kDebugHead + kDebugPatch * n > b.end) return std::nullopt;
@@ -2757,7 +2759,7 @@ std::optional<DebugBlock> debug_block(std::span<const u8> p) {
         d.at = long_at(p, e);
         d.was = long_at(p, e + 4);
         d.tool = p[e + 8];
-        if (d.at + 4 > p.size() || d.tool >= kDebugTools) return std::nullopt;
+        if (u64{d.at} + 4 > p.size() || d.tool >= kDebugTools) return std::nullopt;
         b.patches.push_back(d);
     }
     return b;
@@ -3146,7 +3148,7 @@ CanPlaces can_places(std::span<const u8> p) {
         }
     }
     const u32 to = c.block ? c.block + kCanHead : c.placer;
-    for (u32 a = 0; a + 6 <= p.size(); a += 2)
+    for (u32 a = 0; u64{a} + 6 <= p.size(); a += 2)
         if (word_at(p, a) == 0x4eb9 && long_at(p, a + 2) == to && !(c.block && a >= c.block && a < c.block_end)) {
             c.call = a;
             break;
@@ -3157,7 +3159,7 @@ CanPlaces can_places(std::span<const u8> p) {
 // A reward's routine: move.b #item, d0; moveq #0, d1 (or move.l #points,
 // d1); move.l #animation, d2; bra
 std::optional<BonusReward> can_reward(std::span<const u8> p, u32 at) {
-    if (at + 4 > p.size() || word_at(p, at) != 0x103c) return std::nullopt;
+    if (u64{at} + 4 > p.size() || word_at(p, at) != 0x103c) return std::nullopt;
     BonusReward r;
     r.item = p[at + 3];
     r.routine = at;
@@ -3183,7 +3185,7 @@ std::optional<BonusReward> can_reward(std::span<const u8> p, u32 at) {
                                              "a life", "nothing", "points"};
     if (r.item < 7) r.what = kWhat[r.item];
     const u32 list = long_at(p, a + 2);
-    for (u32 l = list; l + 2 <= p.size() && r.frames.size() < 16; l += 2) {
+    for (u32 l = list; u64{l} + 2 <= p.size() && r.frames.size() < 16; l += 2) {
         const u16 w = word_at(p, l);
         if (w == 0 || (w & 0x8000)) break;
         r.frames.push_back(w);
@@ -3213,7 +3215,7 @@ std::vector<BonusReward> object_drops(std::span<const u8> p) {
     std::vector<BonusReward> out;
     const auto at = find(p, kDrop);
     if (!at) return out;
-    for (u32 a = long_at(p, *at + 22); a + 4 <= p.size() && out.size() < 64; a += 4) {
+    for (u32 a = long_at(p, *at + 22); u64{a} + 4 <= p.size() && out.size() < 64; a += 4) {
         const std::optional<BonusReward> r = can_reward(p, long_at(p, a));
         if (!r) break;
         out.push_back(*r);
@@ -3227,15 +3229,15 @@ BonusCans bonus_cans(std::span<const u8> p) {
     const std::optional<SceneTables> t = scene_tables(p);
     if (!c.placer || !c.call || !c.rewards || !t) return out;
     out.most = kMostCans;
-    for (u32 a = c.rewards; a + 4 <= p.size() && out.rewards.size() < 64; a += 4) {
+    for (u32 a = c.rewards; u64{a} + 4 <= p.size() && out.rewards.size() < 64; a += 4) {
         const std::optional<BonusReward> r = can_reward(p, long_at(p, a));
         if (!r) break;
         out.rewards.push_back(*r);
     }
     // The can's animation: move.l #list, $14(a1) in the body.
-    for (u32 a = c.body; a + 8 <= p.size() && a < c.body + 0x80; a += 2)
+    for (u32 a = c.body; u64{a} + 8 <= p.size() && a < c.body + 0x80; a += 2)
         if (word_at(p, a) == 0x237c && word_at(p, a + 6) == 0x0014) {
-            for (u32 l = long_at(p, a + 2); l + 2 <= p.size() && out.frames.size() < 16; l += 2) {
+            for (u32 l = long_at(p, a + 2); u64{l} + 2 <= p.size() && out.frames.size() < 16; l += 2) {
                 const u16 w = word_at(p, l);
                 if (w == 0 || (w & 0x8000)) break;
                 out.frames.push_back(w);
@@ -3268,7 +3270,7 @@ BonusCans bonus_cans(std::span<const u8> p) {
         const int scene = scene_of[static_cast<size_t>(l)];
         if (scene < 0) continue;
         const u32 r = c.records + 8 * static_cast<u32>(l);
-        if (r + 8 > p.size()) break;
+        if (u64{r} + 8 > p.size()) break;
         if (p[r]) {
             if (!out.type) out.type = p[r];
             can(scene, r);
@@ -3428,7 +3430,7 @@ PlayerPlaces player_places(std::span<const u8> p) {
     constexpr u32 kObject[2] = {0x80820, 0x80ee0};
     u32 setup[2] = {};
     for (int n = 0; n < 2; ++n)
-        for (size_t a = 0; a + 32 <= p.size() && !setup[n]; a += 2) {
+        for (size_t a = 0; u64{a} + 32 <= p.size() && !setup[n]; a += 2) {
             if (word_at(p, a) != 0x41f9 || long_at(p, a + 2) != kObject[n] || word_at(p, a + 6) != 0x08e8 ||
                 word_at(p, a + 8) != static_cast<u32>(n) || word_at(p, a + 10) != 0 || word_at(p, a + 12) != 0x317c ||
                 word_at(p, a + 16) != 6)
@@ -3443,7 +3445,7 @@ PlayerPlaces player_places(std::span<const u8> p) {
     if (!setup[0] || !setup[1]) return pp;
     constexpr u32 kCrosshairFrame[2] = {0x80888, 0x80f48};  // the crosshairs' +8
     for (int n = 0; n < 2; ++n)
-        for (u32 a = 0; a + 10 <= p.size() && !pp.crosshair[n]; a += 2)
+        for (u32 a = 0; u64{a} + 10 <= p.size() && !pp.crosshair[n]; a += 2)
             if (word_at(p, a) == 0x33f9 && long_at(p, a + 6) == kCrosshairFrame[n] && long_at(p, a + 2) + 2 <= p.size())
                 pp.crosshair[n] = long_at(p, a + 2);
     // Longs that point near the lists: in the players' code (the 8 KiB
@@ -3452,9 +3454,9 @@ PlayerPlaces player_places(std::span<const u8> p) {
     const u32 lo = std::min(pp.first[0], pp.first[1]) - 0x100, hi = std::max(pp.first[0], pp.first[1]) + 0x100;
     std::vector<std::pair<u32, u32>> refs;
     const u32 from = std::min(setup[0], setup[1]);
-    for (u32 a = from; a + 4 <= p.size() && a < from + 0x2000; a += 2)
+    for (u32 a = from; u64{a} + 4 <= p.size() && a < from + 0x2000; a += 2)
         if (const u32 v = long_at(p, a); v >= lo && v < hi) refs.push_back({a, v});
-    for (u32 a = 0; a + 6 <= p.size(); a += 2)
+    for (u32 a = 0; u64{a} + 6 <= p.size(); a += 2)
         if (word_at(p, a) == 0x33f9 && (long_at(p, a + 2) == pp.first[0] || long_at(p, a + 2) == pp.first[1]) &&
             (a + 2 < from || a + 2 >= from + 0x2000))
             refs.push_back({a + 2, long_at(p, a + 2)});
@@ -3603,7 +3605,7 @@ std::vector<CatalogExtra> catalog_extras(std::span<const u8> p, const std::vecto
     const auto boss = std::find_if(scenes.begin(), scenes.end(), [](const SceneInfo &s) { return s.id == 0x54; });
     if (const auto m = find(p, kBossStates); m && boss != scenes.end()) {
         const u32 table = long_at(p, static_cast<u32>(*m) + 12);
-        if (table + 16 <= p.size()) {
+        if (u64{table} + 16 <= p.size()) {
             CatalogExtra e;
             e.name = "Keg";
             e.about = "Type 1c: the keg the 5-4 boss throws in its state 5, one of the 16 its next state is picked "
@@ -3621,14 +3623,14 @@ std::vector<CatalogExtra> catalog_extras(std::span<const u8> p, const std::vecto
     }
     // A bullet list nothing points to: the same bytes as one an enemy's
     // routine sets (move.l #list, $50(a0)), elsewhere.
-    for (u32 a = 0; a + 8 <= p.size() && a < 0x40000; a += 2) {
+    for (u32 a = 0; u64{a} + 8 <= p.size() && a < 0x40000; a += 2) {
         if (word_at(p, a) != 0x217c || word_at(p, a + 6) != 0x0050) continue;
         const u32 list = long_at(p, a + 2);
-        if (list + 64 > p.size() || list >= 0x40000) continue;
-        for (u32 c = 0; c + 64 <= 0x40000 && c + 64 <= p.size(); c += 2) {
+        if (u64{list} + 64 > p.size() || list >= 0x40000) continue;
+        for (u32 c = 0; c + 64 <= 0x40000 && u64{c} + 64 <= p.size(); c += 2) {
             if (c == list || !std::equal(p.begin() + list, p.begin() + list + 64, p.begin() + c)) continue;
             bool pointed = false;
-            for (u32 q = 0; q + 4 <= p.size() && !pointed; q += 2) pointed = long_at(p, q) == c;
+            for (u32 q = 0; u64{q} + 4 <= p.size() && !pointed; q += 2) pointed = long_at(p, q) == c;
             if (pointed) continue;
             u32 n = 64;
             while (c + n < p.size() && list + n < c && p[list + n] == p[c + n]) ++n;
@@ -3736,7 +3738,7 @@ bool write_scenes(std::span<const u8> p, std::vector<u8> &rom, const SceneTables
     // not its look: they stay as they are. One that an earlier version of
     // this turned into a call of the look routine is a read again.
     const std::optional<DebugBlock> debug = debug_block(p);
-    for (u32 a = 0; a + 16 <= p.size(); a += 2) {
+    for (u32 a = 0; u64{a} + 16 <= p.size(); a += 2) {
         if (in_old(a)) continue;
         if (debug && a >= debug->block && a < debug->end) {
             if (t.block && word_at(p, a) == 0x4eb9 && long_at(p, a + 2) == t.block + kLookCode) {
@@ -4041,7 +4043,7 @@ bool set_scene_map(std::span<const u8> p, int scene, int layer, u32 map, u32 fre
     std::vector<u8> rom(p.begin(), p.end());
     if (!map) {
         // A copy of its own of the map it has.
-        if (m->address + kMapSize > p.size()) {
+        if (u64{m->address} + kMapSize > p.size()) {
             error = "The scene's map wasn't found.";
             return false;
         }
@@ -4052,7 +4054,7 @@ bool set_scene_map(std::span<const u8> p, int scene, int layer, u32 map, u32 fre
         }
         std::copy(p.begin() + m->address, p.begin() + m->address + kMapSize, rom.begin() + *at);
         map = *at;
-    } else if (map + kMapSize > p.size() || (map & 1)) {
+    } else if (u64{map} + kMapSize > p.size() || (map & 1)) {
         error = "There's no map there.";
         return false;
     }
@@ -4085,7 +4087,7 @@ bool set_scene_colours(std::span<const u8> p, int scene, u32 colours, u32 free_f
     SceneSet set = scene_set(rom, *t);
     const u32 had = set.colours[static_cast<size_t>(scene)];
     if (!colours) {
-        if (had + kColoursSize > p.size()) {
+        if (u64{had} + kColoursSize > p.size()) {
             error = "The scene's colours weren't found.";
             return false;
         }
@@ -4096,7 +4098,7 @@ bool set_scene_colours(std::span<const u8> p, int scene, u32 colours, u32 free_f
         }
         std::copy(p.begin() + had, p.begin() + had + kColoursSize, rom.begin() + *at);
         colours = *at;
-    } else if (colours + kColoursSize > p.size() || (colours & 1)) {
+    } else if (u64{colours} + kColoursSize > p.size() || (colours & 1)) {
         error = "There are no colours there.";
         return false;
     }
@@ -4174,7 +4176,7 @@ bool hide_objects(std::span<const u8> p, int scene, const std::vector<u32> &hide
         if (word_at(p, routine) == 0xb1fc) {
             u32 a = routine;
             size_t n = 0;
-            while (a + 10 <= p.size() && word_at(p, a) == 0xb1fc && word_at(p, a + 6) == 0x6700) a += 10, ++n;
+            while (u64{a} + 10 <= p.size() && word_at(p, a) == 0xb1fc && word_at(p, a + 6) == 0x6700) a += 10, ++n;
             if (word_at(p, a) != 0x4ef9) {
                 error = "The setup's call goes somewhere the editor didn't put it.";
                 return false;
@@ -4342,7 +4344,7 @@ struct Write {
 std::vector<std::vector<Write>> script_steps(std::span<const u8> p, u32 script, u32 at) {
     std::vector<std::vector<Write>> steps(1);
     u32 a = at;
-    for (int n = 0; n < 4096 && script && script + 2 <= p.size(); ++n) {
+    for (int n = 0; n < 4096 && script && u64{script} + 2 <= p.size(); ++n) {
         const u16 w = word_at(p, script);
         script += 2;
         if (w < 0xfff9) {
@@ -4378,7 +4380,7 @@ struct TileArea {
 
 TileArea tile_area(std::span<const u8> p, const SceneObject &so) {
     TileArea t;
-    if (so.record + 22 > p.size()) return t;
+    if (u64{so.record} + 22 > p.size()) return t;
     t.at = long_at(p, so.record + 18);
     t.layer = layer_at(t.at);
     if (t.layer < 0) return t;
@@ -4484,7 +4486,7 @@ std::vector<SpriteInfo> frame_at(std::span<const u8> p, const FrameTables &t, u1
 void frame_states(std::span<const u8> p, const FrameTables &t, Piece &pc, ObjectLook &l) {
     const SceneObject &so = *pc.so;
     const u32 r = so.record;
-    if (r + 12 > p.size()) return;
+    if (u64{r} + 12 > p.size()) return;
     pc.attr = word_at(p, r + 2);
     pc.depth = word_at(p, r + 10);
     auto add = [&](u16 frame, int steps) {
@@ -4494,10 +4496,10 @@ void frame_states(std::span<const u8> p, const FrameTables &t, Piece &pc, Object
     };
     u16 frame = word_at(p, r + 4);
     if (frame) add(frame, 0);
-    if (so.type < 2 || r + 26 > p.size()) return;
+    if (so.type < 2 || u64{r} + 26 > p.size()) return;
     u32 script = long_at(p, r + 22);
     int steps = 0;
-    for (int n = 0; n < 1024 && script && script + 2 <= p.size(); ++n) {
+    for (int n = 0; n < 1024 && script && u64{script} + 2 <= p.size(); ++n) {
         const u16 w = word_at(p, script);
         script += 2;
         if (w < 0x8000) {
@@ -4593,7 +4595,7 @@ constexpr int kAll = 1 << 20;      // all of a script's steps
 //   ffff                       it goes
 void sink_sprite(std::span<const u8> p, Group &g, Motion &m, int frame) {
     Group::Sprite *s = g.sprite(m.slot);
-    if (!s || m.list + 8 > p.size()) {
+    if (!s || u64{m.list} + 8 > p.size()) {
         m.done = true;
         return;
     }
@@ -4629,7 +4631,7 @@ void sink_sprite(std::span<const u8> p, Group &g, Motion &m, int frame) {
 //   address.l, n, target       n + 1 cells from the address go to 0
 // a target of 0 the end.
 void sink_layer(std::span<const u8> p, Group &g, Motion &m, int frame) {
-    if (m.list + 8 > p.size()) {
+    if (u64{m.list} + 8 > p.size()) {
         m.done = true;
         return;
     }
@@ -4656,7 +4658,7 @@ void sink_layer(std::span<const u8> p, Group &g, Motion &m, int frame) {
 // The cells the foreground's fall clears, from its record's list on: to
 // show them from the start.
 void show_cleared(std::span<const u8> p, Group &g, u32 list) {
-    for (int n = 0; n < 256 && list + 8 <= p.size(); ++n, list += 8) {
+    for (int n = 0; n < 256 && u64{list} + 8 <= p.size(); ++n, list += 8) {
         const u32 a = long_at(p, list);
         const int count = word_at(p, list + 4);
         for (int i = 0; i <= count; ++i) {
@@ -4678,7 +4680,7 @@ std::optional<Motion> start(std::span<const u8> p, Group &g, const SceneFall::St
     m.kind = st.kind;
     m.slot = st.slot;
     u32 r = st.record;
-    if (r + 14 > p.size()) return std::nullopt;
+    if (u64{r} + 14 > p.size()) return std::nullopt;
     if (st.kind == SceneFall::Kind::Sprite) {
         Group::Sprite *s = g.sprite(st.slot);
         if (!s) return std::nullopt;
@@ -4695,7 +4697,7 @@ std::optional<Motion> start(std::span<const u8> p, Group &g, const SceneFall::St
     if (st.kind == SceneFall::Kind::PutTiles) {
         if (!pc || pc->layer < 0) return std::nullopt;
         u32 tiles = long_at(p, r), a = pc->at;
-        for (int n = 0; n < 4096 && tiles + 2 <= p.size(); ++n) {
+        for (int n = 0; n < 4096 && u64{tiles} + 2 <= p.size(); ++n) {
             const u16 w = word_at(p, tiles);
             tiles += 2;
             if (!(w & 0x8000)) {
@@ -4767,7 +4769,7 @@ std::vector<ObjectLook> object_looks(const std::vector<SceneInfo> &scenes, int s
             const std::vector<SceneMap> &m = scenes[static_cast<size_t>(s)].maps;
             const auto it = std::find_if(m.begin(), m.end(), [&](const SceneMap &k) { return k.layer == layer; });
             if (it == m.end()) continue;
-            if (it->address + 0x200 <= program.size())
+            if (u64{it->address} + 0x200 <= program.size())
                 for (size_t i = 0; i < 256; ++i) maps[static_cast<size_t>(layer)][i] = word_at(program, it->address + 2 * i);
             break;
         }
@@ -4948,7 +4950,7 @@ std::vector<Birth> births(const RamView &ram, std::span<const u8> p, const Slots
     while (!work.empty() && seen.size() < 64) {
         u32 a = work.back();
         work.pop_back();
-        while (a && a % 2 == 0 && a + 10 <= p.size() && std::find(seen.begin(), seen.end(), a) == seen.end() &&
+        while (a && a % 2 == 0 && u64{a} + 10 <= p.size() && std::find(seen.begin(), seen.end(), a) == seen.end() &&
                seen.size() < 64) {
             seen.push_back(a);
             const u8 op = p[a];
@@ -4980,7 +4982,7 @@ std::vector<Birth> births(const RamView &ram, std::span<const u8> p, const Slots
             if (used[k] || p[s] != type) continue;
             const u32 m = long_at(p, s + 2);
             u64 d = 0;
-            if (m + 12 <= p.size() && p[m] == 1)
+            if (u64{m} + 12 <= p.size() && p[m] == 1)
                 d = static_cast<u64>(std::abs(x - static_cast<s16>(word_at(p, m + 4))) +
                                      std::abs(y - static_cast<s16>(word_at(p, m + 8))))
                     << 32;
@@ -5022,7 +5024,7 @@ bool move_tile_object(std::span<const u8> p, int scene, int object, int dx, int 
     for (int s = scene; s >= 0 && !map; --s)
         for (const SceneMap &m : scenes[static_cast<size_t>(s)].maps)
             if (m.layer == t.layer) map = &m;
-    if (!map || map->w != 16 || map->h != 16 || map->address + 0x200 > p.size()) {
+    if (!map || map->w != 16 || map->h != 16 || u64{map->address} + 0x200 > p.size()) {
         error = "No scene before it puts a map in that object's layer.";
         return false;
     }
@@ -5096,7 +5098,7 @@ std::vector<int> scene_palette(std::span<const u8> p, int scene) {
                      word_at(p, *at + 14 + 16 * k) == 0x007f && word_at(p, *at + 16 + 16 * k) == 0x22d8;
         if (parts) upload = *at;
     }
-    if (!upload || table + 0x600 > p.size() || first + 0x800 > p.size()) return {};
+    if (!upload || u64{table} + 0x600 > p.size() || u64{first} + 0x800 > p.size()) return {};
     std::array<u16, 0x400> buffer{};
     for (size_t i = 0; i < buffer.size(); ++i) buffer[i] = word_at(p, first + 2 * i);
     for (size_t i = 0; i < 0x100; ++i) buffer[i] = word_at(p, table + 2 * i);
@@ -5114,7 +5116,7 @@ std::vector<int> scene_palette(std::span<const u8> p, int scene) {
 //   andi.w #$3ff,d0; lea alt,a1; bra ...; andi.w #$fff,d0; lea main,a1; lsl.w #2,d0; movea.l (a1,d0.w),a1
 FrameTables find_frame_tables(std::span<const u8> p) {
     FrameTables t;
-    for (size_t a = 0; a + 14 <= p.size(); a += 2) {
+    for (size_t a = 0; u64{a} + 14 <= p.size(); a += 2) {
         if (word_at(p, a) != 0x0240 || word_at(p, a + 2) != 0x0fff || word_at(p, a + 4) != 0x43f9 ||
             word_at(p, a + 10) != 0xe548 || word_at(p, a + 12) != 0x2271)
             continue;
@@ -5135,7 +5137,7 @@ std::vector<SpriteInfo> frame_sprites(std::span<const u8> p, const FrameTables &
     const u32 table = (frame & 0x1000) ? t.alt : t.main;
     if (!table) return out;
     u32 at = long_at(p, table + 4 * ((frame & 0x1000) ? (frame & 0x3ff) : (frame & 0xfff)));
-    for (int n = 0; n < 64 && at + 8 <= p.size(); ++n, at += 8) {
+    for (int n = 0; n < 64 && u64{at} + 8 <= p.size(); ++n, at += 8) {
         const u16 a = static_cast<u16>(word_at(p, at + 4) | attr);
         SpriteInfo s;
         s.index = n;
@@ -5263,7 +5265,7 @@ SlotField thing_field(int table, int offset) {
 //   jsr     routine        4eb9 xxxx xxxx
 SoundCalls find_sound_calls(std::span<const u8> p) {
     SoundCalls out;
-    for (u32 a = 0; a + 14 <= p.size(); a += 2) {
+    for (u32 a = 0; u64{a} + 14 <= p.size(); a += 2) {
         if (word_at(p, a) == 0x0c79 && word_at(p, a + 2) == 0x0010 && p[a + 8] == 0x64 && word_at(p, a + 10) == 0x0c40 &&
             word_at(p, a + 12) == 0x0012) {
             out.routine = a;
@@ -5271,7 +5273,7 @@ SoundCalls find_sound_calls(std::span<const u8> p) {
         }
     }
     if (!out.routine) return out;
-    for (u32 a = 6; a + 6 <= p.size(); a += 2) {
+    for (u32 a = 6; u64{a} + 6 <= p.size(); a += 2) {
         if (word_at(p, a) != 0x4eb9 || long_at(p, a + 2) != out.routine) continue;
         u32 at = a;
         while (at >= 6 && (word_at(p, at - 6) == 0x117c || word_at(p, at - 6) == 0x317c)) at -= 6;
@@ -5281,7 +5283,7 @@ SoundCalls find_sound_calls(std::span<const u8> p) {
         if (code >= 0) out.calls[code].push_back(a);
     }
     // move.w #n, d0; bra.b to a call shared by a few (the bosses' music, 15f82).
-    for (u32 a = 0; a + 6 <= p.size(); a += 2) {
+    for (u32 a = 0; u64{a} + 6 <= p.size(); a += 2) {
         if (word_at(p, a) != 0x303c || p[a + 4] != 0x60 || p[a + 5] == 0 || p[a + 5] == 0xff) continue;
         const u32 to = a + 6 + static_cast<u32>(static_cast<s8>(p[a + 5]));
         if (word_at(p, to) == 0x4eb9 && long_at(p, to + 2) == out.routine) out.calls[word_at(p, a + 2) & 0xff].push_back(to);

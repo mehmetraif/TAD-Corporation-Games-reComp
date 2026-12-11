@@ -26,7 +26,7 @@ constexpr size_t kLongest = 2048;
 // How far before a call its pointers are looked for.
 constexpr u32 kReach = 32;
 
-u16 word(std::span<const u8> p, u32 a) { return a + 1 < p.size() ? static_cast<u16>(p[a] << 8 | p[a + 1]) : 0; }
+u16 word(std::span<const u8> p, u32 a) { return u64{a} + 1 < p.size() ? static_cast<u16>(p[a] << 8 | p[a + 1]) : 0; }
 u32 lng(std::span<const u8> p, u32 a) { return static_cast<u32>(word(p, a)) << 16 | word(p, a + 2); }
 
 std::optional<u32> printer(std::span<const u8> p) {
@@ -106,7 +106,7 @@ std::vector<TextString> texts(std::span<const u8> p) {
         return true;
     };
     u32 after_last = 0;
-    for (u32 c = 0; c + 6 <= p.size(); c += 2) {
+    for (u32 c = 0; u64{c} + 6 <= p.size(); c += 2) {
         const int length = calls(p, c, *print);
         if (!length) continue;
         // Back from the call to the one before it or a return.
@@ -153,7 +153,7 @@ std::vector<TextString> texts(std::span<const u8> p) {
     // found point at it (each a long), into free space.
     // Any other long that is its address: something else points at it.
     std::map<u32, int> longs;
-    for (u32 a = 0; a + 4 <= p.size(); a += 2)
+    for (u32 a = 0; u64{a} + 4 <= p.size(); a += 2)
         if (const auto it = found.find(lng(p, a)); it != found.end()) ++longs[it->first];
     std::vector<TextString> out;
     for (auto &[address, f] : found) {

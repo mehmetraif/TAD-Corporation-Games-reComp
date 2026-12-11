@@ -66,7 +66,7 @@ constexpr u32 kLooksSize = 12;
 constexpr std::array<u8, 4> kOwnMagic = {'O', 'W', 'N', 'C'};
 constexpr u32 kOwnSize = 12;
 
-u16 word_at(std::span<const u8> p, u32 a) { return a + 1 < p.size() ? static_cast<u16>(p[a] << 8 | p[a + 1]) : 0; }
+u16 word_at(std::span<const u8> p, u32 a) { return u64{a} + 1 < p.size() ? static_cast<u16>(p[a] << 8 | p[a + 1]) : 0; }
 u32 long_at(std::span<const u8> p, u32 a) { return static_cast<u32>(word_at(p, a)) << 16 | word_at(p, a + 2); }
 
 // Whether `p` has `pattern` at `a` (-1: any byte).
@@ -184,7 +184,7 @@ std::optional<Block> six_block(std::span<const u8> p) {
     if (m == p.end()) return std::nullopt;
     Block b;
     b.block = static_cast<u32>(m - p.begin());
-    if (b.block & 1 || b.block + kSixHead > p.size()) return std::nullopt;
+    if (b.block & 1 || u64{b.block} + kSixHead > p.size()) return std::nullopt;
     const u16 n = p[b.block + 7];
     if (p[b.block + 6]) b.players = p[b.block + 6];
     b.end = b.block + long_at(p, b.block + 8);
@@ -245,7 +245,7 @@ struct PlayersCode {
 std::optional<PlayersCode> players_code(std::span<const u8> p, u32 routine) {
     PlayersCode c;
     c.routine = c.from = routine;
-    for (u32 a = routine; a < routine + 0x100 && a + 10 <= p.size(); a += 2) {
+    for (u32 a = routine; a < routine + 0x100 && u64{a} + 10 <= p.size(); a += 2) {
         // lea table(pc), a3; movea.l (a3,d0.w), a3; jsr (a3)
         if (at(p, a, {0x47, 0xfa, -1, -1, 0x26, 0x73, 0x00, 0x00, 0x4e, 0x93})) {
             const u32 t = branch_word(p, a);

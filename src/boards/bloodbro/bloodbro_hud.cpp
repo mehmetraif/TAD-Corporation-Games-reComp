@@ -29,7 +29,7 @@ constexpr int kColumns = 32, kFirstRow = 2, kLastRow = 29;  // rows on screen
 constexpr int kTopRow = 2;                                   // the top line, as the game keeps it
 constexpr int kAny = -1;
 
-u16 word(std::span<const u8> p, u32 a) { return a + 1 < p.size() ? static_cast<u16>(p[a] << 8 | p[a + 1]) : 0; }
+u16 word(std::span<const u8> p, u32 a) { return u64{a} + 1 < p.size() ? static_cast<u16>(p[a] << 8 | p[a + 1]) : 0; }
 u32 lng(std::span<const u8> p, u32 a) { return static_cast<u32>(word(p, a)) << 16 | word(p, a + 2); }
 bool in_text(u32 v) { return v >= kTextRam && v < kTextRamEnd && !(v & 1); }
 
@@ -182,7 +182,7 @@ std::vector<Part> find_parts(std::span<const u8> p) {
     // 2UP lives: the fourth's blank goes forward, (a1)+ for -(a1).
     if (const u32 slip = parts[kLives2].code + 0x48; matches(p, slip, {0x32fc, 0x0000})) parts[kLives2].slip = slip;
     // The other places that hold a part's cells.
-    for (u32 a = 0; a + 10 <= p.size(); a += 2) {
+    for (u32 a = 0; u64{a} + 10 <= p.size(); a += 2) {
         const u16 op = word(p, a);
         for (int i = kLives1; i <= kDynamite2; ++i) {
             HudPart &h = parts[static_cast<size_t>(i)].part;

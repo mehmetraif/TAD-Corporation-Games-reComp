@@ -298,6 +298,29 @@ int main() {
         other.words(0x110, {0x5c2a});  // it loads another byte: not the loader
         check(bloodbro::find_scenes(other.bytes).empty(), "another program: no scenes");
     }
+    {
+        // A program being edited has addresses that lead nowhere: past its
+        // end, or so near the end of 32 bits that a size added wraps. The
+        // scenes before are found; nothing is read out of the program and
+        // the search ends.
+        Program other = program();
+        other.put_long(kRoutines + 4, 0xffffffff);  // 1-2's setup
+        check(bloodbro::find_scenes(other.bytes).size() == 1, "a setup at ffffffff: the scenes before it");
+        other = program();
+        other.put_long(kRoutines + 4, 0xfffffffe);
+        check(bloodbro::find_scenes(other.bytes).size() == 1, "at fffffffe");
+        other = program();
+        other.put_long(0x102 + 2, 0xfffffff8);  // the scene table
+        check(bloodbro::find_scenes(other.bytes).empty(), "the scene table at fffffff8: no scenes");
+        other = program();
+        other.put_long(0x102 + 2, static_cast<u32>(other.bytes.size()) + 0x100000);
+        check(bloodbro::find_scenes(other.bytes).empty(), "past the program's end: no scenes");
+        other = program();
+        other.put_long(kScript + 2, 0xfffffffe);  // the first enemy's moves
+        other.put_long(kScript + 0x0c, 0xfffffffe);  // where the if goes
+        const std::vector<SceneInfo> s = bloodbro::find_scenes(other.bytes);
+        check(s.size() == 3 && !s[0].steps.empty() && !s[0].steps[0].x, "a script's addresses at fffffffe: the steps, no place");
+    }
 
     std::printf("bloodbro: game state\n");
     Ram r;

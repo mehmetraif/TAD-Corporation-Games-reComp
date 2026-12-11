@@ -26,7 +26,7 @@ constexpr u16 kLastPiece = 0x1000;
 constexpr size_t kMostPieces = 64;
 constexpr int kAny = -1;
 
-u16 word(std::span<const u8> p, u32 a) { return a + 1 < p.size() ? static_cast<u16>(p[a] << 8 | p[a + 1]) : 0; }
+u16 word(std::span<const u8> p, u32 a) { return u64{a} + 1 < p.size() ? static_cast<u16>(p[a] << 8 | p[a + 1]) : 0; }
 u32 lng(std::span<const u8> p, u32 a) { return static_cast<u32>(word(p, a)) << 16 | word(p, a + 2); }
 void put_word(std::vector<u8> &r, u32 a, u16 v) {
     r[a] = static_cast<u8>(v >> 8);
@@ -127,7 +127,7 @@ std::optional<Region> list_region(std::span<const u8> p) {
     if (!next || !colours) return std::nullopt;
     Region r;
     r.from = *next + 20;
-    while (r.from + 2 <= p.size() && word(p, r.from) == 0) r.from += 2;
+    while (u64{r.from} + 2 <= p.size() && word(p, r.from) == 0) r.from += 2;
     r.to = lng(p, *colours + 8);
     if (r.to <= r.from || r.to > p.size()) return std::nullopt;
     return r;
@@ -185,7 +185,7 @@ std::vector<SpriteFrame> sprite_frames(std::span<const u8> program, u32 tiles) {
         f.number = number;
         f.entry = entry;
         f.record = lng(program, entry);
-        if (f.record + 8 > program.size()) return;
+        if (u64{f.record} + 8 > program.size()) return;
         f.pieces = decode(program, f.record, f.bytes, tiles);
         ++users[f.record];
         out.push_back(std::move(f));
@@ -283,7 +283,7 @@ bool edit_animation(std::span<const u8> program, int index, const std::vector<u3
     const u32 end = l.list.address + 2 * static_cast<u32>(frames.size());
     // Shorter: nothing may point into what it gives up.
     if (frames.size() < n)
-        for (u32 a = 0; a + 4 <= program.size(); a += 2) {
+        for (u32 a = 0; u64{a} + 4 <= program.size(); a += 2) {
             const u32 v = lng(program, a);
             if (v > end && v <= l.end && !(v & 1)) {
                 char why[128];
