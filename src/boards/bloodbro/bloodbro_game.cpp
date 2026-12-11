@@ -3732,8 +3732,19 @@ bool write_scenes(std::span<const u8> p, std::vector<u8> &rom, const SceneTables
     };
     constexpr u32 kColours = 0xffff;  // a colours read (its address in the block is known later)
     std::vector<std::pair<u32, u32>> reads;  // where the scene's place is read, the routine (kLookCode...) it'll go through
+    // The debug tools' stubs read the scene's place to load a scene by it,
+    // not its look: they stay as they are. One that an earlier version of
+    // this turned into a call of the look routine is a read again.
+    const std::optional<DebugBlock> debug = debug_block(p);
     for (u32 a = 0; a + 16 <= p.size(); a += 2) {
         if (in_old(a)) continue;
+        if (debug && a >= debug->block && a < debug->end) {
+            if (t.block && word_at(p, a) == 0x4eb9 && long_at(p, a + 2) == t.block + kLookCode) {
+                const u32 read[] = {0x1039, ram::kScene >> 16, ram::kScene & 0xffff};
+                for (u32 i = 0; i < 3; ++i) rom[a + 2 * i] = static_cast<u8>(read[i] >> 8), rom[a + 2 * i + 1] = static_cast<u8>(read[i]);
+            }
+            continue;
+        }
         if (colours && in_colour_read(a)) continue;
         const u16 w = word_at(p, a);
         if (w == 0x4eb9 && t.block) {

@@ -8,6 +8,7 @@
 #include <iterator>
 #include <string>
 
+#include "boards/games.h"
 #include "romset/crc32.h"
 #include "romset/inflate.h"
 #include "romset/patch.h"
@@ -139,6 +140,24 @@ int main() {
     CHECK(report.ok && report.wrong_crc.size() == 1 && report.wrong_crc[0] == "big.bin");
     CHECK(edited.region("other").size() == 5000 && edited.region("other")[10] == (pattern(5000)[10] ^ 0xff));
     CHECK(edited.region("main").size() == 600 && edited.region("main")[598] == p300[299]);
+
+    // Which set a dump is, with no file of it as dumped (a mod that changed
+    // every file, saved under a name of its own): the set whose files are
+    // all there by name and size, under its parent's name too; with one of
+    // them gone, still that set, which is the one its load reports.
+    {
+        const romset::SetDef *japan = find_set("bloodbroja"), *world = find_set("bloodbro");
+        CHECK(japan && world);
+        std::vector<romset::ZipFile> files;
+        for (const romset::Rom &r : japan->roms)
+            if (!r.optional) files.push_back({r.name, std::vector<u8>(r.size, static_cast<u8>(files.size() + 1))});
+        const fs::path own = dir / "mymod.zip";
+        CHECK(romset::write_zip(own, files, "", error));
+        CHECK(identify_set(own, "") == japan && identify_set(own, "bloodbro") == japan && identify_set(own, "bloodbroja") == japan);
+        files.pop_back();
+        CHECK(romset::write_zip(own, files, "", error));
+        CHECK(identify_set(own, "bloodbroja") == japan);
+    }
 
     fs::remove_all(dir);
     std::printf(failures ? "romset_test: %d failure(s)\n" : "romset_test: all passed\n", failures);

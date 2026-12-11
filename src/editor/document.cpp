@@ -295,8 +295,10 @@ void Document::end_edit() {
     if (pending_step_.empty()) return;
     if (saved_ > static_cast<long>(undo_.size())) saved_ = -1;  // the saved state was undone and is now lost
     undo_.push_back(std::move(pending_step_));
+    undo_ids_.push_back(++steps_);
     pending_step_.clear();
     redo_.clear();
+    redo_ids_.clear();
 }
 
 void Document::apply(const Step &step, bool forward) {
@@ -313,6 +315,8 @@ bool Document::undo() {
     apply(undo_.back(), false);
     redo_.push_back(std::move(undo_.back()));
     undo_.pop_back();
+    redo_ids_.push_back(undo_ids_.back());
+    undo_ids_.pop_back();
     return true;
 }
 
@@ -322,6 +326,8 @@ bool Document::redo() {
     apply(redo_.back(), true);
     undo_.push_back(std::move(redo_.back()));
     redo_.pop_back();
+    undo_ids_.push_back(redo_ids_.back());
+    redo_ids_.pop_back();
     return true;
 }
 

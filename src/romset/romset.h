@@ -72,6 +72,8 @@ public:
     // read only if their size is in `sizes` (when given), so that a big
     // folder isn't read whole.
     std::vector<u32> all_crcs(const std::vector<u64> *sizes = nullptr) const;
+    // Whether a file named `name` of `size` bytes is there (not read).
+    bool has_named(std::string_view name, u64 size) const;
     bool empty() const { return paths_.empty(); }
 
 private:

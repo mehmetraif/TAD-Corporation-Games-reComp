@@ -80,6 +80,11 @@ public:
     bool can_redo() const { return !redo_.empty(); }
     bool undo();
     bool redo();
+    // The step undo() would take back and the one redo() would make again,
+    // each by a number of its own (0: none), for what goes with a step and
+    // isn't in the ROMs (the editor's start scene after a scene is added).
+    u64 undo_step() const { return undo_ids_.empty() ? 0 : undo_ids_.back(); }
+    u64 redo_step() const { return redo_ids_.empty() ? 0 : redo_ids_.back(); }
 
     // Hands edited graphics to the game (decodes them again); once a frame.
     // Whether there were any.
@@ -140,6 +145,8 @@ private:
     std::vector<GfxBank> banks_;
     std::vector<NativeRoom> native_room_;
     std::vector<Step> undo_, redo_;
+    std::vector<u64> undo_ids_, redo_ids_;  // the steps' numbers, beside them
+    u64 steps_ = 0;
     Step *pending_ = nullptr;
     Step pending_step_;
     std::map<std::pair<int, u32>, size_t> pending_index_;

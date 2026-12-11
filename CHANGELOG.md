@@ -16,6 +16,10 @@ match it.
   - Timeline: the ruler stays in view with the lanes scrolled down, and End no longer scrolls them.
   - The lists of Flow, Objects, Sounds and Texts fill their windows. Tooltips wrap. The first window fits a small screen.
   - Players: the pictures keep their colours while the game's palette fades.
+  - *Save patch* with several `--patch` files opened writes the set's own patch with all their edits. It wrote over the first of them, which then held the others' edits too, and the same options no longer opened.
+  - A mod saved with *Save as ROM* under a name of its own opens as its set, a clone's too: with no set whole by CRC, the set whose file names are all there is taken.
+  - Undo and redo of *Duplicate*, *Add empty scene* and a scene moved take *New games begin at* back with them. The timeline's hidden rows stay the same rows when an edit moves their enemies' steps.
+  - Fixed: a timeline file with a line that isn't one (a number that isn't hexadecimal, a frame far past the end) closed the editor; it is refused with its line's number. A scene added, moved or given a stage card rewrote the debug tools' stubs, and the Sprite viewer and the Sandbox then loaded another scene than the one played.
   - Fixed: a HUD or text box dragged on Game moved the object under it too. A text typed with *Find* on wasn't written. Flow's scene rows didn't take Game to scenes the timeline hadn't reached. *Browse...* did nothing, silently, where the system has no file chooser. `--ui-script` without a set waited for good.
 - `settings.ini`:
   - Each game's DIP switches are in a section of its own (`[dips.bloodbro]`). Games share names such as *Lives* and *Bonus Life* with other choices, and with one `[dips]` a game took and overwrote another's. An old `[dips]` is moved over switch by switch, as each game starts.

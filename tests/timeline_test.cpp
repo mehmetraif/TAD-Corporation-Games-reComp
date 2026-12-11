@@ -6,6 +6,7 @@
 // back the same.
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -179,6 +180,20 @@ int main(int argc, char **argv) {
     t.seek(frames);
     expect(picture(check) == picture(game), "the loaded timeline plays the same");
     expect(!u.shield(), "player 1 can be hit, as saved");
+    // A file with a line that isn't a timeline's is refused, with what it
+    // has left as it was: no number in it is taken as it stands.
+    {
+        const std::filesystem::path bad = std::filesystem::temp_directory_path() / "tad_timeline_bad.txt";
+        const int length = u.length();
+        for (const char *line : {"poke 5 zz 1", "poke 5 fffffffffffffffffffff 1", "poke 5 80000 100", "length 2000000000",
+                                 "length -3", "press coin1 2147483000 2000", "press coin1 0 2000000000", "roll 1 2000000000 1 1",
+                                 "dips 123456789", "jump 3"}) {
+            std::ofstream(bad) << "press coin1 10 4\n" << line << "\n";
+            std::string why;
+            if (u.load(bad, why) || why.empty() || u.length() != length) expect(false, line);
+        }
+        std::filesystem::remove(bad);
+    }
     t.set_shield(true);
     expect(t.save(file, error) && u.load(file, error) && u.shield(), "can't be hit: saved and loaded");
     t.set_shield(false);

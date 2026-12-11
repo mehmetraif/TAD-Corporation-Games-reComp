@@ -543,6 +543,16 @@ bool Timeline::load(const std::filesystem::path &path, std::string &error) {
     bool shield = false;
     u32 dips = default_dips_;
     std::map<int, std::map<u32, u8>> pokes;
+    // The most frames a file may name: 18 hours of play, and little memory
+    // for a line that names a frame by mistake.
+    constexpr int kMostFrames = 4'000'000;
+    // A hexadecimal number of up to `digits` digits.
+    const auto hex = [](const std::string &text, size_t digits, u32 &value) {
+        if (text.empty() || text.size() > digits || text.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos)
+            return false;
+        value = static_cast<u32>(std::stoul(text, nullptr, 16));
+        return true;
+    };
     while (std::getline(in, line)) {
         ++number;
         line = line.substr(0, line.find('#'));
@@ -562,27 +572,26 @@ bool Timeline::load(const std::filesystem::path &path, std::string &error) {
         }
         if (word == "dips") {
             std::string value;
-            if (!(words >> value) || value.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos ||
-                value.size() > 8) {
+            if (!(words >> value) || !hex(value, 8, dips)) {
                 error = path.string() + ":" + std::to_string(number) + ": not DIP switches";
                 return false;
             }
-            dips = static_cast<u32>(std::stoul(value, nullptr, 16));
             continue;
         }
         if (word == "poke") {
             int f = -1;
             std::string address, value;
-            if (!(words >> f >> address >> value) || f < 1) {
+            u32 at = 0, byte = 0;
+            if (!(words >> f >> address >> value) || f < 1 || f > kMostFrames || !hex(address, 8, at) || !hex(value, 2, byte)) {
                 error = path.string() + ":" + std::to_string(number) + ": not a write to RAM";
                 return false;
             }
-            pokes[f][static_cast<u32>(std::stoul(address, nullptr, 16))] = static_cast<u8>(std::stoul(value, nullptr, 16));
+            pokes[f][at] = static_cast<u8>(byte);
             continue;
         }
         if (word == "roll") {
             int player = 0, f = -1, dx = 0, dy = 0;
-            if (!(words >> player >> f >> dx >> dy) || player < 1 || player > 2 || f < 0) {
+            if (!(words >> player >> f >> dx >> dy) || player < 1 || player > 2 || f < 0 || f >= kMostFrames) {
                 error = path.string() + ":" + std::to_string(number) + ": not a trackball's movement";
                 return false;
             }
@@ -593,13 +602,17 @@ bool Timeline::load(const std::filesystem::path &path, std::string &error) {
         }
         if (word == "length") {
             int n = -1;
-            if (!(words >> n) || n < 0) break;
+            if (!(words >> n) || n < 0 || n > kMostFrames) {
+                error = path.string() + ":" + std::to_string(number) + ": not a length";
+                return false;
+            }
             if (static_cast<size_t>(n) > inputs.size()) inputs.resize(static_cast<size_t>(n));
             continue;
         }
         std::string name;
         int start = -1, count = -1;
-        if (word != "press" || !(words >> name >> start >> count) || start < 0 || count < 0) {
+        if (word != "press" || !(words >> name >> start >> count) || start < 0 || count < 0 || start > kMostFrames ||
+            count > kMostFrames - start) {
             error = path.string() + ":" + std::to_string(number) + ": not a timeline line";
             return false;
         }

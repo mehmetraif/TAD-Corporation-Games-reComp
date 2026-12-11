@@ -51,6 +51,17 @@ static size_t files_found(const romset::SetDef &s, const std::filesystem::path &
     return found;
 }
 
+// Whether every file the set needs is there, by CRC or else by name and
+// size: such a set loads, with a warning for the files of another CRC.
+static bool files_there(const romset::SetDef &s, const std::filesystem::path &roms, const std::vector<u64> &sizes) {
+    const romset::FileSource src = romset::sources_for(s, roms);
+    const std::vector<u32> crcs = src.all_crcs(&sizes);
+    const std::unordered_set<u32> have(crcs.begin(), crcs.end());
+    for (const romset::Rom &r : s.roms)
+        if (!r.optional && !have.count(r.crc) && !src.has_named(r.name, r.size)) return false;
+    return true;
+}
+
 const romset::SetDef *identify_set(const std::filesystem::path &roms, std::string_view set_name) {
     std::vector<u64> sizes;
     for (const romset::SetDef *s : kSets)
@@ -61,10 +72,21 @@ const romset::SetDef *identify_set(const std::filesystem::path &roms, std::strin
     // (`of` itself unless another has more): a dump of a clone with a file
     // bad or missing is still that clone, and its load says which file.
     const auto game = [](const romset::SetDef *s) { return std::string_view(s->parent ? s->parent : s->name); };
+    // Before that, with no set whole by CRC: a set whose files are all there
+    // by name. A mod saved as a ROM zip has other CRCs in the files it
+    // changed, and then only the names tell a clone from its parent.
     const auto nearest = [&](const romset::SetDef *of) {
+        if (files_there(*of, roms, sizes)) return of;
         size_t needed = 0;
-        const romset::SetDef *best = of;
-        size_t most = files_found(*of, roms, sizes, needed);
+        const romset::SetDef *best = nullptr;
+        size_t most = 0;
+        for (const romset::SetDef *s : kSets) {
+            if (s == of || game(s) != game(of) || !files_there(*s, roms, sizes)) continue;
+            if (const size_t found = files_found(*s, roms, sizes, needed); !best || found > most) most = found, best = s;
+        }
+        if (best) return best;
+        best = of;
+        most = files_found(*of, roms, sizes, needed);
         for (const romset::SetDef *s : kSets) {
             if (s == of || game(s) != game(of)) continue;
             if (const size_t found = files_found(*s, roms, sizes, needed); found > most) most = found, best = s;
@@ -123,7 +145,16 @@ const romset::SetDef *identify_set(const std::filesystem::path &roms, std::strin
             best = s;
         }
     }
-    return named ? nearest(named) : best;
+    if (named) return nearest(named);
+    // A zip under a name of its own: the set whose files are all there by
+    // name, of several the one with most by CRC.
+    const romset::SetDef *whole = nullptr;
+    size_t most = 0;
+    for (const romset::SetDef *s : kSets) {
+        if (!files_there(*s, roms, sizes)) continue;
+        if (const size_t found = files_found(*s, roms, sizes, needed); !whole || found > most) most = found, whole = s;
+    }
+    return whole ? whole : best;
 }
 
 std::unique_ptr<Game> create_game(romset::LoadedSet &set, std::string &error) {

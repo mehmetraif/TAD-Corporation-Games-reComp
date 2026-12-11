@@ -1153,7 +1153,10 @@ live and record them (the keyboard has players 1 and 2).
 - **Save patch** (Ctrl+S) writes `<set>.tadpatch` beside your ROMs (or in
   `--saves`), or back to the patch you opened; the set opens with it the
   next time. It asks before it writes over a patch that isn't the one
-  opened or last saved here (*Write over it*, *Save as...*, *Cancel*). A patch records each changed
+  opened or last saved here (*Write over it*, *Save as...*, *Cancel*). With
+  several `--patch` files opened, their edits are all in the game, and it
+  writes `<set>.tadpatch` with all of them: none of the files opened is
+  written over. A patch records each changed
   ROM region's size and CRC32 as dumped, and the changed bytes. It applies
   only to the same ROMs: a patch made on `toki` applies to its clones that
   share the graphics ROMs, and never to a different dump. Its format is
@@ -1167,7 +1170,8 @@ live and record them (the keyboard has players 1 and 2).
   file of the set, with the edits, into `<set>-<name>-<version>.zip`: a zip
   that plays on its own (`./bloodbro --roms bloodbro-MyMod-1.0.zip`), its
   parent's files included for a clone. The programs take it for the set it's
-  named after. It won't write over the ROMs the game was loaded from.
+  named after; under another name, for the set whose file names it holds.
+  It won't write over the ROMs the game was loaded from.
 - **Export ROM files** writes every file of the set, with the edits, into a
   folder: the same names, sizes and layout as the dumps (Exzisus' inverted
   tile ROMs are written inverted again). Their CRC32s no longer match the

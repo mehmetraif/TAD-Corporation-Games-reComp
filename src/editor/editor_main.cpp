@@ -586,6 +586,18 @@ private:
     std::optional<fs::path> pending_open_;  // a set to open, once the edits are saved or let go
     std::optional<fs::path> next_patch_;    // the patch to open it with (File > Open patch)
     bool next_alone_ = false;               // ... or with none, its own neither (File > Open without its patch)
+    // Undo and redo, with what a step took along that isn't in the ROMs.
+    void undo_step(bool redo);
+    // A step that moved the scenes: the place each had before (by its place
+    // after), and after (by its place before), for "New games begin at".
+    struct SceneMove {
+        std::vector<int> back, forth;
+    };
+    std::map<u64, SceneMove> scene_moves_;
+    // A step that moved steps of a script in the ROM (from, to): what is
+    // kept by a step's address follows them, and back with an undo.
+    std::map<u64, std::vector<std::pair<u32, u32>>> step_moves_;
+    void steps_moved(const std::vector<std::pair<u32, u32>> &moved, bool back);
     fs::path patch_known_;                  // the patch opened or last saved: Save patch writes over no other unasked
     std::optional<fs::path> overwrite_ask_; // a patch file Save patch would write over, asked first
     void overwrite_popup();
@@ -1333,7 +1345,7 @@ bool App::init(std::string &error) {
     }
 
     patch_path_ = default_patch_path();
-    if (!o_.patches.empty()) patch_known_ = o_.patches.front();
+    if (o_.patches.size() == 1) patch_known_ = o_.patches.front();
     // The first sprite bank, else the first bank.
     for (size_t i = 0; i < doc_.banks().size(); ++i)
         if (doc_.banks()[i].name.find("Sprite") != std::string::npos) bank_ = static_cast<int>(i);
@@ -1450,8 +1462,11 @@ void App::set_hidden_layers(u32 mask) {
 
 fs::path App::work_dir() const { return work_dir_of(o_); }
 
+// The one patch opened; with none, or with several (their edits are all in
+// the document, and saved over the first it would hold the others' too, and
+// the same --patch options would no longer open), the set's own.
 fs::path App::default_patch_path() const {
-    if (!o_.patches.empty()) return o_.patches.front();
+    if (o_.patches.size() == 1) return o_.patches.front();
     return work_dir() / (std::string(session_.set.def->name) + ".tadpatch");
 }
 
@@ -2316,8 +2331,8 @@ void App::shortcuts() {
             message(std::string(undo ? "Ctrl+Z" : "Ctrl+Y") + " went to the game, which has the keys: click another window, then " +
                     (undo ? "undo." : "redo."));
     } else {
-        if (undo) doc_.undo();
-        if (redo) doc_.redo();
+        if (undo) undo_step(false);
+        if (redo) undo_step(true);
     }
     if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_S)) do_path(PathAction::SavePatch, patch_path_);
     if (ImGui::IsKeyPressed(ImGuiKey_F3)) go_to(0);
@@ -2439,8 +2454,8 @@ void App::menu_bar() {
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("Edit")) {
-        if (ImGui::MenuItem("Undo", "Ctrl+Z", false, doc_.can_undo())) doc_.undo();
-        if (ImGui::MenuItem("Redo", "Ctrl+Y", false, doc_.can_redo())) doc_.redo();
+        if (ImGui::MenuItem("Undo", "Ctrl+Z", false, doc_.can_undo())) undo_step(false);
+        if (ImGui::MenuItem("Redo", "Ctrl+Y", false, doc_.can_redo())) undo_step(true);
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("Game")) {
@@ -6217,6 +6232,10 @@ void App::change_script(int scene, const ScriptEdit &edit) {
         hot_step_ = moved(hot_step_);
     }
     step_anchor_ = moved(step_anchor_);
+    if (!out.moved.empty()) {
+        steps_moved(out.moved, false);
+        step_moves_[doc_.undo_step()] = out.moved;
+    }
     flash_at_ = scroll_at_ = hot_step_;
     flash_until_ = SDL_GetTicks() + 1200;
     if (doc_.take_bytes_changed()) {
@@ -6497,6 +6516,44 @@ void App::object_left(const SceneObject &o, int scene) {
     left_tab(l, left_by(me, scene), scene);
 }
 
+void App::undo_step(bool redo) {
+    const u64 step = redo ? doc_.redo_step() : doc_.undo_step();
+    if (!(redo ? doc_.redo() : doc_.undo())) return;
+    // A scene added or moved took "New games begin at" with it: so does
+    // taking it back (the timeline runs again after this, from that scene).
+    if (const auto moved = scene_moves_.find(step); moved != scene_moves_.end()) {
+        const std::vector<int> &to = redo ? moved->second.forth : moved->second.back;
+        if (const size_t start = static_cast<size_t>(doc_.inspect().start_scene()); start < to.size())
+            doc_.inspect().set_start_scene(to[start]);
+    }
+    if (const auto moved = step_moves_.find(step); moved != step_moves_.end()) {
+        steps_moved(moved->second, !redo);
+        const auto now = [&](u32 a) {
+            for (const auto &[from, to] : moved->second)
+                if ((redo ? from : to) == a) return redo ? to : from;
+            return a;
+        };
+        for (u32 &a : step_sel_) a = now(a);
+        hot_step_ = now(hot_step_);
+        step_anchor_ = now(step_anchor_);
+    }
+}
+
+// The timeline's hidden rows and the row kept alone are known by their
+// enemies' steps: with the steps moved, the same rows stay hidden (else
+// Game would show no enemy at all, the kept row's being nobody's now).
+void App::steps_moved(const std::vector<std::pair<u32, u32>> &moved, bool back) {
+    const auto now = [&](u32 a) {
+        for (const auto &[from, to] : moved)
+            if ((back ? to : from) == a) return back ? from : to;
+        return a;
+    };
+    std::set<u32> hidden;
+    for (const u32 key : tl_hidden_) hidden.insert(now(key));
+    tl_hidden_ = std::move(hidden);
+    tl_only_ = now(tl_only_);
+}
+
 void App::add_scene(int scene, bool empty) {
     ScriptWrites out;
     std::string error;
@@ -6508,9 +6565,15 @@ void App::add_scene(int scene, bool empty) {
     for (const ScriptWrites::Write &w : out.writes) doc_.write_bytes("maincpu", w.address, w.bytes);
     doc_.end_edit();
     if (doc_.sync() && paused_) timeline_.picture_changed();  // the scenes as they are now
-    // New games begin at the scene they did.
+    // New games begin at the scene they did (and again after an undo).
     Inspect &in = doc_.inspect();
     if (in.start_scene() > scene) in.set_start_scene(in.start_scene() + 1);
+    {
+        SceneMove &move = scene_moves_[doc_.undo_step()];
+        const int count = static_cast<int>(in.scenes().size());
+        for (int i = 0; i < count; ++i) move.back.push_back(i > scene ? i - 1 : i);
+        for (int i = 0; i + 1 < count; ++i) move.forth.push_back(i > scene ? i + 1 : i);
+    }
     if (scene_goal_ > scene) ++scene_goal_;
     if (scene_ask_ > scene) ++scene_ask_;
     scene_pick_ = scroll_to_scene_ = scene + 1;
@@ -6557,7 +6620,14 @@ void App::arrange_scenes(const std::vector<int> &order, int pick) {
     const int start = std::max(place(in.start_scene()), 0);
     if (scene_goal_ >= 0) scene_goal_ = place(scene_goal_);
     if (scene_ask_ >= 0) scene_ask_ = place(scene_ask_);
+    const int count = static_cast<int>(in.scenes().size());
+    const u64 before = doc_.undo_step();
     scene_writes(out, 0, [&] { in.set_start_scene(start); });
+    if (doc_.undo_step() != before) {
+        SceneMove &move = scene_moves_[doc_.undo_step()];
+        move.back = order;
+        for (int i = 0; i < count; ++i) move.forth.push_back(std::max(place(i), 0));
+    }
     scene_pick_ = scroll_to_scene_ = pick;
     step_sel_.clear();
     hot_step_ = 0;
@@ -11333,8 +11403,9 @@ void App::do_path(PathAction action, const fs::path &path) {
             size_t bytes = 0;
             for (const auto &r : p.regions)
                 for (const auto &run : r.runs) bytes += run.bytes.size();
-            message("saved " + path.string() + " (" + std::to_string(bytes) + " bytes changed); play it with --patch " +
-                    path.string());
+            message("saved " + path.string() + " (" + std::to_string(bytes) + " bytes changed" +
+                    (o_.patches.size() > 1 ? ", the edits of the " + std::to_string(o_.patches.size()) + " patches opened with them" : "") +
+                    "); play it with --patch " + path.string());
         } else {
             message("not saved: " + error);
         }

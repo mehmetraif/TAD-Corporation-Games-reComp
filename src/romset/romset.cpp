@@ -115,6 +115,24 @@ std::optional<std::vector<u8>> FileSource::find_named(std::string_view name, std
     return std::nullopt;
 }
 
+bool FileSource::has_named(std::string_view name, u64 size) const {
+    std::string error;
+    for (const auto &path : paths_) {
+        if (is_zip(path)) {
+            ZipArchive zip;
+            if (!zip.open(path, error)) continue;
+            for (const auto &e : zip.entries())
+                if (e.size == size && iequals(base_name(e.name), name)) return true;
+        } else {
+            std::error_code ec;
+            for (const auto &entry : fs::directory_iterator(path, ec))
+                if (entry.is_regular_file(ec) && entry.file_size(ec) == size && iequals(entry.path().filename().string(), name))
+                    return true;
+        }
+    }
+    return false;
+}
+
 std::string native_file(std::string_view region) { return std::string(region) + ".native"; }
 
 std::vector<u32> FileSource::all_crcs(const std::vector<u64> *sizes) const {

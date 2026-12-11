@@ -978,6 +978,14 @@ int main() {
         constexpr u32 kFree = 0x4000;
         std::vector<u8> rom = program().bytes;
         rom.resize(0x6000, 0xff);
+        // The debug tools' block (its magic, no patches, its length), with a
+        // stub's read of the scene's place in it: move.b $85c28, d0; subq.b
+        // #1, d0; move.b d0, $85c24. A tool loads a scene by its place, not
+        // by its look, so the scene tables leave the read as it is.
+        constexpr u32 kDebug = 0x5f00;
+        constexpr u8 kDebugBlock[] = {'T',  'A',  'D',  'D',  'B',  'G',  0,    0,    0,    0,    0,    0x20, 0x10, 0x39, 0x00, 0x08,
+                                      0x5c, 0x28, 0x53, 0x00, 0x13, 0xc0, 0x00, 0x08, 0x5c, 0x24, 0x4e, 0x75, 0x4e, 0x71, 0x4e, 0x71};
+        std::copy(std::begin(kDebugBlock), std::end(kDebugBlock), rom.begin() + kDebug);
         const auto apply = [&](const ScriptWrites &out) {
             for (const ScriptWrites::Write &w : out.writes) std::copy(w.bytes.begin(), w.bytes.end(), rom.begin() + w.address);
             return bloodbro::find_scenes(rom);
@@ -1005,6 +1013,8 @@ int main() {
         check(s.size() == 4 && s[1].added && s[1].name == "1-1b" && s[1].id == 0x11 && s[1].look == 0 && !s[0].added &&
                   s[2].name == "1-2" && s[2].look == 1 && s[3].name == "2-1",
               "1-1's copy right after it, the others on after it");
+        check(std::equal(std::begin(kDebugBlock), std::end(kDebugBlock), rom.begin() + kDebug),
+              "the debug tools' read of the scene's place as it was");
         if (s.size() == 4) {
             check(s[1].setup >= kFree && s[1].script >= kFree && s[1].script != s[0].script && s[0].script == kScript,
                   "the copy's setup and script in the free space; 1-1's as they were");
