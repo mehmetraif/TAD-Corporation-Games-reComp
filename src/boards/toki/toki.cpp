@@ -374,6 +374,14 @@ void Board::state(State &s) {
     s(main_base_);
     s(lines_);
     in_.state(s);
+    // The clocks in step, within two frames: else a frame would run for as
+    // long as they are apart.
+    if (s.loading() && s.ok()) {
+        const s64 frame = static_cast<s64>(kCyclesPerLine) * kLinesPerFrame;
+        const bool lines = lines_ >= 0 && lines_ < kMostLines;
+        const s64 ahead = lines ? clock_past(main_cycles(), lines_ * static_cast<s64>(kCyclesPerLine)) : 0;
+        if (!lines || ahead < -2 * frame || ahead > 2 * frame || !sound_.in_step(main_cycles(), kMainClock)) s.fail();
+    }
 }
 
 }  // namespace tad::toki

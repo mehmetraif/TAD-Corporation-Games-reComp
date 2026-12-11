@@ -17,6 +17,7 @@ public:
         main_mode_ = sub_mode_ = 0;
         status_ = 0;
         nmi_enabled_ = false;
+        slave_reset_ = false;
         for (int i = 0; i < 4; ++i) to_slave_[i] = to_master_[i] = 0;
     }
 

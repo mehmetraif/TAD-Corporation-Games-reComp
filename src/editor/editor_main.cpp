@@ -41,6 +41,7 @@
 #include "editor/sounds.h"
 #include "editor/texts.h"
 #include "editor/timeline.h"
+#include "frontend/console.h"
 #include "frontend/controls.h"
 #include "frontend/options.h"
 #include "frontend/pads.h"
@@ -11490,6 +11491,7 @@ void App::do_path(PathAction action, const fs::path &path) {
 }  // namespace
 
 int main(int argc, char **argv) {
+    frontend::use_parent_console();
     // The editor's own options; the rest are the programs' (--roms, --game,
     // --patch, --saves...).
     int frames = 0;

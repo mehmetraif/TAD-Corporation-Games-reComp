@@ -17,6 +17,16 @@ using s64 = std::int64_t;
 
 constexpr bool bit(unsigned value, unsigned n) { return (value >> n) & 1u; }
 
+// a * num / den for a clock counted in one unit as another (a >= 0, den > 0),
+// without the product: that would pass 64 bits after days of frames.
+constexpr s64 mul_div(s64 a, s64 num, s64 den) { return a / den * num + a % den * num / den; }
+// The most a clock that counts lines may hold in a saved state: years of
+// play, and far from where mul_div would pass 64 bits with a board's clock.
+constexpr s64 kMostLines = s64{1} << 40;
+// How far clock `a` is past clock `b`, for the check of a restored state:
+// wraps where damage put them 64 bits apart.
+constexpr s64 clock_past(s64 a, s64 b) { return static_cast<s64>(static_cast<u64>(a) - static_cast<u64>(b)); }
+
 // bitswap8(v, b7..b0): output bit i takes input bit named at position (7 - i)
 // in the argument list, matching the convention used in hardware notes.
 constexpr u8 bitswap8(u8 v, int b7, int b6, int b5, int b4, int b3, int b2, int b1, int b0) {

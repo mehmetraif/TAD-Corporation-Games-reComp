@@ -413,6 +413,10 @@ void fm_operator<RegisterType>::save_restore(ymfm_saved_state &state)
 	state.save_restore(m_phase);
 	state.save_restore(m_env_attenuation);
 	state.save_restore(m_env_state);
+	// TAD reComp: the state indexes the rate cache; one out of range (a
+	// damaged file) must not read past it
+	if (!state.saving() && uint32_t(m_env_state) >= EG_STATES)
+		m_env_state = EG_RELEASE;
 	state.save_restore(m_ssg_inverted);
 	state.save_restore(m_key_state);
 	state.save_restore(m_keyon_live);

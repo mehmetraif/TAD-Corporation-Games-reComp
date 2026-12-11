@@ -9,8 +9,8 @@
 
 namespace tad::romset {
 
-// Decodes a raw deflate stream. `expected_size` is a capacity hint.
-// Returns false on malformed data.
-bool inflate(std::span<const u8> in, std::vector<u8> &out, size_t expected_size = 0);
+// Decodes a raw deflate stream of `size` bytes decoded (what the zip says).
+// Returns false on malformed data, and as soon as it decodes to more.
+bool inflate(std::span<const u8> in, std::vector<u8> &out, size_t size);
 
 }  // namespace tad::romset

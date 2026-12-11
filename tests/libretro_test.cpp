@@ -123,6 +123,7 @@ void board(const char *name, const fs::path &roms) {
     std::string error;
     if (!frontend::open_session(o, s, error)) return check(false, "the set opens");
     Game &game = *s.game;
+    const std::string game_name = s.set.def->parent ? s.set.def->parent : s.set.def->name;
 
     if (!load(roms)) return check(false, "the core loads the set");
     check(pixel_format_set, "XRGB8888");
@@ -135,10 +136,19 @@ void board(const char *name, const fs::path &roms) {
 
     // The DIP switches as options, the default first.
     check(option_values.size() == game.dip_settings().size() && !option_values.empty(), "a core option per DIP switch");
-    bool defaults_first = true;
-    size_t i = 0;
+    // An option's key, by its switch's name. A frontend keeps one value for
+    // each key of the core, so the key names the game too: no two games'
+    // switches share one.
+    const auto key_of = [&](const DipSetting &d) {
+        for (const auto &[key, value] : option_values)
+            if (value.starts_with(d.name + "; ")) return key;
+        return std::string();
+    };
+    bool defaults_first = true, keys_named = true;
     for (const DipSetting &d : game.dip_settings()) {
-        const std::string &v = option_values["tadrecomp_dip_" + std::to_string(i++)];
+        const std::string key = key_of(d);
+        keys_named &= key.starts_with("tadrecomp_" + game_name + "_");
+        const std::string &v = option_values[key];
         std::string label;
         for (const DipChoice &c : d.choices)
             if ((c.value & d.mask) == (d.default_value & d.mask)) label = c.label;
@@ -146,6 +156,7 @@ void board(const char *name, const fs::path &roms) {
         defaults_first &= at != std::string::npos && v.compare(at + 2, label.size(), label) == 0;
     }
     check(defaults_first, "each with its default choice first");
+    check(keys_named, "each key with the game's name in it");
 
     // Frame by frame the board's own, from the ports' inputs.
     bool same = true;
@@ -192,7 +203,7 @@ void board(const char *name, const fs::path &roms) {
         for (const DipChoice &c : d.choices)
             if ((c.value & d.mask) != (d.default_value & d.mask) && !other) other = &c;
         if (other) {
-            option_choice["tadrecomp_dip_0"] = other->label;
+            option_choice[key_of(d)] = other->label;
             options_changed = true;
             retro_reset();
             game.reset();

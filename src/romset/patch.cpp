@@ -167,7 +167,9 @@ bool load_patch(const std::filesystem::path &path, Patch &patch, std::string &er
         rp.size = r.u32le();
         rp.crc = r.u32le();
         if (version >= 3) rp.grown = r.u32le();
-        if (rp.grown && rp.grown <= rp.size) r.ok = false;
+        // Grown: past the region as dumped, by 16 MB at most (as a .native
+        // file's most, romset.h's kMostNative).
+        if (rp.grown && (rp.grown <= rp.size || rp.grown - rp.size > kMostNative)) r.ok = false;
         const u32 size = std::max(rp.size, rp.grown);
         const u32 runs = r.u32le();
         for (u32 j = 0; r.ok && j < runs; ++j) {

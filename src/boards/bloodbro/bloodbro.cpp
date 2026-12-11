@@ -257,6 +257,10 @@ u16 Board::input_word(u32 a) const {
 // when the level 4 interrupt is raised.
 // ---------------------------------------------------------------------------
 
+// 59.39 Hz x 256 lines: 10 MHz / 15203.8 Hz = 657.7 cycles a line.
+constexpr s64 kLineNum = static_cast<s64>(Board::kMainClock) * 100;
+constexpr s64 kLineDen = 5939 * Board::kLinesPerFrame;
+
 void Board::run_frame(const Inputs &in) {
     in_ = in;
     // The editor's start scene: the attract mode sets where a new game
@@ -272,12 +276,9 @@ void Board::run_frame(const Inputs &in) {
         if (in.player[p] & kCoin) coins |= 1u << (p & 1);
     sound_.set_coins(coins);
 
-    // 59.39 Hz x 256 lines: 10 MHz / 15203.8 Hz = 657.7 cycles a line.
-    constexpr s64 kLineNum = static_cast<s64>(kMainClock) * 100;
-    constexpr s64 kLineDen = 5939 * kLinesPerFrame;
     // What takes no time (free_) runs within the line it begins in, so the
     // lines and pair 0's time keep in step; a frame's cycles of it at most
-    // (more: on into the lines after).
+    // (more: on into the lines after, where it takes time like the rest).
     s64 spare = kLineNum * kLinesPerFrame / kLineDen;
     for (int line = 0; line < kLinesPerFrame; ++line) {
         if (line == kVblankLine) {
@@ -297,13 +298,20 @@ void Board::run_frame(const Inputs &in) {
             main_.set_irq_level(4);
         }
         ++lines_;
-        const s64 line_end = lines_ * kLineNum / kLineDen;
+        const s64 line_end = mul_div(lines_, kLineNum, kLineDen);
         for (;;) {
             if (const s64 ran = main_cycles(); ran < line_end) skip_wait(line_end - ran);
             const s64 ran = main_cycles();
             if (ran >= line_end) break;
             const s64 did = main_.run(line_end - ran);
-            if (did <= 0 || (main_cycles() == ran && (spare -= did) <= 0)) break;
+            if (did <= 0) break;
+            // All of it free: of the frame's spare, or past that, time the
+            // line has like any other (else each line after would run all
+            // the lines it is behind by again).
+            if (main_cycles() == ran && (spare -= did) <= 0) {
+                main_base_ -= static_cast<u64>(did);
+                break;
+            }
         }
         sync_sound();
     }
@@ -916,10 +924,19 @@ void Board::state(State &s) {
     in_.state(s);
     if (native()) {
         s(pair_);
+        s.range(pair_, 0, kPairs - 1);  // an index into pair_ram_ and the inputs
         s(pair_ram_);
         s(free_);
         s(free_since_);
         s(in_added_);
+    }
+    // The clocks in step, within two frames: else a frame would run for as
+    // long as they are apart.
+    if (s.loading() && s.ok()) {
+        const s64 frame = kLineNum * kLinesPerFrame / kLineDen;
+        const bool lines = lines_ >= 0 && lines_ < kMostLines;
+        const s64 ahead = lines ? clock_past(main_cycles(), mul_div(lines_, kLineNum, kLineDen)) : 0;
+        if (!lines || ahead < -2 * frame || ahead > 2 * frame || !sound_.in_step(main_cycles(), kMainClock)) s.fail();
     }
 }
 

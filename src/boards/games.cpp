@@ -57,17 +57,32 @@ const romset::SetDef *identify_set(const std::filesystem::path &roms, std::strin
         for (const romset::Rom &r : s->roms)
             if (std::find(sizes.begin(), sizes.end(), r.size) == sizes.end()) sizes.push_back(r.size);
 
+    // Of the sets of `of`'s game, the one with most of its files there
+    // (`of` itself unless another has more): a dump of a clone with a file
+    // bad or missing is still that clone, and its load says which file.
+    const auto game = [](const romset::SetDef *s) { return std::string_view(s->parent ? s->parent : s->name); };
+    const auto nearest = [&](const romset::SetDef *of) {
+        size_t needed = 0;
+        const romset::SetDef *best = of;
+        size_t most = files_found(*of, roms, sizes, needed);
+        for (const romset::SetDef *s : kSets) {
+            if (s == of || game(s) != game(of)) continue;
+            if (const size_t found = files_found(*s, roms, sizes, needed); found > most) most = found, best = s;
+        }
+        return best;
+    };
+
     // A set by name (--game, or a per-game program's name: bloodbro.exe):
     // when its files aren't all there but another set of the same game's
-    // are (bloodbro.exe with the Japanese ROMs), that one.
+    // are (bloodbro.exe with the Japanese ROMs), that one; with none whole,
+    // the nearest of them.
     if (!set_name.empty()) {
         const romset::SetDef *want = find_set(set_name);
         size_t needed = 0;
         if (!want || files_found(*want, roms, sizes, needed) == needed) return want;
-        const auto game = [](const romset::SetDef *s) { return std::string_view(s->parent ? s->parent : s->name); };
         for (const romset::SetDef *s : kSets)
             if (s != want && game(s) == game(want) && files_found(*s, roms, sizes, needed) == needed) return s;
-        return want;
+        return nearest(want);
     }
 
     // cabalus.zip or a folder named cabalus/, or a folder holding <set>.zip
@@ -95,8 +110,8 @@ const romset::SetDef *identify_set(const std::filesystem::path &roms, std::strin
     if (named && files_found(*named, roms, sizes, needed) == needed) return named;
 
     // Otherwise the first set whose files are all there, by CRC; failing
-    // that, the named one or the one with most of them (its load then
-    // reports what is missing).
+    // that, the named one's game's nearest, or the one with most of them
+    // (its load then reports what is missing).
     const romset::SetDef *best = nullptr;
     double best_score = 0;
     for (const romset::SetDef *s : kSets) {
@@ -108,7 +123,7 @@ const romset::SetDef *identify_set(const std::filesystem::path &roms, std::strin
             best = s;
         }
     }
-    return named ? named : best;
+    return named ? nearest(named) : best;
 }
 
 std::unique_ptr<Game> create_game(romset::LoadedSet &set, std::string &error) {

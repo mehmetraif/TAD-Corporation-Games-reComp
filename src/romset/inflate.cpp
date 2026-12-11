@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "romset/inflate.h"
 
+#include <algorithm>
 #include <array>
 
 namespace tad::romset {
@@ -13,6 +14,7 @@ struct BitReader {
     u32 bitbuf = 0;
     int bitcount = 0;
     bool overrun = false;
+    size_t most = 0;  // the bytes the output may hold
 
     u32 bits(int n) {
         while (bitcount < n) {
@@ -82,6 +84,7 @@ bool codes(BitReader &br, std::vector<u8> &out, const Huffman &lit, const Huffma
         int sym = lit.decode(br);
         if (sym < 0 || br.overrun) return false;
         if (sym < 256) {
+            if (out.size() >= br.most) return false;
             out.push_back(static_cast<u8>(sym));
         } else if (sym == 256) {
             return true;
@@ -92,7 +95,7 @@ bool codes(BitReader &br, std::vector<u8> &out, const Huffman &lit, const Huffma
             const int dsym = dist.decode(br);
             if (dsym < 0 || dsym >= 30) return false;
             const size_t d = kDistBase[dsym] + br.bits(kDistExtra[dsym]);
-            if (d > out.size()) return false;
+            if (d > out.size() || len > br.most - out.size()) return false;
             const size_t start = out.size() - d;
             for (size_t i = 0; i < len; ++i) out.push_back(out[start + i]);
         }
@@ -155,10 +158,13 @@ bool dynamic_block(BitReader &br, std::vector<u8> &out) {
 
 }  // namespace
 
-bool inflate(std::span<const u8> in, std::vector<u8> &out, size_t expected_size) {
+bool inflate(std::span<const u8> in, std::vector<u8> &out, size_t size) {
     out.clear();
-    out.reserve(expected_size);
+    // Deflate packs 1032 to 1 at best: a size past that is no size to make
+    // room for (the stream ends first, and the caller sees it's short).
+    out.reserve(std::min(size, in.size() * 1032 + 1032));
     BitReader br{in};
+    br.most = size;
     bool last = false;
     while (!last) {
         last = br.bits(1);
@@ -169,7 +175,7 @@ bool inflate(std::span<const u8> in, std::vector<u8> &out, size_t expected_size)
             const u32 len = in[br.pos] | (in[br.pos + 1] << 8);
             const u32 nlen = in[br.pos + 2] | (in[br.pos + 3] << 8);
             br.pos += 4;
-            if ((len ^ 0xffff) != nlen || br.pos + len > in.size()) return false;
+            if ((len ^ 0xffff) != nlen || br.pos + len > in.size() || len > br.most - out.size()) return false;
             out.insert(out.end(), in.begin() + static_cast<std::ptrdiff_t>(br.pos),
                        in.begin() + static_cast<std::ptrdiff_t>(br.pos + len));
             br.pos += len;

@@ -33,10 +33,14 @@ void chunk(std::vector<u8> &out, const char *type, const std::vector<u8> &data) 
 bool write_file(const std::filesystem::path &path, const std::vector<u8> &data) {
     std::error_code ec;
     if (path.has_parent_path()) std::filesystem::create_directories(path.parent_path(), ec);
-    std::FILE *f = std::fopen(path.string().c_str(), "wb");
+    // By the path itself, not its narrow string: on Windows that is in the
+    // ANSI code page, and a folder with other letters in its name (ı, ş)
+    // would not open.
+    std::ofstream f(path, std::ios::binary);
     if (!f) return false;
-    const bool ok = std::fwrite(data.data(), 1, data.size(), f) == data.size();
-    return std::fclose(f) == 0 && ok;
+    f.write(reinterpret_cast<const char *>(data.data()), static_cast<std::streamsize>(data.size()));
+    f.close();
+    return !f.fail();
 }
 
 }  // namespace

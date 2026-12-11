@@ -64,7 +64,7 @@ There is a program per game, named after its ROM set (`cabal`, `cabalus`, `toki`
 ./tadrecomp --list                 # the sets it knows
 ```
 
-`--roms` takes a zip, a folder of the set's files, or a folder holding `<set>.zip` or `<set>/`. A clone also looks for its parent's zip beside it. If the set's files aren't all there but another version of the same game's are (`bloodbro` with the Japanese ROMs), that version plays. Files are matched by CRC32 first and then by name. A file found by name with another CRC still loads, with a warning.
+`--roms` takes a zip, a folder of the set's files, or a folder holding `<set>.zip` or `<set>/`. A clone also looks for its parent's zip beside it. If the set's files aren't all there but another version of the same game's are (`bloodbro` with the Japanese ROMs), that version plays; with no version whole, the one most of whose files are there is the one reported. Files are matched by CRC32 first and then by name. A file found by name with another CRC still loads, with a warning.
 
 | Option | |
 |--------|--|
@@ -108,7 +108,9 @@ Every binding can be changed in `settings.ini`:
   pads 3 to 6 play where a mod gives the game more players (Blood Bros.'
   four or six: a pad plugged in takes the first free player).
 
-These are the sections OSD/OS writes.
+These are the sections OSD/OS writes. The file also has:
+- `[dips.<game>]` (`[dips.bloodbro]`): the game's DIP switches by name, each with the label of its choice (`Lives = 5`). Every game has a section of its own, the same for all its versions.
+- `[display]`: `shape` (0, 1 or 2), `smooth` and `vsync` (0 or 1); `[game]`: `speed`. They are `--features`' `display_shape`, `smooth`, `vsync` and `speed`; an option given there comes first.
 
 ### Headless runner
 
@@ -198,8 +200,8 @@ A release is made on GitHub by `.github/workflows/release.yml`: push a tag `v<ma
 
 - Content: a set's zip, as `--roms` takes it (a clone's parent zip beside it), or a mod's `.tadpatch`, played on its set's ROMs beside it, else in the frontend's system folder.
 - Ports 1-6 are players 1-6 (the games read 1 and 2): the d-pad or left stick, B fire (button 1), A button 2, Y button 3, Select coin, Start start, L3 service. On Cabal's trackball sets the right stick, and port 1's mouse, roll the trackball.
-- The DIP switches are core options (each with its default first).
-- Save states are the boards' own: the same size every frame, and a state loaded plays the same frames again, so netplay can roll back.
+- The DIP switches are core options (each with its default first), under keys with the game's name: `tadrecomp_cabal_lives`.
+- Save states are the boards' own: the same size every frame, and a state loaded plays the same frames again, so netplay can roll back. A state with a value the board can't hold (a damaged file) is refused, and the game goes on as it was.
 
 ## Layout
 

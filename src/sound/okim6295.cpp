@@ -17,7 +17,7 @@ constexpr int kVolume[16] = {0x20, 0x16, 0x10, 0x0b, 0x08, 0x06, 0x04, 0x03, 0x0
 
 void OkiM6295::reset() {
     command_ = -1;
-    for (Voice &v : voices_) v.playing = false;
+    for (Voice &v : voices_) v = {};
 }
 
 u8 OkiM6295::read() const {

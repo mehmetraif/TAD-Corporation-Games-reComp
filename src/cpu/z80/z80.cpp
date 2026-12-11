@@ -1020,6 +1020,11 @@ int Exec::step() {
     return t;
 }
 
+void Cpu::power_on() {
+    r_ = Registers{};
+    reset();
+}
+
 void Cpu::reset() {
     r_.pc = 0;
     r_.i = 0;

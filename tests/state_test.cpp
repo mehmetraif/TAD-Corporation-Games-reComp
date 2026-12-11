@@ -3,7 +3,8 @@
 // holding cabal/, toki/, bloodbro/, exzisus/), or on any set given with
 // --roms. A state saved after some frames, loaded into the same game and
 // into a new one, must give the same frames, sound and state as the run it
-// was saved from; a state from another board, or cut short, must not load.
+// was saved from; a state from another board, or cut short, must not load,
+// and one with damaged values must not take the game with it.
 // The editor's hidden layers change the pictures, never the game.
 #include <cstdio>
 #include <cstring>
@@ -137,7 +138,35 @@ bool check(const std::filesystem::path &roms, int before, int after) {
         std::printf("  a state that didn't load changed the game\n");
         ok = false;
     }
-    std::printf("%s: %s (%zu bytes of state)\n", roms.string().c_str(), ok ? "ok" : "FAILED", saved.size());
+    // A damaged state: each byte of the first 64 after a part's tag, and of
+    // the state's last 64, set to ff in turn. Such a state loads or doesn't,
+    // and the game runs on either way (no value in it is taken as an index
+    // or a clock unchecked); the good state then plays as it did.
+    std::vector<size_t> spots;
+    for (size_t i = 0; i + 4 <= saved.size(); ++i) {
+        bool tag = saved[i] != ' ';
+        for (size_t k = 0; k < 4; ++k) {
+            const u8 c = saved[i + k];
+            tag &= (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == ' ';
+        }
+        for (size_t k = 4; tag && k < 68 && i + k < saved.size(); ++k) spots.push_back(i + k);
+    }
+    for (size_t i = saved.size() > 64 ? saved.size() - 64 : 0; i < saved.size(); ++i) spots.push_back(i);
+    int loaded = 0;
+    for (const size_t at : spots) {
+        if (saved[at] == 0xff) continue;
+        std::vector<u8> damaged = saved;
+        damaged[at] = 0xff;
+        if (!other.load_state(damaged)) continue;
+        ++loaded;
+        other.run_frame(inputs_at(before));
+    }
+    if (!other.load_state(saved) || !same("after the damaged states", first, play(other, before, after))) {
+        std::printf("  the game wasn't the same after %d damaged states had loaded\n", loaded);
+        ok = false;
+    }
+    std::printf("%s: %s (%zu bytes of state; %d of %zu damaged states loaded)\n", roms.string().c_str(),
+                ok ? "ok" : "FAILED", saved.size(), loaded, spots.size());
     return ok;
 }
 

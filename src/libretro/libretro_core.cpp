@@ -12,6 +12,7 @@
 #include <libretro.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
@@ -68,7 +69,21 @@ std::string option_text(std::string s) {
     return s;
 }
 
-void set_dip_options(Game &game) {
+// A core option's key for a switch: the game's name and the switch's in
+// small letters, digits and "_". A frontend keeps one value for each key
+// of the core, so a key can't be the same for two games' switches.
+std::string option_key(const romset::SetDef &set, const std::string &name) {
+    std::string key = std::string("tadrecomp_") + (set.parent ? set.parent : set.name) + "_";
+    for (const char ch : name) {
+        const unsigned char c = static_cast<unsigned char>(ch);
+        if (std::isalnum(c)) key += static_cast<char>(std::tolower(c));
+        else if (key.back() != '_') key += '_';
+    }
+    while (key.back() == '_') key.pop_back();
+    return key;
+}
+
+void set_dip_options(Game &game, const romset::SetDef &set) {
     dip_options.clear();
     for (const DipSetting &d : game.dip_settings()) {
         if (d.choices.empty()) continue;
@@ -80,7 +95,7 @@ void set_dip_options(Game &game) {
         for (const DipChoice &c : d.choices)
             if ((c.value & d.mask) != (d.default_value & d.mask)) order.push_back(&c);
         for (size_t i = 0; i < order.size(); ++i) value += (i ? "|" : "") + option_text(order[i]->label);
-        dip_options.push_back({"tadrecomp_dip_" + std::to_string(dip_options.size()), value, &d});
+        dip_options.push_back({option_key(set, d.name), value, &d});
     }
     std::vector<retro_variable> vars;
     for (const DipOption &o : dip_options) vars.push_back({o.key.c_str(), o.value.c_str()});
@@ -240,7 +255,7 @@ RETRO_API bool retro_load_game(const retro_game_info *game) {
     }
     say(RETRO_LOG_INFO, "%s (%s)", session->set.def->title, session->set.def->name);
     describe_inputs();
-    set_dip_options(*session->game);
+    set_dip_options(*session->game, *session->set.def);
     read_dip_options(*session->game);
     std::vector<u8> state;
     state_size = session->game->save_state(state) ? state.size() : 0;

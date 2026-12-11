@@ -48,6 +48,8 @@ private:
         SDL_Gamepad *pad = nullptr;
         SDL_JoystickID id = 0;
         int player = 0;
+        std::string guid;
+        int nth = 1;  // among the open pads of its kind: 1, 2... ([controllers]'s "<guid>-2")
     };
     Ini ini_;  // its [controllers]
     std::vector<Binding> bindings_[kPlayers];

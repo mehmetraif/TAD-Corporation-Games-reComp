@@ -17,6 +17,22 @@ match it.
   - The lists of Flow, Objects, Sounds and Texts fill their windows. Tooltips wrap. The first window fits a small screen.
   - Players: the pictures keep their colours while the game's palette fades.
   - Fixed: a HUD or text box dragged on Game moved the object under it too. A text typed with *Find* on wasn't written. Flow's scene rows didn't take Game to scenes the timeline hadn't reached. *Browse...* did nothing, silently, where the system has no file chooser. `--ui-script` without a set waited for good.
+- `settings.ini`:
+  - Each game's DIP switches are in a section of its own (`[dips.bloodbro]`). Games share names such as *Lives* and *Bonus Life* with other choices, and with one `[dips]` a game took and overwrote another's. An old `[dips]` is moved over switch by switch, as each game starts.
+  - The first run also writes `[display]` (`shape`, `smooth`, `vsync`) and `[game] speed`, so they are there to edit.
+  - A file saved as UTF-8 with a byte order mark keeps its first section.
+- libretro: a DIP switch's core option key has the game's name in it (`tadrecomp_cabal_lives`, before `tadrecomp_dip_5`), so a choice made for one game no longer sets another game's switch at the same place. Choices made under the old keys have to be made again.
+- Save states: a state with a value the board can't hold is refused, and the game goes on as it was. Before, a damaged file could write outside the board's memory (Blood Bros.'s player pair, an ADPCM step) or make one frame run for minutes (a clock far from the others).
+- Reset gives the machine as it is switched on: the sound Z80's registers, the FM chips and the ADPCM voices no longer carry over from the game before, so two runs from a reset play the same sound from the first frame.
+- A game left running no longer stops after days: the clocks' sums passed 64 bits after about 4.5 days on Exzisus (the sound stopped) and 7 days on Cabal and Blood Bros. (the game stopped).
+- Blood Bros. with four or six players: code a mod adds that waits for more than a frame costs the time of the wait, not hundreds of millions of 68000 cycles a frame.
+- A `.tadpatch` or a zip that declares a size far beyond a ROM's is refused before memory is taken for it, and unpacking stops at the size declared.
+- Fixed in the game programs:
+  - Cabal's trackball sets: a third or fourth pad's right stick moved player 1's aim and wrote outside the inputs.
+  - With `[controllers]`, the first of two pads alike came back as player 2 after it was unplugged or went to sleep.
+  - A clone's dump with one bad or missing file was reported as the parent set with the parent's files missing, and didn't start under `--game` or a set's own program where a wrong CRC alone only warns.
+  - Windows: a screenshot (F12, `--screenshot`, `--wav`) wasn't written into a folder whose name has a letter outside the system's code page (ı, ş, ğ). F12 now says when a screenshot can't be written.
+  - Windows: the programs with a window print to the console they are started from (`--list`, `--help`, the set's name and warnings). Checked under Wine, not on Windows itself.
 - A release takes its version from its tag alone, as OSD/OS's does: nothing in the source has to be changed to match it. Its notes are its part of this file, or the Unreleased part, or else the commits since the previous tag. The builds drop the runner's Microsoft apt repositories first, as OSD/OS's do (they stopped v0.0.3's Windows build).
 
 ## 0.0.3 (2026-12-11)

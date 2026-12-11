@@ -151,9 +151,7 @@ void Board::SoundBus::write(u16 a, u8 v) {
 // sound CPU follows CPU B and catches up when B touches the CIU.
 // ---------------------------------------------------------------------------
 
-void Board::sync_sound() {
-    run_sound_until(cycles_[kB] * kSoundClock / kCpuClock);
-}
+void Board::sync_sound() { run_sound_until(mul_div(cycles_[kB], kSoundClock, kCpuClock)); }
 
 void Board::run_sound_until(s64 cycle) {
     while (sound_cycles_ < cycle) {
@@ -197,7 +195,7 @@ void Board::run_frame(const Inputs &in) {
         }
         ++lines_;
         // 6 MHz / (60 Hz x 256 lines) = 390.6 cycles a line.
-        const s64 line_end = lines_ * kCpuClock / (60 * kLinesPerFrame);
+        const s64 line_end = mul_div(lines_, kCpuClock, 60 * kLinesPerFrame);
         for (int i = 0; i < 3; ++i)
             while (cycles_[i] < line_end) cycles_[i] += cpus[i]->step();
         sync_sound();
@@ -242,7 +240,7 @@ void Board::reset() {
     ciu_.reset();
     ym_.reset();
     for (z80::Cpu *c : {&cpu_a_, &cpu_b_, &cpu_c_, &sound_}) {
-        c->reset();
+        c->power_on();
         c->set_irq_line(false);
     }
     cycles_[0] = cycles_[1] = cycles_[2] = 0;
@@ -405,6 +403,19 @@ void Board::state(State &s) {
     s(nmi_line_);
     s(sound_held_);
     in_.state(s);
+    // The clocks in step, within two frames: else a frame would run for as
+    // long as they are apart.
+    if (s.loading() && s.ok()) {
+        const s64 frame = kCpuClock / 60;
+        bool in_step = lines_ >= 0 && lines_ < kMostLines && ym_phase_ < 64;
+        const s64 line_end = in_step ? mul_div(lines_, kCpuClock, 60 * kLinesPerFrame) : 0;
+        for (const s64 c : cycles_) in_step = in_step && c >= line_end - 2 * frame && c <= line_end + 2 * frame;
+        if (in_step) {
+            const s64 sound = clock_past(sound_cycles_, mul_div(cycles_[kB], kSoundClock, kCpuClock));
+            in_step = sound >= -2 * frame && sound <= 2 * frame;
+        }
+        if (!in_step) s.fail();
+    }
 }
 
 }  // namespace tad::exzisus

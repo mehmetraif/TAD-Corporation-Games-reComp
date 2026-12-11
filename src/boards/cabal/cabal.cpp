@@ -263,15 +263,22 @@ u8 Board::coin_port() const {
 // catches up whenever the 68000 touches the sound link, and at each line's end.
 // ---------------------------------------------------------------------------
 
-void Board::sync_sound() {
-    const double ratio = static_cast<double>(kSoundClock) / kMainClock;
-    run_sound_until(static_cast<s64>(static_cast<double>(main_cycles()) * ratio));
+// MSM5205 VCK: 12 MHz / 32 / 48 = 7812.5 Hz, counted in halves.
+constexpr u64 kMsmStep = 15625;                         // 2 * 7812.5
+constexpr u64 kMsmPeriod = 2ull * Board::kSoundClock;   // per Z80 clock
+// 59.60 Hz x 256 lines: 10 MHz / 15257.6 Hz = 655.41 cycles a line.
+constexpr s64 kLineNum = static_cast<s64>(Board::kMainClock) * 100;  // per kLineDen lines
+constexpr s64 kLineDen = 5960 * Board::kLinesPerFrame;
+
+// The sound Z80's clock at the 68000's.
+static s64 sound_cycle_at(s64 main_cycles) {
+    const double ratio = static_cast<double>(Board::kSoundClock) / Board::kMainClock;
+    return static_cast<s64>(static_cast<double>(main_cycles) * ratio);
 }
 
+void Board::sync_sound() { run_sound_until(sound_cycle_at(main_cycles())); }
+
 void Board::run_sound_until(s64 z80_cycle) {
-    // MSM5205 VCK: 12 MHz / 32 / 48 = 7812.5 Hz, counted in halves.
-    constexpr u64 kMsmStep = 15625;                  // 2 * 7812.5
-    constexpr u64 kMsmPeriod = 2ull * kSoundClock;   // per Z80 clock
     while (sound_cycles_ < z80_cycle) {
         sound_.set_irq_line(link_.irq_line());
         const int c = sound_.step();
@@ -320,9 +327,6 @@ void Board::run_frame(const Inputs &in) {
         }
     }
 
-    // 59.60 Hz x 256 lines: 10 MHz / 15257.6 Hz = 655.41 cycles a line.
-    constexpr s64 kLineNum = static_cast<s64>(kMainClock) * 100;  // per kLineDen lines
-    constexpr s64 kLineDen = 5960 * kLinesPerFrame;
     for (int line = 0; line < kLinesPerFrame; ++line) {
         if (line == kVblankLine) {
             video_.render({text_vram_.data(), bg_vram_.data(), ram_.data() + 0x1c00, palette_.data(), flip_, hidden_layers_},
@@ -331,7 +335,7 @@ void Board::run_frame(const Inputs &in) {
             main_.set_irq_level(1);
         }
         ++lines_;
-        const s64 line_end = lines_ * kLineNum / kLineDen;
+        const s64 line_end = mul_div(lines_, kLineNum, kLineDen);
         if (main_cycles() < line_end) main_.run(line_end - main_cycles());
         sync_sound();
     }
@@ -380,7 +384,7 @@ void Board::reset() {
     adpcm_[1].reset();
     ym_.reset();
     main_.reset();
-    sound_.reset();
+    sound_.power_on();
     main_.set_irq_level(0);
     sound_.set_irq_line(false);
     main_base_ = main_.total_cycles();
@@ -568,6 +572,18 @@ void Board::state(State &s) {
     s(counter_x_);
     s(counter_y_);
     s(counter_reset_);
+    // The clocks in step, within two frames (the sound's: a second): else a
+    // frame would run for as long as they are apart.
+    if (s.loading() && s.ok()) {
+        const s64 frame = kLineNum * kLinesPerFrame / kLineDen;
+        const bool lines = lines_ >= 0 && lines_ < kMostLines;
+        const s64 ahead = lines ? clock_past(main_cycles(), mul_div(lines_, kLineNum, kLineDen)) : 0;
+        const bool main = lines && ahead >= -2 * frame && ahead <= 2 * frame;
+        const s64 sound = main ? clock_past(sound_cycles_, sound_cycle_at(main_cycles())) : 0;
+        if (!main || sound < -static_cast<s64>(kSoundClock) ||
+            sound > static_cast<s64>(kSoundClock) || ym_phase_ >= 64 || msm_phase_ >= kMsmPeriod)
+            s.fail();
+    }
 }
 
 }  // namespace tad::cabal

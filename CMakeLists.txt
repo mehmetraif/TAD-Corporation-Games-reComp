@@ -104,7 +104,7 @@ target_include_directories(tadcore PUBLIC src)
 target_link_libraries(tadcore PUBLIC ymfm)
 
 # --- frontend pieces shared by the programs: options, settings, PNG --------
-add_library(tadfrontend STATIC src/frontend/agent.cpp src/frontend/options.cpp src/frontend/png.cpp)
+add_library(tadfrontend STATIC src/frontend/agent.cpp src/frontend/console.cpp src/frontend/options.cpp src/frontend/png.cpp)
 target_link_libraries(tadfrontend PUBLIC tadcore)
 target_compile_definitions(tadfrontend PUBLIC TADRECOMP_VERSION="${PROJECT_VERSION}")
 

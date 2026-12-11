@@ -38,13 +38,19 @@ int main() {
     CHECK(romset::crc32(std::span(reinterpret_cast<const u8 *>(check), 9)) == 0xcbf43926u);
 
     std::vector<u8> out;
-    CHECK(romset::inflate(kDynamic, out));
+    CHECK(romset::inflate(kDynamic, out, 5000));
     CHECK(out == pattern(5000));
     CHECK(romset::crc32(out) == kPatternCrc5000);
-    CHECK(romset::inflate(kFixed, out));
-    CHECK(std::string(out.begin(), out.end()) == "hello hello hello hello fixed huffman");
+    const std::string hello = "hello hello hello hello fixed huffman";
+    CHECK(romset::inflate(kFixed, out, hello.size()));
+    CHECK(std::string(out.begin(), out.end()) == hello);
     std::vector<u8> broken(std::begin(kDynamic), std::begin(kDynamic) + 100);
-    CHECK(!romset::inflate(broken, out));
+    CHECK(!romset::inflate(broken, out, 5000));
+    // A stream that holds more than the size given stops there.
+    CHECK(!romset::inflate(kDynamic, out, 4999));
+    CHECK(!romset::inflate(kFixed, out, hello.size() - 1));
+    // A size no stream of that length could reach makes no room for itself.
+    CHECK(romset::inflate(kFixed, out, hello.size() + (size_t{1} << 40)) && out.size() == hello.size());
 
     const fs::path dir = fs::temp_directory_path() / "tadrecomp_romset_test";
     fs::remove_all(dir);

@@ -40,8 +40,12 @@ public:
     // Runs the Z80 (and the chips) up to `z80_cycle` Z80 clocks since reset.
     void run_until(s64 z80_cycle);
     // Runs the Z80 to the time of `main_cycles` of a CPU clocked at `main_clock`.
-    void sync(s64 main_cycles, u32 main_clock) {
-        run_until(static_cast<s64>(static_cast<double>(main_cycles) * config_.z80_clock / main_clock));
+    void sync(s64 main_cycles, u32 main_clock) { run_until(z80_cycle_at(main_cycles, main_clock)); }
+    // Whether its clock is within a second of that time: a restored state's
+    // that isn't would have it run that long in one frame.
+    bool in_step(s64 main_cycles, u32 main_clock) const {
+        const s64 d = clock_past(cycles_, z80_cycle_at(main_cycles, main_clock));
+        return d >= -static_cast<s64>(config_.z80_clock) && d <= static_cast<s64>(config_.z80_clock);
     }
 
     // Once a frame: the coin inputs (bit 0: coin 1, bit 1: coin 2), each
@@ -81,6 +85,9 @@ private:
     std::vector<std::span<const u8>> banks_;      // 32 KiB pages for 8000-ffff
     std::span<const u8> bank_;
 
+    s64 z80_cycle_at(s64 main_cycles, u32 main_clock) const {
+        return static_cast<s64>(static_cast<double>(main_cycles) * config_.z80_clock / main_clock);
+    }
     s64 cycles_ = 0;
     u32 ym_phase_ = 0;   // Z80 clocks towards the next YM3812 sample (72)
     u64 oki_phase_ = 0;  // towards the next OKI sample

@@ -60,6 +60,8 @@ public:
     std::string get(const std::string &section, const std::string &key, const std::string &fallback = "") const;
     bool has(const std::string &section, const std::string &key) const;
     void set(const std::string &section, const std::string &key, const std::string &value);
+    // Takes a key out, and its section with its last key.
+    void erase(const std::string &section, const std::string &key);
     const std::map<std::string, std::string> *section(const std::string &name) const;
 
 private:
@@ -90,9 +92,16 @@ std::vector<u8> load_nvram(Game &game, const std::filesystem::path &path);
 // (what the file has: what was read or last written), then it is.
 bool store_nvram(const Game &game, const std::filesystem::path &path, std::vector<u8> &written);
 
-// DIP switches by name and choice label ([dips] in settings.ini).
-void apply_dips(Game &game, const Ini &ini);
-void store_dips(const Game &game, Ini &ini);
+// DIP switches by name and choice label, in a section of settings.ini for
+// each game ("dips.bloodbro", the same for every version of it): games
+// share names ("Lives", "Bonus Life") with other choices.
+std::string dips_section(const romset::SetDef &set);
+void apply_dips(Game &game, const Ini &ini, const std::string &section);
+void store_dips(const Game &game, Ini &ini, const std::string &section);
+// Up to 0.0.3 one [dips] was every game's: moves out of it, into `section`,
+// each of this game's switches that it has there with one of its choices
+// and `section` hasn't. True: something moved.
+bool move_old_dips(const Game &game, Ini &ini, const std::string &section);
 
 // Game speed: the frames run for each frame shown (fast forward). F9 takes
 // the next, Shift+F9 the one before; `--features speed=N` or [game] speed

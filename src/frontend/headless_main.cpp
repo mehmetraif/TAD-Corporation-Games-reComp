@@ -58,7 +58,11 @@ int main(int argc, char **argv) {
     }
     Game &game = *session.game;
     Ini ini;
-    if (!o.settings.empty() && ini.load(o.settings)) apply_dips(game, ini);
+    if (!o.settings.empty() && ini.load(o.settings)) {
+        const std::string dips = dips_section(*session.set.def);
+        move_old_dips(game, ini, dips);
+        apply_dips(game, ini, dips);
+    }
 
     Inspect *ins = game.inspect();
     if (!o.scene.empty()) {

@@ -32,6 +32,27 @@ public:
     bool ok() const { return ok_; }
     // Bytes left to restore.
     size_t left() const { return in_.size() - at_; }
+    // A part restored a value it can't hold (a damaged file): the restore
+    // fails, as when the bytes run out. A part checks what it uses as an
+    // index, a shift or a clock; the rest it takes as it is.
+    void fail() { ok_ = false; }
+    // ... `v` restored outside lo..hi.
+    template <class T>
+    void range(const T &v, T lo, T hi) {
+        if (loading() && (v < lo || v > hi)) ok_ = false;
+    }
+
+    // Bools inside a struct restored whole: each is a byte that holds 0 or
+    // 1, and any other value is damage (to read it would be undefined).
+    template <class... B>
+    void flags(B &...v) {
+        if (saving()) return;
+        for (bool *b : {&v...}) {
+            u8 raw;
+            std::memcpy(&raw, b, 1);
+            if (raw > 1) ok_ = false, *b = false;
+        }
+    }
 
     void bytes(void *data, size_t size) {
         if (out_) {
@@ -54,6 +75,19 @@ public:
     void operator()(T &v) {
         static_assert(kNoPadding<T>, "T has padding: save it member by member");
         bytes(&v, sizeof v);
+    }
+    // A bool: a byte that must hold 0 or 1.
+    void operator()(bool &v) {
+        u8 raw = v;
+        bytes(&raw, 1);
+        if (loading() && ok_) {
+            if (raw > 1) ok_ = false;
+            else v = raw != 0;
+        }
+    }
+    template <size_t N>
+    void operator()(bool (&v)[N]) {
+        for (bool &b : v) (*this)(b);
     }
     // A vector of plain values whose size the part sets itself (RAM): the
     // size is saved, and must be the same when restoring.

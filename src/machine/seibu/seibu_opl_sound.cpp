@@ -33,7 +33,7 @@ void OplSound::reset() {
     link_.reset();
     ym_.reset();
     oki_.reset();
-    cpu_.reset();
+    cpu_.power_on();
     cpu_.set_irq_line(false);
     bank_ = banks_.empty() ? (rom_.size() >= 0x10000 ? rom_.subspan(0x8000, 0x8000) : std::span<const u8>{})
                            : banks_[0];
@@ -156,6 +156,9 @@ void OplSound::state(State &s) {
     s(cycles_);
     s(ym_phase_);
     s(oki_phase_);
+    if (s.loading() && (ym_phase_ >= sound::Ym3812::kClocksPerSample ||
+                        oki_phase_ >= static_cast<u64>(config_.z80_clock) * oki_.divisor()))
+        s.fail();
     s(oki_out_);
     s(prev_coins_);
     s(coin_timer_);

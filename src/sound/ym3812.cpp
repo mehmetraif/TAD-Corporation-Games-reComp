@@ -12,6 +12,7 @@ struct Ym3812::Impl : public ymfm::ymfm_interface {
     ymfm::ym3812 chip;
     s64 timer_left[2] = {-1, -1};  // clocks until each timer fires, -1 when stopped
     s64 busy_left = 0;
+    std::vector<u8> fresh;  // the chip's state as made: its reset keeps its counters
 
     explicit Impl(Ym3812 &o) : owner(o), chip(*this) {}
 
@@ -39,13 +40,21 @@ struct Ym3812::Impl : public ymfm::ymfm_interface {
     }
 };
 
-Ym3812::Ym3812(u32 clock) : impl_(std::make_unique<Impl>(*this)), clock_(clock) { impl_->chip.reset(); }
+Ym3812::Ym3812(u32 clock) : impl_(std::make_unique<Impl>(*this)), clock_(clock) {
+    impl_->chip.reset();
+    ymfm::ymfm_saved_state saved(impl_->fresh, true);
+    impl_->chip.save_restore(saved);
+}
 Ym3812::~Ym3812() = default;
 
 void Ym3812::reset() {
     impl_->timer_left[0] = impl_->timer_left[1] = -1;
     impl_->busy_left = 0;
     impl_->chip.reset();
+    // ... and its counters, so that a game played again from reset sounds
+    // the same each time.
+    ymfm::ymfm_saved_state saved(impl_->fresh, false);
+    impl_->chip.save_restore(saved);
 }
 
 void Ym3812::write(unsigned offset, u8 data) { impl_->chip.write(offset & 1, data); }

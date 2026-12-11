@@ -98,18 +98,18 @@ std::optional<std::vector<u8>> FileSource::find(const Rom &rom, bool &crc_ok, st
     return by_name;
 }
 
-std::optional<std::vector<u8>> FileSource::find_named(std::string_view name, std::string &error) const {
+std::optional<std::vector<u8>> FileSource::find_named(std::string_view name, std::string &error, u64 most) const {
     for (const auto &path : paths_) {
         if (is_zip(path)) {
             ZipArchive zip;
             if (!zip.open(path, error)) continue;
             for (const auto &e : zip.entries())
-                if (iequals(base_name(e.name), name)) return zip.read(e, error);
+                if (iequals(base_name(e.name), name)) return e.size <= most ? zip.read(e, error) : std::nullopt;
         } else {
             std::error_code ec;
             for (const auto &entry : fs::directory_iterator(path, ec))
                 if (entry.is_regular_file(ec) && iequals(entry.path().filename().string(), name))
-                    return read_file(entry.path());
+                    return entry.file_size(ec) <= most && !ec ? read_file(entry.path()) : std::nullopt;
         }
     }
     return std::nullopt;
@@ -193,11 +193,12 @@ LoadReport load(const SetDef &set, const FileSource &files, LoadedSet &out) {
             region[at] = (*data)[i];
         }
     }
-    // A native mod's room, past the PCB's (at most 16 MB a region).
+    // A native mod's room, past the PCB's (at most 16 MB a region: a larger
+    // file isn't read).
     for (const auto &r : set.regions) {
         std::string error;
-        std::optional<std::vector<u8>> more = files.find_named(native_file(r.name), error);
-        if (!more || more->empty() || more->size() > (16u << 20)) continue;
+        std::optional<std::vector<u8>> more = files.find_named(native_file(r.name), error, kMostNative);
+        if (!more || more->empty() || more->size() > kMostNative) continue;
         std::vector<u8> &region = out.regions.find(r.name)->second;
         region.insert(region.end(), more->begin(), more->end());
         report.grown.push_back(r.name);

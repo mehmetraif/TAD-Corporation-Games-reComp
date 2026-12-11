@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "boards/games.h"
+#include "frontend/console.h"
 #include "frontend/controls.h"
 #include "frontend/options.h"
 #include "frontend/pads.h"
@@ -115,10 +116,17 @@ void App::load_settings() {
     for (const auto &[k, v] : kDefaultKeys)
         if (!ini_.has("keyboard", k)) ini_.set("keyboard", k, v), changed = true;
     if (pads_.load(ini_, true)) changed = true;
+    const std::string dips = dips_section(*session_.set.def);
+    if (move_old_dips(game_, ini_, dips)) changed = true;
     for (const DipSetting &d : game_.dip_settings())
-        if (!ini_.has("dips", d.name)) changed = true;
-    apply_dips(game_, ini_);
-    store_dips(game_, ini_);
+        if (!ini_.has(dips, d.name)) changed = true;
+    apply_dips(game_, ini_, dips);
+    store_dips(game_, ini_, dips);
+    // The display and the speed, as --features has them.
+    static constexpr const char *kOthers[][3] = {
+        {"display", "shape", "0"}, {"display", "smooth", "0"}, {"display", "vsync", "0"}, {"game", "speed", "1"}};
+    for (const auto &[section, key, value] : kOthers)
+        if (!ini_.has(section, key)) ini_.set(section, key, value), changed = true;
     // Written back with what was missing, so there is a file to edit.
     if (changed && !o_.settings.empty() && !ini_.save(o_.settings))
         std::fprintf(stderr, "warning: couldn't write %s\n", o_.settings.string().c_str());
@@ -270,6 +278,7 @@ void App::screenshot() {
         std::error_code ec;
         if (std::filesystem::exists(p, ec)) continue;
         if (write_png(p, v.width, v.height, game_.frame())) std::fprintf(stderr, "screenshot: %s\n", p.string().c_str());
+        else std::fprintf(stderr, "warning: the screenshot couldn't be written to %s\n", p.string().c_str());
         return;
     }
 }
@@ -357,6 +366,7 @@ void App::run() {
 }  // namespace
 
 int main(int argc, char **argv) {
+    use_parent_console();
     Options o;
     std::string error;
     if (!parse_options(argc, argv, false, TADRECOMP_SET, o, error)) {

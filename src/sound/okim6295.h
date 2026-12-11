@@ -34,6 +34,7 @@ public:
         for (Voice &v : voices_) {
             s(v.playing), s(v.base), s(v.sample), s(v.count);
             s(v.volume), s(v.signal), s(v.step);
+            s.range(v.step, 0, 48);
         }
     }
 

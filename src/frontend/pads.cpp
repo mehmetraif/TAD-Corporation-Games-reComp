@@ -72,10 +72,14 @@ void Pads::added(SDL_JoystickID id) {
     if (!pad) return;
     // The player [controllers] names for this kind of pad ("<guid>", then
     // "<guid>-2" for a second of the same kind), else the first free one.
+    // A pad that comes back takes the number it left free, not the next
+    // after those still open: the first of two alike is the first again.
     const std::string guid = pad_guid(id);
     int nth = 1;
-    for (const Pad &p : pads_)
-        if (pad_guid(p.id) == guid) ++nth;
+    for (bool held = true; held; nth += held) {
+        held = false;
+        for (const Pad &p : pads_) held |= p.guid == guid && p.nth == nth;
+    }
     const std::string key = nth == 1 ? guid : guid + "-" + std::to_string(nth);
     int player = -1;
     if (ini_.has("controllers", key))
@@ -86,7 +90,7 @@ void Pads::added(SDL_JoystickID id) {
         if (!taken) player = p;
     }
     if (player < 0) player = 0;
-    pads_.push_back({pad, id, player});
+    pads_.push_back({pad, id, player, guid, nth});
     std::fprintf(stderr, "gamepad %s: player %d\n", SDL_GetGamepadName(pad), player + 1);
 }
 
@@ -118,8 +122,8 @@ void Pads::read(Inputs &in, bool trackball) const {
                                                                    : SDL_GetGamepadAxis(p.pad, b.axis) > 16000;
             if (on) c |= b.control;
         }
-        if (trackball) {
-            // The right stick rolls the trackball.
+        if (trackball && p.player < static_cast<int>(std::size(in.trackball_x))) {
+            // The right stick rolls the trackball (the boards have two).
             const float rx = SDL_GetGamepadAxis(p.pad, SDL_GAMEPAD_AXIS_RIGHTX) / 32767.0f;
             const float ry = SDL_GetGamepadAxis(p.pad, SDL_GAMEPAD_AXIS_RIGHTY) / 32767.0f;
             if (std::fabs(rx) > 0.15f) in.trackball_x[p.player] += static_cast<int>(rx * 12);

@@ -43,7 +43,13 @@ class Cpu {
 public:
     explicit Cpu(Bus &bus) : bus_(bus) {}
 
+    // The RESET line: PC, I, R, the interrupt state, A, F and SP; the other
+    // registers stay, as the chip's do.
     void reset();
+    // As new: every register as at power-on. A board's own reset is this, so
+    // that a game played again from reset (the editor's timeline, a
+    // recording) is the same machine each time.
+    void power_on();
 
     // Executes one instruction (or accepts one pending interrupt) and returns
     // the T-states it took.
@@ -65,6 +71,7 @@ public:
     void state(State &s) {
         s.tag(state_tag("Z80 "));
         s(r_);
+        s.flags(r_.iff1, r_.iff2, r_.halted, r_.ei_delay);
         s(irq_line_);
         s(nmi_pending_);
         s(ld_a_ir_);

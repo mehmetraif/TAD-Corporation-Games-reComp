@@ -27,6 +27,7 @@ public:
     void state(State &s) {
         s(signal_);
         s(step_);
+        s.range(step_, 0, 48);
         s(reset_line_);
         s(data_);
     }

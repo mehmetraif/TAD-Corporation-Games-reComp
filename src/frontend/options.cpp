@@ -225,7 +225,10 @@ bool Ini::load(const fs::path &path) {
     std::ifstream f(path);
     if (!f) return false;
     std::string line, current;
-    while (std::getline(f, line)) {
+    for (bool first = true; std::getline(f, line); first = false) {
+        // The mark some editors put before UTF-8 text isn't the first
+        // section's name.
+        if (first && line.starts_with("\xEF\xBB\xBF")) line.erase(0, 3);
         line = trim(line);
         if (line.empty() || line[0] == ';' || line[0] == '#') continue;
         if (line.front() == '[' && line.back() == ']') {
@@ -277,6 +280,13 @@ bool Ini::has(const std::string &section, const std::string &key) const {
 void Ini::set(const std::string &section, const std::string &key, const std::string &value) {
     if (!sections_.count(section)) order_.push_back(section);
     sections_[section][key] = value;
+}
+
+void Ini::erase(const std::string &section, const std::string &key) {
+    auto s = sections_.find(section);
+    if (s == sections_.end() || !s->second.erase(key) || !s->second.empty()) return;
+    sections_.erase(s);
+    std::erase(order_, section);
 }
 
 const std::map<std::string, std::string> *Ini::section(const std::string &name) const {
@@ -337,11 +347,29 @@ bool open_session(const Options &o, Session &session, std::string &error, bool k
     return session.game != nullptr;
 }
 
-void apply_dips(Game &game, const Ini &ini) {
+std::string dips_section(const romset::SetDef &set) { return std::string("dips.") + (set.parent ? set.parent : set.name); }
+
+bool move_old_dips(const Game &game, Ini &ini, const std::string &section) {
+    bool moved = false;
+    for (const DipSetting &d : game.dip_settings()) {
+        if (!ini.has("dips", d.name) || ini.has(section, d.name)) continue;
+        const std::string value = ini.get("dips", d.name);
+        for (const DipChoice &c : d.choices) {
+            if (c.label != value) continue;
+            ini.set(section, d.name, value);
+            ini.erase("dips", d.name);
+            moved = true;
+            break;
+        }
+    }
+    return moved;
+}
+
+void apply_dips(Game &game, const Ini &ini, const std::string &section) {
     u32 dips = game.dips();
     for (const DipSetting &d : game.dip_settings()) {
-        if (!ini.has("dips", d.name)) continue;
-        const std::string want = ini.get("dips", d.name);
+        if (!ini.has(section, d.name)) continue;
+        const std::string want = ini.get(section, d.name);
         bool found = false;
         for (const DipChoice &c : d.choices) {
             if (c.label == want) {
@@ -350,17 +378,19 @@ void apply_dips(Game &game, const Ini &ini) {
                 break;
             }
         }
-        if (!found) std::fprintf(stderr, "warning: [dips] %s = %s is not one of its choices\n", d.name.c_str(), want.c_str());
+        if (!found)
+            std::fprintf(stderr, "warning: [%s] %s = %s is not one of its choices\n", section.c_str(), d.name.c_str(),
+                         want.c_str());
     }
     game.set_dips(dips);
 }
 
-void store_dips(const Game &game, Ini &ini) {
+void store_dips(const Game &game, Ini &ini, const std::string &section) {
     const u32 dips = game.dips();
     for (const DipSetting &d : game.dip_settings()) {
         for (const DipChoice &c : d.choices) {
             if ((dips & d.mask) == (c.value & d.mask)) {
-                ini.set("dips", d.name, c.label);
+                ini.set(section, d.name, c.label);
                 break;
             }
         }

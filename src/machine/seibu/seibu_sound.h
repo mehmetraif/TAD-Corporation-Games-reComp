@@ -81,6 +81,7 @@ public:
         s(current_);
         s(end_);
         s(nibble_);
+        if (nibble_ != 0 && nibble_ != 4) s.fail();
         s(playing_);
     }
 
