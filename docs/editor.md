@@ -25,6 +25,15 @@ saved (a set that doesn't open leaves the one open as it is; the
 command line's `--patch` and `--game` are only for the first). *About*,
 last on the menu bar, has the version, the licence and the link to the
 source.
+
+A set opens with its own patch, the `<set>.tadpatch` that *Save patch*
+wrote for it (in `--saves`, else beside the ROMs), when that is there and
+no `--patch` is given: the edits go on from where they were saved, and the
+status line says so. *File > Open patch...* opens the set with another
+patch in place of the edits there, and *File > Open without its patch* (or
+`--no-patch` on the command line) opens the ROMs alone; the patch's file
+stays as it is.
+
 The windows dock into the editor's: drag a window's tab to another place,
 or out to float it; *Windows > Reset layout* puts them back. With
 `--saves DIR` it remembers the layout there. `--open B:CODE[:WxH[c]]`
@@ -67,7 +76,7 @@ games' own graphics. `scripts/editor-screenshots.sh` takes them again.
 
 | Window | |
 |--------|--|
-| Game | The game, running, in a white frame with a dark margin around it (20% of the picture's width at the sides, 10% of its height above and below), where marks and boxes off the picture show. Click it to give it the keyboard (the same keys as `tadrecomp`). Gamepads play it too, with `tadrecomp`'s buttons (the D-pad or left stick, A, B and X, Back for a coin, Start); the status line counts them, and its tooltip names them. With `--settings FILE` it reads that `settings.ini`'s `[gamepad1]` to `[gamepad6]` and `[controllers]`. On trackball sets (Cabal), the right stick rolls the trackball, and *Mouse as trackball* gives it the mouse: the mouse rolls it, the left and right buttons are fire 1 and 2, and Esc (or leaving the window) lets the mouse go. *Lock* keeps Game on the frame it shows: while it's on (*Locked*), a row picked in a list (Flow, the Scenes list, the Enemies tab) doesn't take Game to its frame, so you can look through the lists without losing your place; the timeline and the *go* buttons and links still move it. With *Sprite boxes*, each sprite on screen is outlined. Click a sprite to open its tiles in the editor; Ctrl+click adds it to the sprite group (see PNG in and out). On Blood Bros., a click on an enemy or an object goes to it in the Scenes window instead (its step in the Enemies tab, its record in the Objects tab); its sprite is in the right-click menu. Right-click for a menu of everything under the mouse, front to back: the sprites behind the one on top and, on Blood Bros., the enemy or object there and the scene layout's objects and marks; pick one there. *Layers* hides layers of the picture; right-click one to see it alone. On Blood Bros., *Hit boxes* and *Scene layout* (see below), *HUD* (the HUD's parts as boxes to drag; see HUD), *Texts* (the texts on screen as boxes to drag; see Texts), and *Can't be hit*: players 1 and 2 blink as just after they come back and nothing hits them, so a scene can be played through; the timeline keeps it (it saves it as `shield`) and runs again with it. *Difficulty* is the board's DIP switch for it; *Game > DIP switches* has them all (each choice in its menu, the default marked, and *All as by default*). The game runs again from reset with them (on Blood Bros. the difficulty sets the rank each scene begins with, and the enemy scripts' branches on the rank go another way), and the timeline keeps them: it saves them when they aren't the defaults (`dips 2fff`, hex, with the settings changed after a `#`). F5 (or P, while the game has the keys) pauses, F6 steps a frame, F3 goes back to reset. The speed button beside *Reset* (and *Game > Speed*, F9, Shift+F9 back) runs 2, 4 or 8 frames for each one shown; the timeline keeps every frame, and a pause or a step stops it. While the game has the keys, the arrows, Space and Alt are its controls only, and Ctrl+Z (Left Ctrl and Z both fire) doesn't undo. |
+| Game | The game, running, in a white frame with a dark margin around it (20% of the picture's width at the sides, 10% of its height above and below), where marks and boxes off the picture show. Click it to give it the keyboard (the same keys as `tadrecomp`). Gamepads play it too, with `tadrecomp`'s buttons (the D-pad or left stick, A, B and X, Back for a coin, Start); the status line counts them, and its tooltip names them. With `--settings FILE` it reads that `settings.ini`'s `[gamepad1]` to `[gamepad6]` and `[controllers]`. On trackball sets (Cabal), the right stick rolls the trackball, and *Mouse as trackball* gives it the mouse: the mouse rolls it, the left and right buttons are fire 1 and 2, and Esc (or leaving the window) lets the mouse go. *Lock* keeps Game on the frame it shows: while it's on (*Locked*), a row picked in a list (Flow, the Scenes list, the Enemies tab) doesn't take Game to its frame, so you can look through the lists without losing your place; the timeline and the *go* buttons and links still move it. With *Sprite boxes*, each sprite on screen is outlined. Click a sprite to open its tiles in the editor; Ctrl+click adds it to the sprite group (see PNG in and out). On Blood Bros., a click on an enemy or an object goes to it in the Scenes window instead (its step in the Enemies tab, its record in the Objects tab); its sprite is in the right-click menu. Right-click for a menu of everything under the mouse, front to back: the sprites behind the one on top and, on Blood Bros., the enemy or object there and the scene layout's objects and marks; pick one there. *Layers* hides layers of the picture; right-click one to see it alone. On Blood Bros., *Hit boxes* and *Scene layout* (see below), *HUD* (the HUD's parts as boxes to drag; see HUD), *Texts* (the texts on screen as boxes to drag; see Texts), and *Can't be hit*: players 1 and 2 blink as just after they come back and nothing hits them, so a scene can be played through; the timeline keeps it (it saves it as `shield`) and runs again with it. *Difficulty* is the board's DIP switch for it; *Game > DIP switches* has them all (each choice in its menu, the default marked, and *All as by default*). The game runs again from reset with them (on Blood Bros. the difficulty sets the rank each scene begins with, and the enemy scripts' branches on the rank go another way), and the timeline keeps them: it saves them when they aren't the defaults (`dips 2fff`, hex, with the settings changed after a `#`). F5 (or P, while the game has the keys) pauses, F6 steps a frame, F3 goes back to reset. The speed button beside *Reset* (and *Game > Speed*, F9, Shift+F9 back) runs 2, 4 or 8 frames for each one shown; the timeline keeps every frame, and a pause or a step stops it. While the game has the keys (the toolbar says *keys go to the game*), the arrows, Space and Alt are its controls only, and Ctrl+Z (Left Ctrl and Z both fire) doesn't undo: the status line says so; click another window first. In a narrow window the toolbar's rows wrap. |
 | Tiles | Every tile of a bank (text, background, foreground, sprites; each board has its own), in the colour you choose. Click a tile to open it. *W* and *H* open a block of several tiles as one picture. *Down columns* numbers the block's tiles down each column, as Blood Bros.' sprites do. *Sheet PNG out* and *in* take the bank, or tiles *From* on (*Count* of them), as one picture, in cells of *W* x *H*. *Font* picks one of the text bank's fonts for it (Blood Bros.: 8 x 8, bold, 16 x 16, 32 x 32, the words): its tiles, a letter a cell, and a click opens a whole letter. |
 | Editor | The open tiles as one picture. Pencil, fill and picker tools: the left button uses one pen and the right button the other; X swaps them. It also has flip, copy/paste and clear, and PNG out and in. With the game paused, an edit shows on it at once: the frame on screen runs again with the new tiles, no step needed. |
 | Palette | The palette as the game has it at this moment. Click a colour of the bank you're on to draw in it. *Save* and *Load* write it out and read it back into the ROMs (see Colours). |
@@ -126,6 +135,7 @@ show them (hover over the frame number to see how many there are).
   the frames left of it have run, and the picture is the last of them.
   `,` and `.` step a frame back and on, Page Up and Page Down go to the
   keyframe before and after, and Home and End go to the start and the end.
+  With the lanes scrolled down, the ruler stays at their top.
 - **Phase.** On Blood Bros., the parts of the game as its RAM tells them:
   *TAD logo*, *title*, *high scores*, each *demo* scene, then each scene
   played (*1-1*, *1-2*, ...) and the *ending*. A thin red strip along a
@@ -266,7 +276,9 @@ game runs from the scene's start: send an enemy in, wait, and go on or
 back by conditions (an object broken, how many enemies are left, one or
 two players...). The *Enemies* tab lists every step it can get to; the
 one the game runs next is green. A spawn has the enemy's type (it can
-become another type the game moves with the same code), the frames until
+become another type the game moves with the same code; hover over a type
+for the enemy's picture, once the scene's trace or the Database's scan
+has seen it), the frames until
 the next step (*Then wait*: the game takes fewer with two players, or few
 enemies left after 1-2; to make an enemy come sooner, lower the wait of the
 step before it), and X and Y, where it comes in on the picture: the first
@@ -334,7 +346,8 @@ If (the rank, two players, the enemies left, the players' dynamite, at
 random, the frame count; with the numbers the game uses first, and the
 objects of the scene on screen: when one is broken, when its bit 1 is
 clear); the enemies of the scene, and of every scene by type, each with
-its moves (where it comes in, how it goes) and its wait. Double-click one
+its moves (where it comes in, how it goes) and its wait (hover over one
+for the enemy's picture). Double-click one
 to put it after the step picked. A new If or go to goes on to the step
 after it: pick where it goes with the arrow after its target on its row,
 which also changes an old one's, in place. An If's number is an input on
@@ -794,7 +807,9 @@ looks. Each plays a character's animations (standing, walking, firing,
 dodging, falling, cheering, walking off), in a sprite colour; the game
 gives each its own, player 1 in colour 1 and player 2 in colour 2. Pick
 either character for either player (both can play the same one) and any
-of the 16 colours; the picture shows its first frame as it would look.
+of the 16 colours; the picture shows its first frame as it would look, in
+the colours the first scene's setup loads (not the palette as the game has
+it now, which fades).
 *As the game has it* puts both back.
 
 This is **PCB-compatible**: each player's code is a copy of its own that
@@ -901,7 +916,7 @@ The Texts window lists the strings the program prints with its text
 printer, each found by the call that prints it: its address, where on the
 screen it goes (the text layer's row and column; some go on from where the
 text before ended), the text, and its bytes of the room it has. *Find*
-keeps the rows that have what you type.
+keeps the rows that have what you type, as the ROM has them now.
 
 Type over a text and press Enter to write it into the program ROM (Esc,
 or clicking away, leaves it as it was); the game runs again with it. A
@@ -1136,7 +1151,9 @@ live and record them (the keyboard has players 1 and 2).
 ## Saving
 
 - **Save patch** (Ctrl+S) writes `<set>.tadpatch` beside your ROMs (or in
-  `--saves`), or back to the patch you opened. A patch records each changed
+  `--saves`), or back to the patch you opened; the set opens with it the
+  next time. It asks before it writes over a patch that isn't the one
+  opened or last saved here (*Write over it*, *Save as...*, *Cancel*). A patch records each changed
   ROM region's size and CRC32 as dumped, and the changed bytes. It applies
   only to the same ROMs: a patch made on `toki` applies to its clones that
   share the graphics ROMs, and never to a different dump. Its format is

@@ -9,6 +9,14 @@ match it.
 
 ## Unreleased
 
+- tadedit:
+  - A set opens with the patch *Save patch* wrote for it (`<set>.tadpatch` in `--saves`, else beside the ROMs): the edits go on from where they were saved. *File > Open patch...* opens another, *File > Open without its patch* or `--no-patch` the ROMs alone. *Save patch* asks before it writes over a patch that isn't the one opened or saved here.
+  - Enemies tab: a step's text and controls wrap in their column and are no longer cut off; a narrow pane scrolls sideways. A type's tooltip, and the Step library's enemy lines, show the enemy's picture.
+  - Game: the toolbar's rows wrap in a narrow window, and it says when the keys go to the game. Ctrl+Z and Ctrl+Y say why they did nothing then.
+  - Timeline: the ruler stays in view with the lanes scrolled down, and End no longer scrolls them.
+  - The lists of Flow, Objects, Sounds and Texts fill their windows. Tooltips wrap. The first window fits a small screen.
+  - Players: the pictures keep their colours while the game's palette fades.
+  - Fixed: a HUD or text box dragged on Game moved the object under it too. A text typed with *Find* on wasn't written. Flow's scene rows didn't take Game to scenes the timeline hadn't reached. *Browse...* did nothing, silently, where the system has no file chooser. `--ui-script` without a set waited for good.
 - A release takes its version from its tag alone, as OSD/OS's does: nothing in the source has to be changed to match it. Its notes are its part of this file, or the Unreleased part, or else the commits since the previous tag. The builds drop the runner's Microsoft apt repositories first, as OSD/OS's do (they stopped v0.0.3's Windows build).
 
 ## 0.0.3 (2026-12-11)
