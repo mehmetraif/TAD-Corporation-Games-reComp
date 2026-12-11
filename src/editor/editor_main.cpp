@@ -304,8 +304,9 @@ public:
 
 private:
     // Frame.
-    void run_game();
+    void run_game(bool sound = true);
     void push_audio();
+    void speed_button();
     void draw_ui();
     void shortcuts();
     void menu_bar();
@@ -699,6 +700,7 @@ private:
     // Game.
     bool paused_ = false;
     bool step_ = false;
+    int speed_ = 1;  // frames run for each shown (frontend::kSpeeds; F9)
     bool sound_ = true;
     bool game_focus_ = false;
     // Gamepads (as tadrecomp reads them, with the settings file's
@@ -1247,6 +1249,7 @@ bool App::init(std::string &error) {
     frontend::Ini ini;
     if (!o_.settings.empty()) ini.load(o_.settings);
     pads_.load(ini, false);
+    speed_ = parse_speed(o_.feature("speed", ini.get("game", "speed", "1")));
     int count = 0;
     if (SDL_JoystickID *ids = SDL_GetGamepads(&count)) {
         for (int i = 0; i < count; ++i) pads_.added(ids[i]);
@@ -1551,7 +1554,7 @@ bool App::open_at_start(const std::string &what) {
 // Running
 // ---------------------------------------------------------------------------
 
-void App::run_game() {
+void App::run_game(bool sound) {
     if (paused_ && !step_) {
         step_run_.reset();
         return;
@@ -1574,7 +1577,7 @@ void App::run_game() {
         if (b & SDL_BUTTON_RMASK) in.player[0] |= kButton2;
     }
     timeline_.advance(in);
-    push_audio();
+    if (sound) push_audio();
     if (recording_) {
         bool full = false;
         doc_.inspect().recorded_demo(&full);
@@ -1717,7 +1720,15 @@ std::optional<fs::path> App::run(int frames, const fs::path &screenshot) {
         // An edit: the frames from the first that reads what changed run
         // again up to the one on screen; a long run a slice each frame.
         catch_up();
-        if (!catching_up() && !reach_scene()) run_game();
+        // Fast (speed_): more frames for each shown, the last one's sound
+        // played; a step, a pause or a run to a step stops it.
+        if (!catching_up() && !reach_scene()) {
+            const int n = paused_ ? 1 : speed_;
+            for (int i = 0; i < n; ++i) {
+                run_game(i + 1 == n);
+                if (paused_) break;
+            }
+        }
         feed_sound();
         take_trace();
         take_tile_sources();
@@ -2168,6 +2179,7 @@ void App::shortcuts() {
         paused_ = true;
         step_ = true;
     }
+    if (ImGui::IsKeyPressed(ImGuiKey_F9, false)) speed_ = next_speed(speed_, ImGui::GetIO().KeyShift ? -1 : 1);
     if (!game_focus_ && ImGui::IsKeyPressed(ImGuiKey_X, false)) std::swap(fg_, bg_);
 }
 
@@ -2271,6 +2283,15 @@ void App::menu_bar() {
             step_ = true;
         }
         if (ImGui::MenuItem("Reset", "F3")) go_to(0);
+        if (ImGui::BeginMenu("Speed")) {
+            for (const int sp : kSpeeds) {
+                const std::string label = std::to_string(sp) + "x" + (sp == 1 ? " (the game's own)" : "");
+                if (ImGui::MenuItem(label.c_str(), nullptr, speed_ == sp)) speed_ = sp;
+            }
+            ImGui::Separator();
+            ImGui::TextDisabled("F9: faster, Shift+F9: slower");
+            ImGui::EndMenu();
+        }
         ImGui::Separator();
         if (ImGui::MenuItem("Save timeline..."))
             ask_path(PathAction::SaveTimeline, "Save the timeline's inputs (.tadtimeline)", timeline_path_);
@@ -2342,6 +2363,18 @@ void App::status_bar() {
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", status_.c_str());
 }
 
+// The game's speed: a click the next (a right click the one before).
+void App::speed_button() {
+    const std::string label = std::to_string(speed_) + "x##speed";
+    if (speed_ > 1) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.15f, 0.6f, 0.3f, 1.0f));
+    if (ImGui::Button(label.c_str())) speed_ = next_speed(speed_, 1);
+    if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) speed_ = next_speed(speed_, -1);
+    if (speed_ > 1) ImGui::PopStyleColor();
+    ImGui::SetItemTooltip("Speed: %dx, the frames run for each one shown (fast forward; the timeline\n"
+                          "keeps every frame). Click (or F9): faster; right click (Shift+F9): slower.",
+                          speed_);
+}
+
 // The game, with the sprites outlined; clicking one opens it in the editor.
 void App::game_window() {
     ImGui::SetNextWindowPos(ImVec2(8 * scale_, 30 * scale_), ImGuiCond_FirstUseEver);
@@ -2362,6 +2395,8 @@ void App::game_window() {
     }
     ImGui::SameLine();
     if (ImGui::Button("Reset")) go_to(0);
+    ImGui::SameLine();
+    speed_button();
     ImGui::SameLine();
     // Locked, a row picked in a list (Flow, Scenes, the Enemies tab) leaves
     // the frame on Game as it is.

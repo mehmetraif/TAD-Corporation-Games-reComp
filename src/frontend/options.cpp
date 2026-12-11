@@ -193,7 +193,8 @@ std::string usage(const char *program, bool headless) {
          "  --settings FILE      settings.ini (controls, DIP switches, display)\n"
          "  --saves DIR          where screenshots and saves go\n"
          "  --features LIST      name=value,name,-name: display_shape=0|1|2 (4:3,\n"
-         "                       whole pixels, fill), smooth, vsync\n"
+         "                       whole pixels, fill), smooth, vsync, speed=1|2|4|8\n"
+         "                       (fast forward; F9 and Shift+F9 change it)\n"
          "  --patch FILE         apply your edits (.tadpatch, from tadedit) to the ROMs;\n"
          "                       can be given more than once\n"
          "  --interpret          run the 68000 program in the interpreter, not the code\n"
@@ -398,6 +399,21 @@ bool store_nvram(const Game &game, const fs::path &path, std::vector<u8> &writte
     if (ec) return false;
     written = data;
     return true;
+}
+
+int next_speed(int speed, int step) {
+    constexpr int n = static_cast<int>(std::size(kSpeeds));
+    int at = 0;
+    while (at + 1 < n && kSpeeds[at + 1] <= speed) ++at;
+    return kSpeeds[((at + step) % n + n) % n];
+}
+
+int parse_speed(const std::string &text) {
+    const int asked = std::atoi(text.c_str());
+    int speed = kSpeeds[0];
+    for (int s : kSpeeds)
+        if (s <= asked) speed = s;
+    return speed;
 }
 
 }  // namespace tad::frontend

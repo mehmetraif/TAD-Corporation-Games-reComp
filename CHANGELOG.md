@@ -6,6 +6,7 @@ file (`.github/workflows/release.yml`): what's done goes under
 
 ## Unreleased
 
+- Fast forward in the game programs and tadedit: F9 runs the game at 2x, 4x or 8x, then 1x again, and Shift+F9 goes back; `--features speed=N` or `[game] speed` in `settings.ini` sets the speed to start at. tadedit also has *Game > Speed* and a speed button on Game.
 - Blood Bros. with four or six players: the 68000's clock follows the pairs of players playing (10, 20 or 30 MHz), so one or two players play at the PCB's speed. At a fixed 30 MHz, the game ran faster than the PCB with one or two players (the attract screens much faster).
 - Blood Bros.: the frame's wait loop is passed without running each turn, the same frames bit for bit with less CPU.
 - Blood Bros.'s high score table is kept between runs, in the saves folder: `<set>.hi`, and a table of its own for four or six players (`<set>-4p.hi`, `<set>-6p.hi`).

@@ -74,7 +74,7 @@ There is a program per game, named after its ROM set (`cabal`, `cabalus`, `toki`
 | `--saves DIR` | where screenshots go (`screenshots/`), and Blood Bros.'s high scores (below) |
 | `--patch FILE` | apply your edits from `tadedit` (a `.tadpatch`); can be given more than once |
 | `--fullscreen` | start full screen |
-| `--features LIST` | `display_shape=0` (the cabinet's 4:3, default), `=1` (whole pixels), `=2` (fill); `smooth`; `vsync` |
+| `--features LIST` | `display_shape=0` (the cabinet's 4:3, default), `=1` (whole pixels), `=2` (fill); `smooth`; `vsync`; `speed=1`, `2`, `4` or `8` (fast forward; also `[game] speed` in `settings.ini`) |
 
 ### Controls
 
@@ -88,6 +88,7 @@ Other keys:
 - Service: 9.
 - Reset: F3.
 - Pause: P.
+- Fast forward: F9 (1x, 2x, 4x, 8x, then 1x again), Shift+F9 back. The window's title and its top left corner show the speed. The sound keeps its pitch, in pieces.
 - Full screen: F11 or Alt+Enter.
 - Screenshot: F12.
 - Quit: Esc, or Coin and Start held together on a gamepad for two seconds.

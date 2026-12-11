@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -68,6 +69,7 @@ private:
     void present();
     void screenshot();
     void push_audio();
+    void set_speed(int speed);
 
     const Options &o_;
     Session &session_;
@@ -81,6 +83,8 @@ private:
     Pads pads_;
     int shape_ = 0;  // 0: the cabinet's 4:3, 1: whole pixels, 2: fill the window
     bool paused_ = false;
+    int speed_ = 1;  // frames run for each shown (kSpeeds)
+    std::string title_;
     bool fullscreen_ = false;
     float mouse_dx_ = 0, mouse_dy_ = 0;
     u64 held_since_ = 0;  // when a pad's Coin and Start were first held together
@@ -130,6 +134,16 @@ void App::load_settings() {
     }
     const std::string shape = o_.feature("display_shape", ini_.get("display", "shape", "0"));
     shape_ = std::clamp(std::atoi(shape.c_str()), 0, 2);
+    speed_ = parse_speed(o_.feature("speed", ini_.get("game", "speed", "1")));
+}
+
+// The window's title says the speed, where it's fast (and so does the
+// picture's corner, in present()).
+void App::set_speed(int speed) {
+    speed_ = speed;
+    std::string title = title_;
+    if (speed_ > 1) title += " (" + std::to_string(speed_) + "x)";
+    SDL_SetWindowTitle(window_, title.c_str());
 }
 
 bool App::init(std::string &error) {
@@ -142,9 +156,9 @@ bool App::init(std::string &error) {
     nvram_written_ = load_nvram(game_, nvram_path_);
 
     const VideoInfo v = game_.video();
-    const std::string title = std::string(session_.set.def->title) + " - TAD reComp";
+    title_ = std::string(session_.set.def->title) + " - TAD reComp";
     fullscreen_ = o_.fullscreen;
-    window_ = SDL_CreateWindow(title.c_str(), v.width * 3, static_cast<int>(v.width * 3 / v.aspect),
+    window_ = SDL_CreateWindow(title_.c_str(), v.width * 3, static_cast<int>(v.width * 3 / v.aspect),
                                SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | (fullscreen_ ? SDL_WINDOW_FULLSCREEN : 0));
     if (!window_) {
         error = std::string("SDL window: ") + SDL_GetError();
@@ -174,6 +188,7 @@ bool App::init(std::string &error) {
     if (!audio_) std::fprintf(stderr, "no sound: %s\n", SDL_GetError());
 
     if (game_.uses_trackball()) SDL_SetWindowRelativeMouseMode(window_, true);
+    set_speed(speed_);
     return true;
 }
 
@@ -226,6 +241,21 @@ void App::present() {
     SDL_SetRenderDrawColor(renderer_, 0, 0, 0, 255);
     SDL_RenderClear(renderer_);
     SDL_RenderTexture(renderer_, texture_, nullptr, &dst);
+    if (speed_ > 1) {
+        // ">> 4x" in the window's top left corner (on the bars beside a
+        // picture narrower than the screen), in SDL's own 8x8 font.
+        char text[16];
+        std::snprintf(text, sizeof text, ">> %dx", speed_);
+        const float k = std::max(1.0f, std::floor(static_cast<float>(oh) / 360.0f));
+        const float x = 4, y = 4;
+        SDL_SetRenderScale(renderer_, k, k);
+        SDL_SetRenderDrawColor(renderer_, 0, 0, 0, 255);
+        const SDL_FRect back{x - 2, y - 2, 8.0f * static_cast<float>(std::strlen(text)) + 4, 12};
+        SDL_RenderFillRect(renderer_, &back);
+        SDL_SetRenderDrawColor(renderer_, 255, 255, 255, 255);
+        SDL_RenderDebugText(renderer_, x, y, text);
+        SDL_SetRenderScale(renderer_, 1, 1);
+    }
     SDL_RenderPresent(renderer_);
 }
 
@@ -281,6 +311,7 @@ void App::run() {
                 else if (e.key.key == SDLK_F3) game_.reset();
                 else if (e.key.key == SDLK_F12) screenshot();
                 else if (e.key.key == SDLK_P) paused_ = !paused_;
+                else if (e.key.key == SDLK_F9) set_speed(next_speed(speed_, (e.key.mod & SDL_KMOD_SHIFT) ? -1 : 1));
                 else if (e.key.key == SDLK_F11 || (e.key.key == SDLK_RETURN && (e.key.mod & SDL_KMOD_ALT))) {
                     fullscreen_ = !fullscreen_;
                     SDL_SetWindowFullscreen(window_, fullscreen_);
@@ -302,10 +333,12 @@ void App::run() {
             held_since_ = 0;
         }
         if (!running) break;
-        if (!paused_) {
+        // Fast: more frames for each shown, the last one's sound played (so
+        // it keeps its pitch, in pieces).
+        for (int i = 0; !paused_ && i < speed_; ++i) {
             game_.run_frame(read_inputs());
-            push_audio();
-            // A new high score is on the disk within a second.
+            if (i + 1 == speed_) push_audio();
+            // A new high score is on the disk within a second of play.
             if (++nvram_wait_ >= 60) {
                 nvram_wait_ = 0;
                 store_nvram();

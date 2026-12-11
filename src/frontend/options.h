@@ -94,4 +94,13 @@ bool store_nvram(const Game &game, const std::filesystem::path &path, std::vecto
 void apply_dips(Game &game, const Ini &ini);
 void store_dips(const Game &game, Ini &ini);
 
+// Game speed: the frames run for each frame shown (fast forward). F9 takes
+// the next, Shift+F9 the one before; `--features speed=N` or [game] speed
+// in settings.ini the one to start at.
+inline constexpr int kSpeeds[] = {1, 2, 4, 8};
+// The speed `step` places on from `speed` (+1 faster, -1 slower), wrapping.
+int next_speed(int speed, int step);
+// The fastest of kSpeeds not over the number in `text`; 1 for no number.
+int parse_speed(const std::string &text);
+
 }  // namespace tad::frontend
