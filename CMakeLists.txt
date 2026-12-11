@@ -1,6 +1,19 @@
 cmake_minimum_required(VERSION 3.20)
 project(TADreComp VERSION 0.0.3 LANGUAGES C CXX)
 
+# A release's version is its tag, as OSD/OS's is: release.yml passes it
+# (-DTADRECOMP_RELEASE=v<version>), and the programs, the libretro core's
+# info and SOURCE.txt say it. No number is changed by hand for a release.
+# A build that isn't one says project()'s version above (OSD/OS's build of
+# the core from a commit reads it there).
+set(TADRECOMP_RELEASE "" CACHE STRING "The release's tag, v<major>.<minor>.<patch> (release.yml); empty for any other build")
+if(NOT TADRECOMP_RELEASE STREQUAL "")
+  if(NOT TADRECOMP_RELEASE MATCHES "^v([0-9]+\\.[0-9]+\\.[0-9]+)$")
+    message(FATAL_ERROR "TADRECOMP_RELEASE is ${TADRECOMP_RELEASE}: a release's tag is v<major>.<minor>.<patch>")
+  endif()
+  set(PROJECT_VERSION "${CMAKE_MATCH_1}")
+endif()
+
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -156,7 +169,9 @@ if(TADRECOMP_LIBRETRO)
     target_link_options(tadrecomp_libretro PRIVATE -static -static-libgcc -static-libstdc++)
   endif()
   install(TARGETS tadrecomp_libretro LIBRARY DESTINATION lib RUNTIME DESTINATION bin)
-  install(FILES libretro/tadrecomp_libretro.info DESTINATION lib)
+  # The info's display_version is the build's version.
+  configure_file(libretro/tadrecomp_libretro.info.in tadrecomp_libretro.info @ONLY)
+  install(FILES ${CMAKE_CURRENT_BINARY_DIR}/tadrecomp_libretro.info DESTINATION lib)
 endif()
 
 # --- headless runner: runs a game without a window (checks, screenshots) ---

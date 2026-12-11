@@ -34,6 +34,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: SDL3's build dependencies
         run: |
+          # The runner's image ships Microsoft's apt repositories, which at times
+          # serve broken signatures (403) and fail apt-get update; nothing here
+          # needs them, so they go first, as OSD/OS does (v0.0.3's Windows build).
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.* /etc/apt/sources.list.d/azure-cli.*
           sudo apt-get update
           sudo apt-get install -y ninja-build libasound2-dev libpulse-dev libx11-dev libxext-dev \
             libxrandr-dev libxcursor-dev libxi-dev libxss-dev libxkbcommon-dev libwayland-dev \

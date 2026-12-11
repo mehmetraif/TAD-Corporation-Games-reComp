@@ -11,10 +11,11 @@
 # LICENSE, NOTICE, README.md and SOURCE.txt. On macOS the programs are in an
 # app, TADreComp/TAD reComp.app (Contents/MacOS, as OSD/OS runs them; the
 # notices and SOURCE.txt in Contents/Resources; opened from the Finder, it
-# starts tadedit), signed ad hoc. SOURCE.txt names the source by its tag (v
-# and the project's version) and its commit, HEAD's (or TADRECOMP_COMMIT's,
-# where git can't read the source, as in the BSD VMs): build and package from
-# the commit the tag is on.
+# starts tadedit), signed ad hoc. SOURCE.txt names the source by the release's
+# tag (the build's TADRECOMP_RELEASE; a build that isn't a release's, by its
+# commit) and its commit, HEAD's (or TADRECOMP_COMMIT's, where git can't read
+# the source, as in the BSD VMs): build and package from the commit the tag
+# is on.
 #
 # Build it with no generated code (TADRECOMP_RECOMP_DIR empty: the
 # interpreter only) and no tests; tools/release/build.sh does it all for each
@@ -34,7 +35,10 @@ case $system in
     *) echo "unknown system: $system" >&2; exit 2 ;;
 esac
 
-version=$(sed -n 's/^CMAKE_PROJECT_VERSION:STATIC=//p' "$build/CMakeCache.txt")
+# The version: a release's tag's (CMakeLists.txt), else the project's.
+release=$(sed -n 's/^TADRECOMP_RELEASE:STRING=//p' "$build/CMakeCache.txt")
+version=${release#v}
+[ -n "$version" ] || version=$(sed -n 's/^CMAKE_PROJECT_VERSION:STATIC=//p' "$build/CMakeCache.txt")
 [ -n "$version" ] || { echo "no project version in $build/CMakeCache.txt" >&2; exit 1; }
 recomp=$(sed -n 's/^TADRECOMP_RECOMP_DIR:PATH=//p' "$build/CMakeCache.txt")
 [ -z "$recomp" ] || { echo "$build has generated code in it (TADRECOMP_RECOMP_DIR=$recomp): build it with none" >&2; exit 1; }
@@ -92,7 +96,7 @@ EOF
 fi
 cp "$source_dir/LICENSE" "$source_dir/NOTICE" "$source_dir/README.md" "$notes/"
 {
-    echo "$remote/tree/v$version"
+    echo "$remote/tree/${release:-$commit}"
     echo "commit $commit"
 } > "$notes/SOURCE.txt"
 if [ "$system" = macOS ]; then

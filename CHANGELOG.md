@@ -2,7 +2,14 @@
 
 What each release brings. A release's notes on GitHub are its part of this
 file (`.github/workflows/release.yml`): what's done goes under
-`## Unreleased`, which becomes `## <version> (<date>)` before the tag.
+`## Unreleased`, which a release takes as its notes when there is no
+`## <version>` part, and which becomes `## <version> (<date>)` after it.
+The version is the tag alone: nothing here or in `CMakeLists.txt` has to
+match it.
+
+## Unreleased
+
+- A release takes its version from its tag alone, as OSD/OS's does: nothing in the source has to be changed to match it. Its notes are its part of this file, or the Unreleased part, or else the commits since the previous tag. The builds drop the runner's Microsoft apt repositories first, as OSD/OS's do (they stopped v0.0.3's Windows build).
 
 ## 0.0.3 (2026-12-11)
 

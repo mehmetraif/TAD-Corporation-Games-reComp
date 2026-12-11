@@ -20,7 +20,8 @@
 # default) keeps that archive and the build. scripts/package.sh puts the
 # archive in <out folder>; then its files are checked: none names a folder of
 # this computer, and on the system it is for, tadrecomp starts and gives its
-# version and sets.
+# version and sets. A release's tag, in TADRECOMP_RELEASE (release.yml sets
+# it), is the programs' version; without it they say the project's.
 set -euo pipefail
 
 [ $# -ge 2 ] && [ $# -le 3 ] || { echo "usage: $0 <linux-x86_64|linux-arm64|windows-x64|macOS|freebsd-amd64|openbsd-amd64> <out folder> [work folder]" >&2; exit 2; }
@@ -89,6 +90,7 @@ build=$work/$system
 cmake -S "$source_dir" -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
     -DTADRECOMP_TESTS=OFF -DTADRECOMP_RECOMP_DIR= \
     -DTADRECOMP_FRONTEND=ON -DTADRECOMP_EDITOR=ON -DTADRECOMP_LIBRETRO=ON \
+    -DTADRECOMP_RELEASE="${TADRECOMP_RELEASE:-}" \
     "${flags[@]}"
 cmake --build "$build"
 
@@ -124,7 +126,9 @@ if [ "$system" = macOS ]; then
         { echo "TAD reComp.app's signature doesn't hold" >&2; exit 1; }
 fi
 if $native; then
-    version=$(sed -n 's/^CMAKE_PROJECT_VERSION:STATIC=//p' "$build/CMakeCache.txt")
+    version=${TADRECOMP_RELEASE:-}
+    version=${version#v}
+    [ -n "$version" ] || version=$(sed -n 's/^CMAKE_PROJECT_VERSION:STATIC=//p' "$build/CMakeCache.txt")
     [ "$("$programs/tadrecomp" --version)" = "tadrecomp $version" ] ||
         { echo "tadrecomp --version doesn't give tadrecomp $version" >&2; exit 1; }
     "$programs/tadrecomp" --list | grep -q '^bloodbro ' ||
