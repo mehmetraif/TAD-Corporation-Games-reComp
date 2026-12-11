@@ -231,6 +231,72 @@ void pairs_test() {
     check(ram.word(0x82008) == 0xffef && ram.word(0x8200e) == 0xffff, "each pair's sticks: player 3 fires in pair 1's");
 }
 
+// A score is ranked without continues too. The program's name entry reads a
+// player's record (085be4, 085bf6), which the program fills only past its
+// Allow Continue test (bit 6 of its copy of the switches at 080002): at No
+// the board has the record follow the score, between two frames of a game,
+// for the pair picked and the pairs put aside.
+void ranking_test() {
+    romset::LoadedSet set = synthetic_set();
+    std::vector<u8> rom(0x200000, 0xff);  // native mode's size
+    put16(rom, 0x000, {0x0008, 0xa000, 0x0000, 0x0400});
+    put16(rom, 0x070, {0x0000, 0x0300});                             // level 4 autovector
+    put16(rom, 0x300, {0x08f9, 0x0007, 0x0008, 0x004c, 0x4e73});     // bset #7,$8004c; rte: the frame's flag
+    put16(rom, 0x400, {
+        0x23fc, 0x0001, 0x2300, 0x0008, 0x0860,  // player 1's score: 12300
+        0x23fc, 0x0000, 0x4500, 0x0008, 0x0f20,  // player 2's: 4500
+        0x23fc, 0x0000, 0x9900, 0x0008, 0x5bf6,  //   and a record of 9900 (a game before a continue)
+        0x33fc, 0x8300, 0x0008, 0x0058,          // a game, players 1 and 2 in
+        0x33fc, 0x0001, 0x000e, 0x0010,          // pair 1
+        0x23fc, 0x0006, 0x7800, 0x0008, 0x0860,  // player 3's score: 67800
+        0x23fc, 0x0005, 0x5500, 0x0008, 0x0f20,  // player 4's: 55500
+        0x33fc, 0x8100, 0x0008, 0x0058,          // player 3 in, player 4 not
+        0x33fc, 0x0000, 0x000e, 0x0010,          // pair 0
+        0x33f9, 0x000e, 0x0000, 0x0008, 0x0002,  // the switches
+        0x46fc, 0x2000,                          // move.w #$2000,sr
+        0x0839, 0x0007, 0x0008, 0x004c,          // the frame's wait: btst #7,$8004c
+        0x6700, 0xfff6,                          //   beq.w back to it
+        0x08b9, 0x0007, 0x0008, 0x004c,          // bclr #7,$8004c
+        0x33f9, 0x000e, 0x0000, 0x0008, 0x0002,  // the switches
+        0x33fc, 0x0001, 0x000e, 0x0010,          // pair 1
+        0x23f9, 0x0008, 0x5be4, 0x0008, 0x2010,  // 82010: player 3's record
+        0x23f9, 0x0008, 0x5bf6, 0x0008, 0x2014,  // 82014: player 4's
+        0x33fc, 0x0000, 0x000e, 0x0010,          // pair 0
+        0x60bc,                                  // bra.s the wait
+    });
+    set.regions["maincpu"] = rom;
+    std::string error;
+    auto game = bloodbro::create(set, error);
+    check(game != nullptr, "native board created");
+    if (!game) return;
+    const RamView ram = game->inspect()->work_ram();
+    const auto record = [&](u32 a) { return static_cast<u32>(ram.word(a)) << 16 | ram.word(a + 2); };
+    const auto frames = [&](int n) {
+        for (int i = 0; i < n; ++i) game->run_frame({});
+    };
+    game->set_dips(0x0000);  // continues allowed: the program's own business
+    frames(3);
+    check(record(0x85be4) == 0 && record(0x85bf6) == 0x9900 && record(0x82010) == 0, "continues allowed: the records as the program left them");
+    game->set_dips(0x4000);
+    frames(3);
+    std::printf("      %08x %08x %08x %08x\n", record(0x85be4), record(0x85bf6), record(0x82010), record(0x82014));
+    check(record(0x85be4) == 0x12300, "no continues: player 1's record is its score");
+    check(record(0x85bf6) == 0x9900, "a record past the score stays");
+    check(record(0x82010) == 0x67800, "a pair put aside: player 3's record is its score");
+    check(record(0x82014) == 0, "a player not in: no record");
+    // The attract mode's demo (080058 bit 7 clear) plays for no ranking.
+    for (u32 i = 0; i < 4; ++i) game->inspect()->poke(0x80860 + i, static_cast<u8>(0x00456700u >> (24 - 8 * i)));
+    game->inspect()->poke(0x80058, 0x03);
+    frames(3);
+    check(record(0x85be4) == 0x12300, "the demo's score isn't a record");
+    game->inspect()->poke(0x80058, 0x83);
+    frames(3);
+    check(record(0x85be4) == 0x456700, "a game again: the record follows the score up");
+    for (u32 i = 0; i < 4; ++i) game->inspect()->poke(0x80860 + i, 0);
+    frames(3);
+    check(record(0x85be4) == 0x456700, "and not down");
+}
+
 // What the editor's Sounds window reads: the sound program's table, the
 // OKI's samples, and a sound board of its own.
 void sounds_test() {
@@ -276,6 +342,7 @@ int main(int argc, char **argv) {
     }
     board_test();
     pairs_test();
+    ranking_test();
     sounds_test();
     std::printf("%s\n", failures ? "FAILED" : "all passed");
     return failures ? 1 : 0;

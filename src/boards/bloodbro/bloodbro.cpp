@@ -4,6 +4,7 @@
 #include "boards/bloodbro/bloodbro_game.h"
 
 #include <algorithm>
+#include <utility>
 
 #include "cpu/m68k/m68k_native.h"
 #include "machine/seibu/seibu_driver.h"
@@ -296,7 +297,10 @@ void Board::run_frame(const Inputs &in) {
                                         &crtc_[kCrtcScroll]};
             video_.render(state, frame_.data());
         }
-        if (line == kVblankLine) main_.set_irq_level(4);
+        if (line == kVblankLine) {
+            rank_scores();
+            main_.set_irq_level(4);
+        }
         ++lines_;
         const s64 line_end = mul_div(lines_, kLineNum, kLineDen);
         for (;;) {
@@ -316,6 +320,39 @@ void Board::run_frame(const Inputs &in) {
         sync_sound();
     }
     if (keep_scores_ && !scores_in_ram_) keep_scores();
+}
+
+// A player's score goes into the ranking by its record (P1's 085be4, P2's
+// 085bf6): the name entry (bloodbroja: 014b56) asks for a name if the record
+// is past the table's last score (014d00). The program puts the score in the
+// record in the continue screen's first frame (016aac, 016bc4), but past its
+// test of the Allow Continue switch (016a6c, 016b84: bit 6 of 080002): with
+// the switch at No it goes straight to the player's end (016d92, 016dbe)
+// with the record still 0, and only a game played to its end (013266,
+// 0132a2) is ranked. So with the switch at No the record follows the score
+// here, by the program's own rule (the higher of the two), between two
+// frames of a game: the 68000 in the frame's wait, the RAM whole.
+void Board::rank_scores() {
+    const u32 pc = main_.regs().pc;
+    if (!wait_loop_ || (pc != wait_loop_ && pc != wait_loop_ + 8)) return;
+    const u16 flags = ram_[(kPairFlags - 0x80000) >> 1];
+    // A game (bit 7; the attract mode's demo has it clear), no continues.
+    if (!(flags & 0x8000) || !(ram_[(0x80002 - 0x80000) >> 1] & 0x4000)) return;
+    constexpr size_t kPlayers = 3, kRecords = kPlayers + ((0x815a0 - 0x80820) >> 1);  // in a pair put aside
+    constexpr size_t kScore = 0x40 >> 1, kPlayer2 = (0x80ee0 - 0x80820) >> 1, kRecord2 = (0x85bf6 - 0x85be4) >> 1;
+    for (int k = 0; k < (native() ? kPairs : 1); ++k) {
+        const bool now = k == pair_;
+        auto &aside = pair_ram_[static_cast<size_t>(k)];
+        u16 *players = now ? &ram_[(0x80820 - 0x80000) >> 1] : &aside[kPlayers];
+        u16 *records = now ? &ram_[(0x85be4 - 0x80000) >> 1] : &aside[kRecords];
+        const u16 in = now ? flags : aside[kPairWords - 1];
+        for (size_t p = 0; p < 2; ++p) {
+            if (!(in & (0x0100 << p))) continue;
+            const u16 *score = players + p * kPlayer2 + kScore;
+            u16 *record = records + p * kRecord2;
+            if (std::pair{score[0], score[1]} >= std::pair{record[0], record[1]}) std::copy(score, score + 2, record);
+        }
+    }
 }
 
 // The table kept, put in RAM once the power-on routine has copied the

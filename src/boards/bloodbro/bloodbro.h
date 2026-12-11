@@ -310,6 +310,7 @@ private:
     bool keep_scores_ = false, scores_in_ram_ = false;
     std::vector<u8> scores_;
     void keep_scores();  // after each frame
+    void rank_scores();  // before each frame's interrupt: Allow Continue at No ranks a score too
     u8 ram_byte(u32 a) const { return static_cast<u8>(ram_[(a - 0x80000) >> 1] >> (a & 1 ? 0 : 8)); }
     void set_ram_byte(u32 a, u8 v) {
         u16 &w = ram_[(a - 0x80000) >> 1];

@@ -418,6 +418,21 @@ button skips it.
 - Name entry 014b56: 014d00 compares with the table's last (085bdc); the clock is
   the byte at 014d35 (0x60: 60 seconds in BCD), the idle limit at 014d41 and 014ddc;
   input 014d5a; 014e74 puts the name in.
+- What is ranked is a player's record (085be4 for player 1, 085bf6 for player
+  2), not its score (the player's +40: 080860, 080f20). 014b56 looks at it, once,
+  when bit 5 of the player's +1 (080821, 080ee1) is set: by the player's end
+  (016d92, 016dbe) or by the ending (013260, 01329c). A player's start clears the
+  record (004df0, 004e90; the title's 0107d6, 0107e0 and 01083e); it takes the
+  score, if that is the higher (`cmp.l`, `bcs`), in the continue screen's first
+  frame (016aac-016ab8, 016bc4-016bd0) and at the ending (013266-013272,
+  0132a2-0132ae).
+- A fault of the program: the continue screen (016a62 for player 1, 016b7a for
+  player 2) tests *Allow Continue* before that (016a6c and 016b84: `btst #6,
+  $80002`), and at No goes (016a74, 016b8c) to the player's end at 016b74 and
+  016c8c, past the copy. The record is still 0 when the name entry looks, in the
+  same frame (014d00: not past the table's last), and so without continues no
+  score is ranked but that of a game played to its end. These programs see to the
+  record themselves then (bloodbro.md, A score ranked without continues).
 
 ## Hidden and debug code
 
@@ -515,7 +530,7 @@ button skips it.
 | 085aee | the demo's input pointer |
 | 085b04, 085b44 | the top line's text; the high score table (kept between runs by the programs) |
 | 085c14 | the HI score (BCD), the table's best at power on |
-| 085be4, 085bf6 | player 1's and player 2's score (BCD) and name entry, 0x12 bytes each |
+| 085be4, 085bf6 | player 1's and player 2's record: the score the name entry ranks (BCD) and the name as entered, 0x12 bytes each |
 | 085c18, 085c1c | the points being given (a long of BCD digits) and the player they go to: 014f5e adds them to its score |
 | 085c22 | kills, 0 to 2 round: an enemy shot down adds 1 (01a7c4, 01a874) as its move becomes 16 (from 12-16), 1b (a shot) or 1c (dynamite) |
 | 085c20, 085c21 | the enemy gauge: full, left |

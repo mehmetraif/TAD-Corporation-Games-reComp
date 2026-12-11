@@ -98,6 +98,20 @@ it changes (looked at each second) and at the end, as 160 bytes: in
 a table for each. A file that isn't such a table (20 scores in BCD, the
 best first, names of the letters the name entry has) is passed over.
 
+### A score ranked without continues
+
+With *Allow Continue* at No the program ranks no score but that of a game
+played to its end: its continue screen goes to the player's end before it
+has put the score in the record the name entry reads (085be4, 085bf6; the
+places are in bloodbro-program.md, High scores and name entry). So at No
+(bit 6 of the program's copy of the switches at 080002), in a game (080058
+bit 7: not the attract mode's demo), the board puts each playing player's
+score (080860, 080f20) in its record when it is the higher of the two, the
+rule of the program's own copy: before each frame's interrupt, with the
+68000 in the frame's wait (000980), for the pair picked and, with four or
+six players, the pairs put aside. The ROM stays as it is. With continues
+allowed nothing is done: the program's own copy is there.
+
 ### Four or six players
 
 tadedit's *Players* (native mode only) gives the game two or three pairs of
