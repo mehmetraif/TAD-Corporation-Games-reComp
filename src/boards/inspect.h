@@ -812,6 +812,12 @@ public:
     virtual std::vector<u32> palette() const = 0;
     // The graphics regions were edited: decode them again.
     virtual void graphics_changed() = 0;
+    // One tile of a bank (gfx_banks()) was edited and nothing else: decode
+    // it alone. False if the board doesn't (graphics_changed() then).
+    virtual bool tile_changed(int bank, u32 code) {
+        (void)bank, (void)code;
+        return false;
+    }
 
     virtual std::vector<TileLayer> tile_layers() const = 0;
     virtual Cell cell(int layer, int col, int row) const = 0;

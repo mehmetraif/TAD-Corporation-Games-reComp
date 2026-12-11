@@ -49,6 +49,8 @@ public:
 
     // The tile banks this video decodes, for the editors.
     std::vector<GfxBank> banks() const;
+    // One tile of a bank (banks()) decoded again from its region, edited.
+    bool decode_tile(int bank, u32 code, std::span<const u8> region);
 
 private:
     gfx::Layout char_layout_{};  // depends on the size of the character ROMs
@@ -78,6 +80,7 @@ public:
     PaletteSource palette_source() const override;
     std::vector<u16> palette_words() const override { return {palette_.begin(), palette_.end()}; }
     void graphics_changed() override;
+    bool tile_changed(int bank, u32 code) override;
     std::vector<TileLayer> tile_layers() const override;
     Cell cell(int layer, int col, int row) const override;
     void set_cell(int layer, int col, int row, const Cell &cell) override;

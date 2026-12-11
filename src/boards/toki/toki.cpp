@@ -280,6 +280,12 @@ PaletteSource Board::palette_source() const {
     return s;
 }
 
+bool Board::tile_changed(int bank, u32 code) {
+    const std::vector<GfxBank> banks = video_.banks();
+    return bank >= 0 && static_cast<size_t>(bank) < banks.size() &&
+           video_.decode_tile(bank, code, set_->region(banks[static_cast<size_t>(bank)].region));
+}
+
 void Board::graphics_changed() {
     video_.decode(set_->region("chars"), set_->region("sprites"), set_->region("bgtiles"), set_->region("fgtiles"));
     // The program edited (an instruction's operand, say): code generated from

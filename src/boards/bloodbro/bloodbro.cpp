@@ -529,6 +529,12 @@ PaletteSource Board::palette_source() const {
 
 std::vector<u16> Board::palette_words() const { return {ram_.begin() + kPalette, ram_.begin() + kPalette + 2048}; }
 
+bool Board::tile_changed(int bank, u32 code) {
+    const std::vector<GfxBank> banks = video_.banks();
+    return bank >= 0 && static_cast<size_t>(bank) < banks.size() &&
+           video_.decode_tile(bank, code, set_->region(banks[static_cast<size_t>(bank)].region));
+}
+
 void Board::graphics_changed() {
     video_.decode(set_->region("txtiles"), set_->region("bgtiles"), set_->region("sprites"));
     use_program();

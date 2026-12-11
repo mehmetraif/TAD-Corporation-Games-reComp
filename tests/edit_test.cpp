@@ -114,6 +114,48 @@ void generic(const char *name, const fs::path &roms) {
         sprites &= sp.bank >= 0 && sp.bank < static_cast<int>(banks.size()) &&
                    sp.tiles.size() == static_cast<size_t>(sp.w * sp.h);
     check(sprites, "sprites name a bank and w x h tiles");
+
+    // A tile edited is decoded alone (Inspect::tile_changed()): the game's
+    // picture is the one it draws with all its graphics decoded again. The
+    // tile is put on a layer, the frame run from the same state each time.
+    bool alone = true, undone = true;
+    int shown = 0;
+    const auto picture = [&](const std::vector<u8> &state) {
+        doc.game().load_state(state);
+        run(doc.game(), 1);
+        const VideoInfo v = doc.game().video();
+        return std::vector<u32>(doc.game().frame(), doc.game().frame() + static_cast<size_t>(v.width) * v.height);
+    };
+    for (int l = 0; l < static_cast<int>(doc.inspect().tile_layers().size()); ++l) {
+        const TileLayer layer = doc.inspect().tile_layers()[static_cast<size_t>(l)];
+        const GfxBank &bank = banks[static_cast<size_t>(layer.bank)];
+        const u32 code = std::min<u32>(bank.count - 1, 5);
+        const int col = std::min(layer.cols - 1, 6), row = std::min(layer.rows - 1, 6);
+        const Cell old = doc.inspect().cell(l, col, row);
+        doc.inspect().set_cell(l, col, row, {code, 0});
+        std::vector<u8> state;
+        if (!doc.game().save_state(state)) continue;
+        const std::vector<u32> before = picture(state);
+        const size_t n = static_cast<size_t>(bank.layout.width) * bank.layout.height;
+        std::vector<u8> pens(n), pattern(n);
+        doc.read_tile(layer.bank, code, pens.data());
+        for (size_t i = 0; i < n; ++i) pattern[i] = static_cast<u8>((pens[i] + 1 + i % 3) & ((1u << bank.layout.planes) - 1));
+        doc.write_tile(layer.bank, code, pattern.data());
+        doc.sync();
+        const std::vector<u32> edited = picture(state);
+        doc.inspect().graphics_changed();
+        alone &= picture(state) == edited;
+        shown += edited != before;
+        doc.undo();
+        doc.sync();
+        undone &= picture(state) == before;
+        doc.game().load_state(state);
+        doc.inspect().set_cell(l, col, row, old);
+    }
+    check(alone, "a tile edited, decoded alone: the picture of all the graphics decoded again");
+    check(undone, "and undone, the picture before");
+    // (A board that decodes all its graphics each time has nothing to tell apart.)
+    check(shown > 0 || !doc.inspect().tile_changed(0, 0), "the edited tile was on the screen");
 }
 
 void bloodbro(const fs::path &roms, const fs::path &tmp) {

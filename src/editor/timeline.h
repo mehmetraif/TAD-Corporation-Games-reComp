@@ -275,6 +275,13 @@ private:
     Game &game_;
     std::vector<Inputs> inputs_;
     std::map<int, std::vector<u8>> snapshots_;  // frames since reset -> the state then
+    // One more, of before the frame last run (the state at frame last_at_;
+    // -1: none): the frame on screen runs again alone when its picture is
+    // drawn differently (graphics edited, a layer hidden) or an edit begins
+    // in it, not from the snapshot up to kInterval frames before it.
+    std::vector<u8> last_;
+    int last_at_ = -1;
+    int nearest_state(int f) const;  // the frame of the latest state kept before frame f's picture
     std::map<int, std::vector<u32>> thumbnails_;
     std::vector<FrameState> frame_states_;  // of the frames run since their inputs changed
     std::vector<std::string> section_names_;

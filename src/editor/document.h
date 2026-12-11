@@ -151,7 +151,8 @@ private:
     Step pending_step_;
     std::map<std::pair<int, u32>, size_t> pending_index_;
     long saved_ = 0;  // undo_.size() when saved; -1 when that state can't come back
-    bool decode_ = false;
+    bool decode_ = false;  // the board decodes its graphics again (sync())
+    std::vector<std::pair<int, u32>> tiles_changed_;  // or only these tiles: (bank, tile)
     std::vector<std::string> regions_;  // regions edited as bytes
     bool bytes_changed_ = false;
     std::string mod_name_, mod_version_;

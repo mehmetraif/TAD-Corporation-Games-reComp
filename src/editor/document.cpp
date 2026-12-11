@@ -106,7 +106,10 @@ void Document::put_tile(int bank, u32 code, const u8 *pens) {
     const GfxBank &b = banks_[static_cast<size_t>(bank)];
     if (!holds_tile(session_.set.region(b.region), b.layout, b.first + code)) return;
     gfx::encode_tile(session_.set.mutable_region(b.region), b.layout, b.first + code, pens);
-    decode_ = true;
+    // A few tiles (a stroke of the pen) are decoded alone; many (a sheet
+    // put in), all at once.
+    if (tiles_changed_.size() < 256) tiles_changed_.emplace_back(bank, code);
+    else decode_ = true;
     ++revision_;
 }
 
@@ -272,6 +275,7 @@ void Document::put(const TileEdit &e, bool forward) {
         banks_ = inspect_->gfx_banks();
         bytes_changed_ = true;
         decode_ = false;
+        tiles_changed_.clear();
         return;
     }
     std::span<u8> r = session_.set.mutable_region(regions_[static_cast<size_t>(-1 - e.bank)]);
@@ -332,7 +336,11 @@ bool Document::redo() {
 }
 
 bool Document::sync() {
-    if (!decode_) return false;
+    if (!decode_ && tiles_changed_.empty()) return false;
+    for (const auto &[bank, code] : tiles_changed_)
+        if (decode_ = decode_ || !inspect_->tile_changed(bank, code); decode_) break;
+    tiles_changed_.clear();
+    if (!decode_) return true;
     decode_ = false;
     inspect_->graphics_changed();
     banks_ = inspect_->gfx_banks();

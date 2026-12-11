@@ -154,4 +154,16 @@ std::vector<GfxBank> Video::banks() const {
     };
 }
 
+bool Video::decode_tile(int bank, u32 code, std::span<const u8> region) {
+    const std::vector<GfxBank> all = banks();
+    std::vector<u8> *const pens[] = {&sprites_, &chars_, &bg_, &fg_};
+    if (bank < 0 || static_cast<size_t>(bank) >= all.size() || code >= all[static_cast<size_t>(bank)].count) return false;
+    const GfxBank &b = all[static_cast<size_t>(bank)];
+    const size_t area = static_cast<size_t>(b.layout.width) * b.layout.height, at = (b.first + code) * area;
+    std::vector<u8> &into = *pens[bank];
+    if (at + area > into.size()) return false;
+    gfx::decode_tile(region, b.layout, b.first + code, into.data() + at);
+    return true;
+}
+
 }  // namespace tad::toki

@@ -183,6 +183,7 @@ bool Timeline::picture_kept(int f) const {
 }
 
 void Timeline::run(const Inputs &in, bool shown) {
+    if (states_) last_at_ = game_.save_state(last_) ? current_ : -1;
     Inspect *board = game_.inspect();
     if (board) board->before_frame();
     // The enemy slots' types before the frame, to see which change in it;
@@ -355,24 +356,33 @@ Timeline::Copy Timeline::copy(int at) const {
     return c;
 }
 
+// The latest state before f (at f itself only for f = 0: a frame has to run
+// for its picture): a snapshot's frame, or the frame last run.
+int Timeline::nearest_state(int f) const {
+    const auto it = snapshots_.upper_bound(f == 0 ? 0 : f - 1);
+    const int from = it == snapshots_.begin() ? 0 : std::prev(it)->first;
+    return last_at_ > from && last_at_ < f ? last_at_ : from;
+}
+
 int Timeline::frames_to(int f) const {
     f = std::clamp(f, 0, std::max(length(), 0));
     if (f == current_ && !stale_) return 0;
-    const auto it = snapshots_.upper_bound(f == 0 ? 0 : f - 1);
-    const int from = it == snapshots_.begin() ? 0 : std::prev(it)->first;
+    const int from = nearest_state(f);
     return stale_ || current_ > f || current_ < from ? f - from : f - current_;
 }
 
 bool Timeline::seek_toward(int f, int frames) {
     f = std::clamp(f, 0, std::max(length(), 0));
     if (f == current_ && !stale_) return true;
-    // The latest snapshot before f (at f itself only for f = 0: a frame has
-    // to run for its picture), unless running on from here is shorter.
-    auto it = snapshots_.upper_bound(f == 0 ? 0 : f - 1);
-    const int from = it == snapshots_.begin() ? 0 : std::prev(it)->first;
+    // From the latest state before f, unless running on from here is
+    // shorter.
+    const int from = nearest_state(f);
     if (stale_ || current_ > f || current_ < from) {
-        if (it != snapshots_.begin() && game_.load_state(std::prev(it)->second)) {
+        const auto it = snapshots_.upper_bound(f == 0 ? 0 : f - 1);
+        if (from == last_at_ && game_.load_state(last_)) {
             current_ = from;
+        } else if (it != snapshots_.begin() && game_.load_state(std::prev(it)->second)) {
+            current_ = std::prev(it)->first;
         } else {
             game_.reset();
             current_ = 0;
@@ -386,6 +396,7 @@ bool Timeline::seek_toward(int f, int frames) {
 
 void Timeline::invalidate_from(int f) {
     snapshots_.erase(snapshots_.upper_bound(std::max(f, 0)), snapshots_.end());
+    if (last_at_ > std::max(f, 0)) last_at_ = -1;
     // A keyframe at f - 1 or f can come or go, so their pictures go too.
     thumbnails_.erase(thumbnails_.lower_bound(std::max(f - 1, 0)), thumbnails_.end());
     // What the game did from f on comes again when it runs.
@@ -402,6 +413,7 @@ void Timeline::invalidate_from(int f) {
 void Timeline::changed_from(int f) {
     f = std::max(f, 0);
     snapshots_.erase(snapshots_.upper_bound(f), snapshots_.end());
+    if (last_at_ > f) last_at_ = -1;
     thumbnails_.erase(thumbnails_.lower_bound(std::max(f - 1, 0)), thumbnails_.end());
     section_pictures_.erase(section_pictures_.lower_bound(std::max(f - kSectionPicture, 0)), section_pictures_.end());
     if (current_ > f) stale_ = true;

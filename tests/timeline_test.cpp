@@ -61,6 +61,9 @@ int main(int argc, char **argv) {
         std::fprintf(stderr, "usage: timeline_test --roms PATH [--frames N]\n");
         return 2;
     }
+    // The files it writes, by the set's name: the boards' tests run at the
+    // same time.
+    const std::string set_name = (roms.has_filename() ? roms : roms.parent_path()).stem().string();
     frontend::Options o;
     o.roms = roms;
     o.game.clear();
@@ -164,7 +167,7 @@ int main(int argc, char **argv) {
     expect(t.presses(left)[0].start == 360, "the stick press moved");
 
     // Saved and loaded back.
-    const std::filesystem::path file = std::filesystem::temp_directory_path() / "tad_timeline_test.txt";
+    const std::filesystem::path file = std::filesystem::temp_directory_path() / ("tad_timeline_test_" + set_name + ".txt");
     expect(t.save(file, error), "the timeline saves");
     Timeline u(check);
     expect(u.load(file, error), "the timeline loads");
@@ -204,11 +207,37 @@ int main(int argc, char **argv) {
         }
         expect(same && kept > 0, "the kept pictures, the same of a run that draws only them");
     }
+    // The frame on screen runs again alone, from the state kept of before
+    // it: for a picture drawn differently, and for an edit that begins in
+    // it. An edit before it runs from the snapshot, as ever.
+    {
+        const int at = frames - 7;
+        t.seek(at);
+        t.picture_changed();
+        expect(t.stale() && t.frames_to(at) == 1, "the frame on screen, a frame's run away");
+        t.seek(at);
+        expect(picture(game) == truth(check, t, at), "run again alone, the frame is the frame from reset");
+        t.run_edits_later(true);
+        t.set(fire, at - 1, at, !(t.inputs(at - 1).player[0] & kButton1));
+        expect(t.stale() && t.frames_to(at) == 1, "an edit in the frame on screen: a frame's run");
+        t.seek(at);
+        expect(picture(game) == truth(check, t, at), "after it, the frame is the frame from reset");
+        t.set(fire, at - 2, at - 1, !(t.inputs(at - 2).player[0] & kButton1));
+        expect(t.stale() && t.frames_to(at) > 1, "an edit a frame before: from the snapshot");
+        t.seek(at);
+        expect(picture(game) == truth(check, t, at), "after that, the frame is the frame from reset");
+        t.run_edits_later(false);
+        // As they were, for what follows (truth() ran u's game from reset).
+        expect(t.load(file, error) && u.load(file, error), "loaded again");
+        t.seek(frames);
+        u.seek(frames);
+        expect(picture(check) == picture(game), "and the two play the same");
+    }
     expect(!u.shield(), "player 1 can be hit, as saved");
     // A file with a line that isn't a timeline's is refused, with what it
     // has left as it was: no number in it is taken as it stands.
     {
-        const std::filesystem::path bad = std::filesystem::temp_directory_path() / "tad_timeline_bad.txt";
+        const std::filesystem::path bad = std::filesystem::temp_directory_path() / ("tad_timeline_bad_" + set_name + ".txt");
         const int length = u.length();
         for (const char *line : {"poke 5 zz 1", "poke 5 fffffffffffffffffffff 1", "poke 5 80000 100", "length 2000000000",
                                  "length -3", "press coin1 2147483000 2000", "press coin1 0 2000000000", "roll 1 2000000000 1 1",
@@ -299,7 +328,7 @@ int main(int argc, char **argv) {
     t.advance(rolling);
     expect(t.length() == 247 && t.played_from(246), "a roll is played");
     {
-        const std::filesystem::path rolls = std::filesystem::temp_directory_path() / "tad_timeline_roll.txt";
+        const std::filesystem::path rolls = std::filesystem::temp_directory_path() / ("tad_timeline_roll_" + set_name + ".txt");
         Timeline v(check);
         expect(t.save(rolls, error) && v.load(rolls, error) && v.length() == 247 && v.inputs(246).trackball_x[0] == 7 &&
                    v.inputs(246).trackball_y[1] == -2 && v.inputs(246).trackball_x[1] == 0,
